@@ -28,6 +28,7 @@ import { toast } from 'sonner';
  * @param {Object} props.reply - 回复数据
  * @param {boolean} props.isAuthenticated - 是否已登录
  * @param {Function} props.openLoginDialog - 打开登录弹窗
+ * @param {boolean} props.isBanned - 当前用户是否被封禁（封禁期间禁用全部写操作）
  * @param {boolean} props.isRewardEnabled - 是否开启打赏
  * @param {boolean} props.isOwnReply - 是否自己的回复
  * @param {boolean} props.canEdit - 是否可编辑
@@ -49,6 +50,7 @@ export default function ReplyActionBar({
   reply,
   isAuthenticated,
   openLoginDialog,
+  isBanned,
   isRewardEnabled,
   isOwnReply,
   canEdit,
@@ -66,6 +68,9 @@ export default function ReplyActionBar({
   onOpenRewardList,
   onReport,
 }) {
+  // 被封禁时所有写操作一律禁用（后端同样拦截），提示语与「回复不可交互」区分开
+  const banTitle = '账号已被封禁，无法进行此操作';
+
   return (
     <div className='flex items-center justify-end gap-2'>
       {/* 回复 */}
@@ -77,9 +82,9 @@ export default function ReplyActionBar({
           if (!canInteract) { toast.error('此回复暂时无法回复'); return; }
           onReply();
         }}
-        disabled={!canInteract}
+        disabled={!canInteract || isBanned}
         className='h-8 px-3 text-muted-foreground/70 hover:text-foreground hover:bg-muted/50 gap-1.5'
-        title={canInteract ? '回复' : '此回复暂时无法回复'}
+        title={isBanned ? banTitle : canInteract ? '回复' : '此回复暂时无法回复'}
       >
         <Reply className='h-4 w-4' /><span className="text-xs">回复</span>
       </Button>
@@ -92,7 +97,8 @@ export default function ReplyActionBar({
           if (!canInteract) { toast.error('此回复暂时无法点赞'); return; }
           onToggleLike(reply.id, reply.isLiked);
         }}
-        disabled={!canInteract || likingPostIds.has(reply.id) || !isAuthenticated}
+        disabled={!canInteract || likingPostIds.has(reply.id) || !isAuthenticated || isBanned}
+        title={isBanned ? banTitle : undefined}
         className={`h-8 min-w-12 px-3 gap-1.5 ${reply.isLiked ? 'text-destructive hover:text-destructive/80 bg-destructive/5' : 'text-muted-foreground/70 hover:text-destructive hover:bg-destructive/5'}`}
       >
         {likingPostIds.has(reply.id) ? <Loader2 className='h-4 w-4 animate-spin' /> : (
@@ -103,7 +109,7 @@ export default function ReplyActionBar({
         )}
       </Button>
 
-      {/* 打赏 */}
+      {/* 打赏（封禁时禁用而非隐藏：这个按钮同时承载打赏总额的公开展示） */}
       {(isRewardEnabled && !isOwnReply && canInteract) && (
         <Button
           variant='ghost'
@@ -112,8 +118,9 @@ export default function ReplyActionBar({
             if (!isAuthenticated) { openLoginDialog(); return; }
             onOpenReward();
           }}
+          disabled={isBanned}
           className={`h-8 min-w-12 px-3 gap-1.5 transition-colors ${rewardStats.totalAmount > 0 ? 'text-amber-600 bg-amber-50 hover:bg-amber-100 dark:text-amber-400 dark:bg-amber-900/20 dark:hover:bg-amber-900/40 border-amber-200/50 dark:border-amber-900/50' : 'text-muted-foreground/70 hover:text-yellow-600 hover:bg-yellow-500/10'}`}
-          title='打赏'
+          title={isBanned ? banTitle : '打赏'}
         >
           <Coins className='h-4 w-4' /><span className='text-xs'>{rewardStats.totalAmount > 0 ? rewardStats.totalAmount : '打赏'}</span>
         </Button>
@@ -141,14 +148,14 @@ export default function ReplyActionBar({
         </DropdownMenuTrigger>
         <DropdownMenuContent align='end' className="w-48">
           {canEdit && (
-            <DropdownMenuItem onClick={onStartEdit} disabled={isEditing} className="cursor-pointer">
+            <DropdownMenuItem onClick={onStartEdit} disabled={isEditing || isBanned} className="cursor-pointer">
               <Pencil className='h-4 w-4' /> 编辑回复
             </DropdownMenuItem>
           )}
           {canDelete && (
             <DropdownMenuItem
               onClick={onDelete}
-              disabled={deletingPostId === reply.id}
+              disabled={deletingPostId === reply.id || isBanned}
               className='text-destructive focus:text-destructive cursor-pointer'
             >
               {deletingPostId === reply.id ? (
@@ -159,7 +166,7 @@ export default function ReplyActionBar({
             </DropdownMenuItem>
           )}
           {(canEdit || canDelete) && <DropdownMenuSeparator />}
-          <DropdownMenuItem onClick={onReport} disabled={!isAuthenticated} className="cursor-pointer">
+          <DropdownMenuItem onClick={onReport} disabled={!isAuthenticated || isBanned} className="cursor-pointer">
             <Flag className='h-4 w-4' /> 举报回复
           </DropdownMenuItem>
         </DropdownMenuContent>

@@ -20,6 +20,8 @@ export default async function verificationRoute(fastify, options) {
     '/verify-email',
     {
       preHandler: [fastify.authenticate],
+      // 账号安全类操作：被封禁用户仍可完成邮箱验证
+      config: { skipBanCheck: true },
       schema: {
         tags: ['auth'],
         description: '使用验证码验证邮箱',

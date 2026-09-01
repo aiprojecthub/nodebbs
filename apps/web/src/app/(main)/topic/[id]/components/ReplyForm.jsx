@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import { Button } from '@/components/ui/button';
-import { Lock, Loader2 } from 'lucide-react';
+import { Ban, Lock, Loader2 } from 'lucide-react';
 import UserAvatar from '@/components/user/UserAvatar';
 import { useReplyForm } from '@/modules/forum/hooks/topic/useReplyForm';
 import { Loading } from '@/components/common/Loading';
@@ -23,6 +23,7 @@ export default function ReplyForm({
     user,
     isAuthenticated,
     openLoginDialog,
+    isBanned,
     loading,
     replyContent,
     setReplyContent,
@@ -46,6 +47,22 @@ export default function ReplyForm({
         <div id='topic-reply-form' className='relative -top-16' />
         <p className='text-muted-foreground mb-4'>请先登录后再发表评论</p>
         <Button onClick={openLoginDialog}>登录</Button>
+      </div>
+    );
+  }
+
+  // 被封禁：直接以提示替代编辑器（后端也会拦，这里只是别让用户白写一遍）
+  // 解封时间与原因由顶部常驻的 BannedBanner 统一承载，此处不重复
+  if (isBanned) {
+    return (
+      <div className='mt-4 sm:mt-6 content-card p-6'>
+        <div id='topic-reply-form' className='relative -top-16' />
+        <div className='flex items-center gap-3'>
+          <Ban className='h-5 w-5 text-destructive shrink-0' />
+          <p className='text-sm font-medium text-card-foreground'>
+            账号已被封禁，无法发表回复
+          </p>
+        </div>
       </div>
     );
   }

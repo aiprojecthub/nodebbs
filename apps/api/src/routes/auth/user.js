@@ -34,6 +34,9 @@ export default async function userRoute(fastify, options) {
               phone: { type: ['string', 'null'] },
               isPhoneVerified: { type: 'boolean' },
               isBanned: { type: 'boolean' },
+              // 封禁详情：前端顶部常驻横幅据此展示原因与解封时间（null = 永久）
+              bannedUntil: { type: ['string', 'null'] },
+              bannedReason: { type: ['string', 'null'] },
               createdAt: { type: 'string' },
               lastSeenAt: { type: 'string' },
               messagePermission: { type: 'string' },

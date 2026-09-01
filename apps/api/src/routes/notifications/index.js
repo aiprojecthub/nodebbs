@@ -116,6 +116,8 @@ export default async function notificationRoutes(fastify, options) {
   // 标记通知为已读
   fastify.patch('/:id/read', {
     preHandler: [fastify.authenticate],
+    // 仅作用于自己的通知，不产生对外内容；被封禁用户仍需能清理通知列表
+    config: { skipBanCheck: true },
     schema: {
       tags: ['notifications'],
       description: '标记通知为已读',
@@ -156,6 +158,8 @@ export default async function notificationRoutes(fastify, options) {
   // 标记所有通知为已读
   fastify.post('/read-all', {
     preHandler: [fastify.authenticate],
+    // 同上：仅作用于自己的通知
+    config: { skipBanCheck: true },
     schema: {
       tags: ['notifications'],
       description: '标记所有通知为已读',
@@ -189,6 +193,8 @@ export default async function notificationRoutes(fastify, options) {
   // 删除通知
   fastify.delete('/:id', {
     preHandler: [fastify.authenticate],
+    // 同上：仅作用于自己的通知
+    config: { skipBanCheck: true },
     schema: {
       tags: ['notifications'],
       description: '删除通知',
@@ -222,6 +228,8 @@ export default async function notificationRoutes(fastify, options) {
   // 删除所有已读通知
   fastify.delete('/read/all', {
     preHandler: [fastify.authenticate],
+    // 同上：仅作用于自己的通知
+    config: { skipBanCheck: true },
     schema: {
       tags: ['notifications'],
       description: '删除所有已读通知',

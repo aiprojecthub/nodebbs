@@ -9,11 +9,16 @@ import { toast } from 'sonner';
 
 export default function ReportUserButton({ userId, username, variant = 'outline', size, className }) {
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
-  const { isAuthenticated, user, openLoginDialog } = useAuth();
+  const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
 
   const handleClick = () => {
     if (!isAuthenticated) {
       openLoginDialog();
+      return;
+    }
+
+    if (isBanned) {
+      toast.error('账号已被封禁，无法举报');
       return;
     }
 
@@ -38,6 +43,8 @@ export default function ReportUserButton({ userId, username, variant = 'outline'
         size={size}
         className={className}
         onClick={handleClick}
+        disabled={isBanned}
+        title={isBanned ? '账号已被封禁，无法举报' : undefined}
       >
         <Flag className='h-4 w-4' />
         举报用户

@@ -556,6 +556,8 @@ export default async function userRoutes(fastify, options) {
   // 修改密码
   fastify.post('/me/change-password', {
     preHandler: [fastify.authenticate],
+    // 账号安全类操作：被封禁用户仍可自救账号
+    config: { skipBanCheck: true },
     schema: {
       tags: ['users'],
       description: '修改密码',
@@ -764,6 +766,8 @@ export default async function userRoutes(fastify, options) {
   // 绑定邮箱（无邮箱用户）
   fastify.post('/me/bind-email', {
     preHandler: [fastify.authenticate],
+    // 账号安全类操作：被封禁用户仍可自救账号
+    config: { skipBanCheck: true },
     schema: {
       tags: ['users'],
       description: '绑定邮箱 - 仅限当前无邮箱的用户',
@@ -887,6 +891,8 @@ export default async function userRoutes(fastify, options) {
   // 绑定手机号 - 仅限当前无手机号的用户
   fastify.post('/me/bind-phone', {
     preHandler: [fastify.authenticate],
+    // 账号安全类操作：被封禁用户仍可自救账号
+    config: { skipBanCheck: true },
     schema: {
       tags: ['users'],
       description: '绑定手机号 - 仅限当前无手机号的用户',
@@ -1010,6 +1016,8 @@ export default async function userRoutes(fastify, options) {
   // 修改邮箱 - 统一的邮箱修改入口
   fastify.post('/me/change-email', {
     preHandler: [fastify.authenticate],
+    // 刻意不加 skipBanCheck：换邮箱会「释放」旧邮箱，被封禁用户可据此用原邮箱
+    // 重新注册一个干净账号，构成封禁规避。改密码（自救）已放行，够用了。
     schema: {
       tags: ['users'],
       description: '修改邮箱 - 一次性验证旧邮箱和新邮箱',
@@ -1159,6 +1167,8 @@ export default async function userRoutes(fastify, options) {
   // 修改手机号 - 统一的手机号修改入口
   fastify.post('/me/change-phone', {
     preHandler: [fastify.authenticate],
+    // 刻意不加 skipBanCheck：换手机号会「释放」旧号码，而 /auth/phone-login 对
+    // 未知号码是自动注册，被封禁用户可据此拿原号码开一个干净账号，构成封禁规避。
     schema: {
       tags: ['users'],
       description: '修改手机号 - 一次性验证旧手机号和新手机号',

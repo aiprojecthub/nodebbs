@@ -57,10 +57,7 @@ export default async function phoneLoginRoute(fastify) {
           return reply.code(403).send({ error: '该账号已被删除' });
         }
 
-        const banStatus = await fastify.checkUserBanStatus(user);
-        if (banStatus.isBanned) {
-          return reply.code(403).send({ error: fastify.getBanMessage(banStatus) });
-        }
+        // 被封禁用户可正常登录（只读 + 顶部常驻提示），写操作由 fastify.authenticate 拦截
 
         needSetPassword = !user.passwordHash;
       } else {

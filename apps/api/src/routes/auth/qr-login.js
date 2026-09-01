@@ -167,6 +167,8 @@ export default async function qrLoginRoutes(fastify, options) {
     '/confirm',
     {
       preHandler: [fastify.authenticate],
+      // 这是「登录」动作而非写内容，被封禁用户同样允许（与账号密码/验证码登录一致）
+      config: { skipBanCheck: true },
       schema: {
         tags: ['auth'],
         description: 'App端确认扫码登录',

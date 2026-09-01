@@ -21,7 +21,7 @@ export function useReplyItem({
   rewardStats,
   onRewardSuccess,
 }) {
-  const { user, isAuthenticated, openLoginDialog } = useAuth();
+  const { user, isAuthenticated, openLoginDialog, isBanned } = useAuth();
   const { canEditPost, canDeletePost } = usePermission();
 
   // ===== State =====
@@ -172,7 +172,7 @@ export function useReplyItem({
   };
 
   return {
-    user, isAuthenticated, openLoginDialog,
+    user, isAuthenticated, openLoginDialog, isBanned,
     localReply, localRewardStats,
     likingPostIds, deletingPostId,
     replyingToPostId, setReplyingToPostId,

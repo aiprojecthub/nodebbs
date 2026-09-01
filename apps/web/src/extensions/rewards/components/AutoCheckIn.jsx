@@ -7,13 +7,15 @@ import { rewardsApi } from '@/lib/api';
 import { toast } from 'sonner';
 
 export default function AutoCheckIn() {
-  const { isAuthenticated, user } = useAuth();
+  const { isAuthenticated, user, isBanned } = useAuth();
   const hasCheckedIn = useRef(false);
 
   useEffect(() => {
     const checkIn = async () => {
       // 如果未登录或本次会话已尝试签到，则跳过
-      if (!isAuthenticated || !user || hasCheckedIn.current) {
+      // 被封禁用户同样跳过：签到是写操作，后端必然 403，白白浪费一次请求
+      // 外加一次 user-banned 事件触发的 /auth/me 刷新
+      if (!isAuthenticated || !user || isBanned || hasCheckedIn.current) {
         return;
       }
 
@@ -39,7 +41,7 @@ export default function AutoCheckIn() {
     };
 
     checkIn();
-  }, [isAuthenticated, user?.id]);
+  }, [isAuthenticated, user?.id, isBanned]);
 
   return null;
 }

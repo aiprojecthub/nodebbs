@@ -16,7 +16,7 @@ import { useReplyItem } from '@/modules/forum/hooks/topic/useReplyItem';
  */
 export default function ReplyItem({ reply, topicId, onDeleted, onReplyAdded, isRewardEnabled, rewardStats, onRewardSuccess }) {
   const {
-    isAuthenticated, openLoginDialog,
+    isAuthenticated, openLoginDialog, isBanned,
     localReply, localRewardStats,
     likingPostIds, deletingPostId,
     replyingToPostId, setReplyingToPostId,
@@ -80,6 +80,7 @@ export default function ReplyItem({ reply, topicId, onDeleted, onReplyAdded, isR
               reply={localReply}
               isAuthenticated={isAuthenticated}
               openLoginDialog={openLoginDialog}
+              isBanned={isBanned}
               isRewardEnabled={isRewardEnabled}
               isOwnReply={isOwnReply}
               canEdit={canEdit}

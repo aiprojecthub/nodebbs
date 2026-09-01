@@ -33,6 +33,7 @@ export default function TopicActions() {
   const {
     topic,
     isAuthenticated,
+    isBanned,
     actionLoading,
     isEditDialogOpen,
     setIsEditDialogOpen,
@@ -61,8 +62,8 @@ export default function TopicActions() {
             topic.isSubscribed ? 'bg-primary/10 border-primary text-primary' : ''
           }`}
           onClick={toggleSubscribe}
-          disabled={actionLoading.subscribe || !isAuthenticated}
-          title={topic.isSubscribed ? '取消订阅通知' : '订阅通知'}
+          disabled={actionLoading.subscribe || !isAuthenticated || isBanned}
+          title={isBanned ? '账号已被封禁，无法订阅' : topic.isSubscribed ? '取消订阅通知' : '订阅通知'}
         >
           {actionLoading.subscribe ? (
             <Loader2 className='h-4 w-4 animate-spin' />
@@ -77,8 +78,8 @@ export default function TopicActions() {
           size='sm'
           className={`flex-1 ${topic.isBookmarked ? 'text-yellow-600' : ''}`}
           onClick={toggleBookmark}
-          disabled={actionLoading.bookmark || !isAuthenticated}
-          title={topic.isBookmarked ? '取消收藏' : '收藏话题'}
+          disabled={actionLoading.bookmark || !isAuthenticated || isBanned}
+          title={isBanned ? '账号已被封禁，无法收藏' : topic.isBookmarked ? '取消收藏' : '收藏话题'}
         >
           {actionLoading.bookmark ? (
             <Loader2 className='h-4 w-4 animate-spin' />
@@ -96,7 +97,8 @@ export default function TopicActions() {
               variant='outline'
               size='sm'
               className='flex-1'
-              disabled={!isAuthenticated}
+              disabled={!isAuthenticated || isBanned}
+              title={isBanned ? '账号已被封禁，无法进行此类操作' : undefined}
             >
               <MoreHorizontal className='h-4 w-4' />
             </Button>

@@ -11,7 +11,7 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 
 export default function SendMessageButton({ recipientId, recipientName, recipientMessagePermission = 'everyone', variant = 'outline', className = 'w-full' }) {
-  const { isAuthenticated, user, openLoginDialog } = useAuth();
+  const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [content, setContent] = useState('');
   const [sending, setSending] = useState(false);
@@ -87,6 +87,10 @@ export default function SendMessageButton({ recipientId, recipientName, recipien
       openLoginDialog();
       return;
     }
+    if (isBanned && open) {
+      toast.error('账号已被封禁，无法发送站内信');
+      return;
+    }
     setIsOpen(open);
   };
 
@@ -96,6 +100,8 @@ export default function SendMessageButton({ recipientId, recipientName, recipien
         className={className}
         variant={variant}
         onClick={() => handleOpenChange(true)}
+        disabled={isBanned}
+        title={isBanned ? '账号已被封禁，无法发送站内信' : undefined}
       >
         <Mail className='h-4 w-4' />
         发送消息

@@ -50,8 +50,20 @@ export function AuthProvider({ children, initialUser }) {
       setLoginDialogOpen(true);
     };
 
+    // 监听被封禁事件（由 api 层在 403 + code:USER_BANNED 时广播）
+    // 只刷新用户态，让顶部 BannedBanner 在「会话中途被管理员封禁」时立刻出现。
+    // 提示文案不在这里弹：api 层已把 error.message 规范化，由发起操作的组件
+    // 用它原有的 catch 弹唯一一条，避免双 toast。
+    const handleBanned = () => {
+      refreshUser();
+    };
+
     window.addEventListener('unauthorized', handleUnauthorized);
-    return () => window.removeEventListener('unauthorized', handleUnauthorized);
+    window.addEventListener('user-banned', handleBanned);
+    return () => {
+      window.removeEventListener('unauthorized', handleUnauthorized);
+      window.removeEventListener('user-banned', handleBanned);
+    };
   }, []);
 
   // 检查认证状态
@@ -135,9 +147,18 @@ export function AuthProvider({ children, initialUser }) {
   }, []);
 
   // 设置认证数据（用于扫码登录等外部认证成功后）
-  const setAuthData = useCallback((userData) => {
-    // 设置用户数据
-    setUser(enhanceUser(userData));
+  //
+  // 刻意忽略调用方传入的 user，改为重新拉 /auth/me：扫码登录的 /qr-login/status
+  // 响应 schema 只声明了 id/username/email/name/avatar/role，isBanned 与 RBAC 数据
+  // （userRoles/permissions）都会被 fast-json-stringify 剥掉。直接用它建立会话，
+  // 会让扫码登录的被封禁用户看不到顶部横幅、管理员的 isAdmin 恒为 false。
+  const setAuthData = useCallback(async () => {
+    try {
+      const currentUser = await authApi.getCurrentUser();
+      setUser(enhanceUser(currentUser));
+    } catch (err) {
+      console.error('Failed to load user after external auth:', err);
+    }
     // 刷新设置
     refreshSettings();
     // 关闭登录对话框
@@ -176,6 +197,11 @@ export function AuthProvider({ children, initialUser }) {
     loading,
     error,
     isAuthenticated: !!user,
+    // 封禁状态（派生自 /auth/me，组件不必直接摸 user 上的字段）
+    isBanned: !!user?.isBanned,
+    banInfo: user?.isBanned
+      ? { until: user.bannedUntil ?? null, reason: user.bannedReason ?? null }
+      : null,
     login,
     loginByPhone,
     register,

@@ -27,7 +27,7 @@ export function useTopicActions() {
     actionLoading,
   } = useTopicContext();
 
-  const { user, isAuthenticated, openLoginDialog } = useAuth();
+  const { user, isAuthenticated, openLoginDialog, isBanned } = useAuth();
 
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [editLoading, setEditLoading] = useState(false);
@@ -91,6 +91,8 @@ export function useTopicActions() {
     user,
     isAuthenticated,
     openLoginDialog,
+    // 被封禁时禁用全部写操作入口（后端同样拦截）
+    isBanned,
     // 操作 loading 状态
     actionLoading,
     // 编辑对话框

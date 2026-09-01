@@ -97,16 +97,13 @@ export default async function loginRoute(fastify, options) {
         return reply.code(403).send({ error: '该账号已被删除' });
       }
 
-      // 检查账号是否被封禁（支持临时封禁）
-      const banStatus = await fastify.checkUserBanStatus(user);
-      if (banStatus.isBanned) {
-        return reply.code(403).send({ error: fastify.getBanMessage(banStatus) });
-      }
+      // 注意：被封禁用户可正常登录（只读 + 顶部常驻提示），写操作由 fastify.authenticate 拦截。
+      // 此处不做封禁判断。
 
       // 检查用户是否设置了密码 (第三方登录用户可能没有密码)
       if (!user.passwordHash) {
         // 该账号未设置密码，请使用第三方登录或找回密码
-        return reply.code(401).send({ error: '用户名/邮箱或密码错误ha' });
+        return reply.code(401).send({ error: '用户名/邮箱或密码错误' });
       }
 
       // 验证密码

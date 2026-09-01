@@ -18,7 +18,7 @@ export function useReplyForm({
 }) {
   const router = useRouter();
   const { topic, toggleTopicStatus, refreshTopic } = useTopicContext();
-  const { user, isAuthenticated, openLoginDialog, loading } = useAuth();
+  const { user, isAuthenticated, openLoginDialog, loading, isBanned } = useAuth();
   const [replyContent, setReplyContent] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -34,6 +34,12 @@ export function useReplyForm({
 
     if (!isAuthenticated) {
       openLoginDialog();
+      return;
+    }
+
+    // 兜底：正常路径下 ReplyForm 已把编辑器换成封禁提示，这里防的是快捷键提交
+    if (isBanned) {
+      toast.error('账号已被封禁，无法发表回复');
       return;
     }
 
@@ -109,6 +115,8 @@ export function useReplyForm({
     isAuthenticated,
     /** 打开登录弹窗方法 */
     openLoginDialog,
+    /** 是否被封禁（封禁期间不可回复；原因/解封时间见顶部 BannedBanner） */
+    isBanned,
     /** 加载状态 */
     loading,
     /** 回复框内容 */

@@ -21,7 +21,7 @@ import { useAuth } from '@/contexts/AuthContext';
  * 以 ... 图标触发下拉菜单, 相比平铺按钮更节省空间
  */
 export default function UserMoreMenu({ userId, username, className }) {
-  const { isAuthenticated, user, openLoginDialog } = useAuth();
+  const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
   const [isBlocked, setIsBlocked] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showBlockDialog, setShowBlockDialog] = useState(false);
@@ -102,6 +102,8 @@ export default function UserMoreMenu({ userId, username, className }) {
             size='icon'
             aria-label='更多操作'
             className={className}
+            disabled={isBanned}
+            title={isBanned ? '账号已被封禁，无法进行此类操作' : undefined}
           >
             <MoreHorizontal className='h-4 w-4' />
           </Button>

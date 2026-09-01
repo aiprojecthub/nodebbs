@@ -173,6 +173,8 @@ export default async function oauthLinkRoutes(fastify, options) {
     '/:provider/link/callback',
     {
       preHandler: [fastify.authenticate],
+      // 账号安全类操作：被封禁用户仍可管理自己的登录方式
+      config: { skipBanCheck: true },
       schema: {
         tags: ['auth'],
         description: '三方账号关联回调（需登录）',
@@ -291,6 +293,8 @@ export default async function oauthLinkRoutes(fastify, options) {
     '/unlink/:provider',
     {
       preHandler: [fastify.authenticate],
+      // 刻意不加 skipBanCheck：解绑会「释放」三方身份，配合换邮箱即可用同一个
+      // GitHub/微信身份注册新号，构成封禁规避。关联（link）不释放任何东西，故放行。
       schema: {
         tags: ['auth'],
         description: '解除三方账号关联',

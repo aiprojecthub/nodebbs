@@ -34,9 +34,23 @@ class ApiClient {
 
       const data = await response.json();
 
+      // 被封禁：广播给 AuthContext 刷新用户态（覆盖「会话中途被封禁」，让顶部横幅立刻出现）。
+      // 这里**不弹 toast**：各处的 catch 块普遍是 toast.error(err.message)，
+      // 再弹一个就会双提示。改为把 message 规范化成短句，由组件原有的 catch 弹唯一一条；
+      // 解封时间与原因不进 message，由顶部常驻的 BannedBanner 承载。
+      const isBanned = response.status === 403 && data?.code === 'USER_BANNED';
+      if (isBanned && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('user-banned'));
+      }
+
       if (!response.ok) {
-        const error = new Error(data.message || data.error || 'API 请求失败');
+        const error = new Error(
+          isBanned
+            ? '账号已被封禁，无法进行此操作'
+            : data.message || data.error || 'API 请求失败'
+        );
         error.status = response.status;
+        error.code = data.code;
         error.resetTime = data.resetTime;
         throw error;
       }

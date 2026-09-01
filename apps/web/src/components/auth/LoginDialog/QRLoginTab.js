@@ -55,8 +55,10 @@ export function QRLoginTab({ onSuccess }) {
           clearInterval(pollingRef.current);
 
           // 保存 token 和用户信息
-          // 注意：Cookie 已经由后端 Set-Cookie 设置，这里只需要更新 Context 状态
-          setAuthData(data.user);
+          // 注意：Cookie 已经由后端 Set-Cookie 设置，这里只需要更新 Context 状态。
+          // setAuthData 内部会重新拉 /auth/me——本接口返回的 data.user 是被响应
+          // schema 裁剪过的精简版，缺 isBanned 与 RBAC 数据，不能直接用。
+          setAuthData();
 
           toast.success('扫码登录成功！');
 

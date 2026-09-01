@@ -108,11 +108,7 @@ export async function handleOAuthLogin(
     throw new Error('该账号已被删除');
   }
 
-  // 检查用户是否被封禁（支持临时封禁）
-  const banStatus = await fastify.checkUserBanStatus(user);
-  if (banStatus.isBanned) {
-    throw new Error(fastify.getBanMessage(banStatus));
-  }
+  // 被封禁用户可正常登录（只读 + 顶部常驻提示），写操作由 fastify.authenticate 拦截
 
   // 更新最后登录 IP 和时间
   if (ip) {

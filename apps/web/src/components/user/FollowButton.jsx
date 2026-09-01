@@ -8,7 +8,7 @@ import { Loader2, UserPlus, UserMinus } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 
 export default function FollowButton({ username, initialIsFollowing, isFollowing: isFollowingProp, onFollowChange, className }) {
-  const { user, isAuthenticated, openLoginDialog } = useAuth();
+  const { user, isAuthenticated, openLoginDialog, isBanned } = useAuth();
   const externalValue = initialIsFollowing ?? isFollowingProp ?? false;
   const [isFollowing, setIsFollowing] = useState(externalValue);
   const [loading, setLoading] = useState(false);
@@ -20,6 +20,11 @@ export default function FollowButton({ username, initialIsFollowing, isFollowing
   const handleToggleFollow = async () => {
     if (!isAuthenticated) {
       openLoginDialog();
+      return;
+    }
+
+    if (isBanned) {
+      toast.error('账号已被封禁，无法关注');
       return;
     }
 
@@ -57,7 +62,8 @@ export default function FollowButton({ username, initialIsFollowing, isFollowing
   return (
     <Button
       onClick={handleToggleFollow}
-      disabled={loading}
+      disabled={loading || isBanned}
+      title={isBanned ? '账号已被封禁，无法关注' : undefined}
       variant={isFollowing ? 'outline' : 'default'}
       className={className}
     >

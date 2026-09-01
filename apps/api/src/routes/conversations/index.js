@@ -544,6 +544,9 @@ export default async function conversationRoutes(fastify) {
     '/:userId/read',
     {
       preHandler: [fastify.authenticate],
+      // 仅作用于自己这一侧的未读计数，不产生对外内容；与通知已读同理，
+      // 否则被封禁用户的未读角标永远清不掉
+      config: { skipBanCheck: true },
       schema: {
         tags: ['conversations'],
         description: '标记与指定用户的会话所有消息已读',

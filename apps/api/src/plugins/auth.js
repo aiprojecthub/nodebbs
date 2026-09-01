@@ -78,19 +78,27 @@ async function authPlugin(fastify) {
     if (user.bannedUntil) {
       const now = new Date();
       if (new Date(user.bannedUntil) <= now) {
-        // 封禁已过期，自动解除
-        await db
-          .update(users)
-          .set({
-            isBanned: false,
-            bannedUntil: null,
-            bannedReason: null,
-            bannedBy: null,
-          })
-          .where(eq(users.id, user.id));
+        // 封禁已过期，自动解除。
+        //
+        // 落库失败不能让请求挂掉：本函数现在跑在读路径上（见 resolveUser），
+        // 而 getUserInfo 可能是从 Redis 命中的，此时 DB 抖动原本不影响 GET /auth/me。
+        // 「已过期」是墙上时钟事实，落库只是持久化，失败就等下个请求重试。
+        try {
+          await db
+            .update(users)
+            .set({
+              isBanned: false,
+              bannedUntil: null,
+              bannedReason: null,
+              bannedBy: null,
+            })
+            .where(eq(users.id, user.id));
 
-        // 清除缓存
-        await fastify.cache.invalidate([`user:${user.id}`]);
+          // 清除缓存
+          await fastify.cache.invalidate([`user:${user.id}`]);
+        } catch (error) {
+          fastify.log.warn(error, `[鉴权] 用户 ${user.id} 临时封禁到期自动解除失败，将在下次请求重试`);
+        }
 
         return { isBanned: false };
       }
@@ -119,9 +127,30 @@ async function authPlugin(fastify) {
     return message;
   }
 
-  // 暴露封禁检查函数供其他路由使用（如登录）
+  /**
+   * 构造封禁 403 响应体
+   *
+   * 形状与 requireEmailVerification（plugins/emailVerification.js）对齐：带机器可读的 code，
+   * 前端据此把「被封禁」与其它 403 区分开，统一提示而非抛原始报错。
+   *
+   * @param {{ reason?: string, until?: Date }} banInfo
+   */
+  function buildBanResponse(banInfo) {
+    return {
+      error: '账号已被封禁',
+      message: getBanMessage(banInfo),
+      code: 'USER_BANNED',
+      ban: {
+        reason: banInfo.reason ?? null,
+        until: banInfo.until ?? null,
+      },
+    };
+  }
+
+  // 暴露封禁工具供其他路由/服务复用（登录链路已不做封禁判断，被封禁用户可正常登录）
   fastify.decorate('checkUserBanStatus', checkUserBanStatus);
   fastify.decorate('getBanMessage', getBanMessage);
+  fastify.decorate('buildBanResponse', buildBanResponse);
 
   // ============ 用户信息获取与缓存 ============
 
@@ -158,10 +187,16 @@ async function authPlugin(fastify) {
    * 公共用户解析：JWT 验证 → 获取用户 → 删除/封禁检查 → RBAC 权限增强
    * 所有需要认证的 preHandler 共用此逻辑
    *
+   * 封禁状态**无条件**检查（不受 checkBan 影响），checkBan 只决定是否据此拒绝请求：
+   * checkUserBanStatus 内含「临时封禁到期自动解除」，读请求也要跑到，否则已过期的
+   * 封禁会一直挂在 /auth/me 上（前端横幅撤不掉），直到用户偶然发起一次写操作才解除。
+   * 注意该行为只覆盖走本函数的守卫（authenticate / requireAdmin / requirePermission）；
+   * optionalAuth 不走这里，匿名可读接口不承担解封职责。
+   *
    * @param {Object} request - Fastify request 对象
    * @param {Object} reply - Fastify reply 对象
    * @param {Object} options - 配置选项
-   * @param {boolean} options.checkBan - 是否检查封禁状态，默认 false
+   * @param {boolean} options.checkBan - 封禁时是否拒绝请求，默认 false
    * @returns {Promise<Object|null>} 用户对象，验证失败时返回 null（已发送错误响应）
    */
   async function resolveUser(request, reply, { checkBan = false } = {}) {
@@ -184,12 +219,19 @@ async function authPlugin(fastify) {
       return null;
     }
 
-    if (checkBan) {
-      const banStatus = await checkUserBanStatus(user);
-      if (banStatus.isBanned) {
-        reply.code(403).send({ error: '访问被拒绝', message: getBanMessage(banStatus) });
-        return null;
-      }
+    const banStatus = await checkUserBanStatus(user);
+
+    // 自动解除后同步内存副本：DB 与缓存已由 checkUserBanStatus 处理，但 user 是本次
+    // 请求已取到的旧快照，不同步会让本次响应仍带着过期的封禁字段。
+    user.isBanned = banStatus.isBanned;
+    if (!banStatus.isBanned) {
+      user.bannedUntil = null;
+      user.bannedReason = null;
+    }
+
+    if (checkBan && banStatus.isBanned) {
+      reply.code(403).send(buildBanResponse(banStatus));
+      return null;
     }
 
     request.user = await fastify.permission.enrichUser(user);
@@ -200,8 +242,10 @@ async function authPlugin(fastify) {
 
   /**
    * 基础认证：验证 JWT 并注入用户信息到 request.user
-   * 写操作（POST/PUT/PATCH/DELETE）自动检查封禁状态，GET 请求不受影响。
-   * 如需跳过写操作的封禁检查，可在路由 config 中设置 skipBanCheck: true
+   *
+   * 被封禁用户可正常登录与浏览，仅写操作（POST/PUT/PATCH/DELETE）被拒（403 + code:USER_BANNED）。
+   * 这是 fail-closed 的默认值：新增写路由自动受保护，需放行的（账号安全类、通知已读等）
+   * 在路由 config 中显式声明 skipBanCheck: true。
    */
   fastify.decorate('authenticate', async function(request, reply) {
     const isWriteMethod = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method);

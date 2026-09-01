@@ -51,7 +51,7 @@ import { Input } from '@/components/ui/input';
  */
 export default function Header() {
   const router = useRouter();
-  const { user, isAuthenticated, loading, logout, openLoginDialog } = useAuth();
+  const { user, isAuthenticated, loading, logout, openLoginDialog, isBanned } = useAuth();
   const { settings } = useSettings();
   const { isWalletEnabled } = useLedger();
   const { hasDashboardAccess } = usePermission();
@@ -218,16 +218,28 @@ export default function Header() {
                         </DropdownMenuContent>
                       </DropdownMenu>
 
-                      {/* 发布按钮 — 风格 "New" 按钮 */}
-                      <Link href='/create'>
+                      {/* 发布按钮 — 风格 "New" 按钮（被封禁时禁用，不再包 Link 以免绕过） */}
+                      {isBanned ? (
                         <Button
                           size='sm'
+                          disabled
+                          title='账号已被封禁，无法发布内容'
                           className='h-8 px-4 rounded-md text-sm font-semibold shadow-sm'
                         >
                           发布话题
                           <Plus className='h-3.5 w-3.5' />
                         </Button>
-                      </Link>
+                      ) : (
+                        <Link href='/create'>
+                          <Button
+                            size='sm'
+                            className='h-8 px-4 rounded-md text-sm font-semibold shadow-sm'
+                          >
+                            发布话题
+                            <Plus className='h-3.5 w-3.5' />
+                          </Button>
+                        </Link>
+                      )}
                     </>
                   ) : (
                     /* 未登录：登录按钮 */
