@@ -26,6 +26,7 @@ async function sitemapApi(endpoint) {
   try {
     const res = await fetch(`${getApiBaseUrl()}${endpoint}`, {
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return null;
     return await res.json();

@@ -49,6 +49,35 @@ const app = Fastify({
 app.register(server);
 
 /**
+ * 优雅关闭处理（确保 Docker stop / restart 时及时释放 HTTP 连接、数据库与 Redis 连接池）
+ */
+let isShuttingDown = false;
+async function gracefulShutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  app.log.info(`[系统] 收到 ${signal} 信号，正在优雅关闭服务...`);
+
+  // 兜底超时，避免异常长连接阻塞容器退出
+  const forceExitTimer = setTimeout(() => {
+    app.log.error('[系统] 优雅关闭超时，强制退出进程');
+    process.exit(1);
+  }, 8000);
+  forceExitTimer.unref();
+
+  try {
+    await app.close();
+    app.log.info('[系统] 服务已安全关闭');
+    process.exit(0);
+  } catch (err) {
+    app.log.error(err, '[系统] 优雅关闭过程中发生错误');
+    process.exit(1);
+  }
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+
+/**
  * 启动服务监听
  */
 app.listen(

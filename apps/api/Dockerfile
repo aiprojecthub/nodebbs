@@ -24,7 +24,8 @@ COPY . .
 #   - out/json: 仅包含 package.json 文件（用于 Docker 层缓存优化）
 #   - out/full: 包含完整的源代码和依赖
 # 注意：使用 package.json 中的 "name" 字段值，不是目录名
-RUN pnpm dlx turbo prune nodebbs-api --docker
+# 锁定 turbo 版本，确保跨时间/跨环境构建可重复
+RUN pnpm dlx turbo@2.9.6 prune nodebbs-api --docker
 
 # ============================================
 # 阶段 2: 安装生产依赖
@@ -42,7 +43,7 @@ COPY --from=pruner /app/out/pnpm-workspace.yaml ./pnpm-workspace.yaml
 
 # 安装依赖 - 使用 --frozen-lockfile 确保构建可重复性
 # --prefer-offline: 优先使用缓存，加速构建
-# --prod: 仅安装生产依赖
+# 注意：保留 devDependencies（包含 drizzle-kit），供部署后在容器内执行 db:push / db:migrate
 RUN --mount=type=cache,id=pnpm,target=/root/.pnpm-store \
     pnpm install --frozen-lockfile --prefer-offline
 

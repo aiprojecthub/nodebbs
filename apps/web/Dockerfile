@@ -24,7 +24,8 @@ COPY . .
 #   - out/json: 仅包含 package.json 文件（用于 Docker 层缓存优化）
 #   - out/full: 包含完整的源代码和依赖
 # 注意：使用 package.json 中的 "name" 字段值，不是目录名
-RUN pnpm dlx turbo prune nodebbs-web --docker
+# 锁定 turbo 版本，确保跨时间/跨环境构建可重复
+RUN pnpm dlx turbo@2.9.6 prune nodebbs-web --docker
 
 # ============================================
 # 阶段 2: 安装所有依赖（构建时需要）
@@ -55,13 +56,15 @@ WORKDIR /app
 # 环境变量
 ENV NEXT_TELEMETRY_DISABLED=1
 
-# 可覆盖的 Node.js 构建选项
-# 默认空（让 V8 根据物理内存自动设置，高配机器不受影响）
+# 可覆盖的构建资源选项
+# 默认空（让 V8 / Next.js 根据物理资源自动设置，高配机器不受影响）
 # 低配机器构建时通过 --build-arg 传入，例如：
-#   docker build --build-arg NODE_OPTIONS="--max-old-space-size=2048" .
-# 经验值：给到机器可用内存的 75% 左右，避免 OOM 或频繁 GC
+#   docker build --build-arg NODE_OPTIONS="--max-old-space-size=2048" --build-arg NEXT_BUILD_CPUS=2 .
+# 经验值：内存给到机器可用内存的 75% 左右，避免 OOM 或频繁 GC
 ARG NODE_OPTIONS=""
+ARG NEXT_BUILD_CPUS=""
 ENV NODE_OPTIONS=$NODE_OPTIONS
+ENV NEXT_BUILD_CPUS=$NEXT_BUILD_CPUS
 
 # 先复制已安装依赖的目录结构（包括所有 node_modules）
 COPY --from=deps /app/ ./
@@ -69,9 +72,9 @@ COPY --from=deps /app/ ./
 # 再复制 prune 的完整源代码（会覆盖上面的源文件，但保留 node_modules）
 COPY --from=pruner /app/out/full/ ./
 
-# 构建应用（使用 turbo 在根目录构建）
+# 直接构建 nodebbs-web（已由 turbo prune 裁剪为单应用，省去外层 turbo 进程开销）
 # Next.js 会生成 standalone 输出到 apps/web/.next
-RUN pnpm turbo build --filter=nodebbs-web
+RUN pnpm --filter nodebbs-web build
 
 # ============================================
 # 阶段 4: 生产环境运行时（仅包含运行时文件）
@@ -104,9 +107,9 @@ USER nextjs
 # 暴露端口
 EXPOSE 3100
 
-# 健康检查
+# 健康检查（探测轻量 /healthz 端点，避免触发完整首页 SSR）
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD node -e "require('http').get('http://localhost:3100', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
+  CMD node -e "require('http').get('http://localhost:3100/healthz', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"
 
 # 启动命令（standalone 模式会生成 server.js）
 CMD ["node", "apps/web/server.js"]

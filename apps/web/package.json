@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack -p 3100",
-    "build": "next build --turbopack",
+    "build": "next build --webpack",
     "prod": "dotenvx run -- pm2 start ecosystem.config.cjs"
   },
   "dependencies": {
