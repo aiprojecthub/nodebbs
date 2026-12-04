@@ -6,7 +6,8 @@ import {
   xmlResponse,
 } from '@/lib/server/sitemap';
 
-export const revalidate = 3600;
+// 运行时动态生成，避免构建期无后端 API 或读取 cookies/headers 时触发静态预渲染异常
+export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const base = await getPublicBaseUrl();

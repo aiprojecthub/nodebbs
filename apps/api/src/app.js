@@ -14,20 +14,17 @@ import env from './config/env.js';
 
 /**
  * 日志配置
- * - 开发环境：debug 级别 + pino-pretty 彩色输出
- * - 生产环境：info 级别 + JSON 格式
+ * - 开发环境：debug 级别 + pino-pretty 彩色输出（使用 stream 绕过 thread-stream worker，避免 Node 24 + --watch 冲突）
+ * - 生产环境：info 级别 + JSON 格式（不加载 pino-pretty）
  */
 const logger = {
   level: env.isDev ? 'debug' : 'info',
-  transport: env.isDev
-    ? {
-        target: 'pino-pretty',
-        options: {
-          colorize: true,
-          translateTime: 'SYS:yyyy-mm-dd HH:MM:ss',
-          singleLine: false,
-        },
-      }
+  stream: env.isDev
+    ? (await import('pino-pretty')).default({
+        colorize: true,
+        translateTime: 'SYS:yyyy-mm-dd HH:MM:ss',
+        singleLine: false,
+      })
     : undefined,
 };
 
