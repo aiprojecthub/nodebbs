@@ -1,126 +1,18 @@
 /**
- * 审核适配器（gate 类：topic / post；stage 类：createFieldAdapter 派生的字段暂存）。
+ * 底座内置审核适配器（仅含通用字段暂存工厂与用户资料适配器）。
+ * 业务模块的自有审核适配器（如 topic / post）由各模块自行通过 fastify.moderation.register() 注入。
  *
  * 每个适配器封装某内容类型的审核副作用，让通用审核服务无需了解业务细节：
  *   - type / label / kind：类型标识、审核台显示名、审核模型（'gate' 行门禁 | 'stage' 字段暂存）
  *   - defaultEnabled：未显式配置时是否默认需要审核（gate 类 true、stage 类 false，可在工厂覆盖）
  *   - settle(dbx, item, action)：事务内落地审核结果（gate 翻 approval_status；stage 通过写回、驳回 no-op）
  *   - [gate]  setStatus(dbx, targetId, status)：把审核状态落到业务行（入队/直接通过用；写 approval_status）
- *   - [gate]  onApproved(item)：通过后的领域副作用（发 TOPIC_CREATED / POST_CREATED 事件）
+ *   - [gate]  onApproved(item)：通过后的领域副作用
  *   - [stage] apply(dbx, targetId, payload)：审核关时把 payload.value 直接写回目标字段（见 createFieldAdapter）
  *   - describe(item)：审核台展示所需的规范化字段（优先用 item.snapshot，避免 N+1）
- *
- * 事件统一由 onApproved 发射（原先分散在 topics/posts 路由内联 emit）。
  */
-import { and, eq } from 'drizzle-orm';
-import db from '../../db/index.js';
-import { topics, posts, users } from '../../db/schema.js';
-import { EVENTS } from '../../constants/events.js';
-
-/**
- * 话题适配器。
- * 注意：话题的审核状态与其首帖（postNumber=1，即话题正文）保持一致，
- * 与既有 moderation 路由 approve/reject 同时更新两者的逻辑对齐。
- */
-export function createTopicAdapter(fastify) {
-  // 提取为闭包，供 setStatus（入队/直接通过）与 settle（审核落地）共用
-  const setStatus = async (dbx, targetId, status) => {
-    await dbx.update(topics).set({ approvalStatus: status }).where(eq(topics.id, targetId));
-    await dbx
-      .update(posts)
-      .set({ approvalStatus: status })
-      .where(and(eq(posts.topicId, targetId), eq(posts.postNumber, 1)));
-  };
-  return {
-    type: 'topic',
-    label: '话题',
-    kind: 'gate',
-
-    defaultEnabled: true,
-
-    setStatus,
-
-    // 事务内落地审核结果：gate 直接翻 approval_status（通过/驳回都翻）
-    async settle(dbx, item, action) {
-      await setStatus(dbx, item.targetId, action === 'approve' ? 'approved' : 'rejected');
-    },
-
-    async onApproved(item) {
-      if (!fastify.eventBus) return;
-      const [t] = await db.select().from(topics).where(eq(topics.id, item.targetId)).limit(1);
-      if (!t) return;
-      fastify.eventBus.emit(EVENTS.TOPIC_CREATED, {
-        id: t.id,
-        userId: t.userId,
-        title: t.title,
-        slug: t.slug,
-        categoryId: t.categoryId,
-        createdAt: t.createdAt,
-      });
-    },
-
-    describe(item) {
-      const s = item.snapshot || {};
-      return {
-        layout: 'topic',
-        title: s.title || null,
-        preview: s.preview || null,
-        topicId: item.targetId,
-        href: `/topic/${item.targetId}`,
-      };
-    },
-  };
-}
-
-/**
- * 回复适配器。
- * 与既有逻辑对齐：仅 postNumber>1 的回复在通过时触发 POST_CREATED（话题正文由话题适配器负责）。
- */
-export function createPostAdapter(fastify) {
-  const setStatus = async (dbx, targetId, status) => {
-    await dbx.update(posts).set({ approvalStatus: status }).where(eq(posts.id, targetId));
-  };
-  return {
-    type: 'post',
-    label: '回复',
-    kind: 'gate',
-
-    defaultEnabled: true,
-
-    setStatus,
-
-    // 事务内落地审核结果：gate 直接翻 approval_status（通过/驳回都翻）
-    async settle(dbx, item, action) {
-      await setStatus(dbx, item.targetId, action === 'approve' ? 'approved' : 'rejected');
-    },
-
-    async onApproved(item) {
-      if (!fastify.eventBus) return;
-      const [p] = await db.select().from(posts).where(eq(posts.id, item.targetId)).limit(1);
-      if (!p || p.postNumber <= 1) return;
-      fastify.eventBus.emit(EVENTS.POST_CREATED, {
-        id: p.id,
-        userId: p.userId,
-        topicId: p.topicId,
-        postNumber: p.postNumber,
-        replyToPostId: p.replyToPostId || null,
-        createdAt: p.createdAt,
-      });
-    },
-
-    describe(item) {
-      const s = item.snapshot || {};
-      return {
-        layout: 'post',
-        title: null,
-        preview: s.preview || null,
-        topicId: s.topicId || null,
-        topicTitle: s.topicTitle || null,
-        href: s.topicId ? `/topic/${s.topicId}#post-${item.targetId}` : null,
-      };
-    },
-  };
-}
+import { eq } from 'drizzle-orm';
+import { users } from '../../db/schema.js';
 
 /**
  * 字段暂存适配器工厂（P2，kind='stage'）。

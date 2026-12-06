@@ -1,31 +1,28 @@
 import {
-  checkIn,
-  getPostRewards,
+  getTargetRewards,
+  getBatchTargetRewardStats,
   getCreditRanking,
 } from '../services/rewardService.js';
 import { DEFAULT_CURRENCY_CODE } from '../../ledger/constants.js';
 import { postRewards } from '../schema.js';
 import db from '../../../db/index.js';
-import { posts, users } from '../../../db/schema.js';
-import { eq, sql, inArray, and, count, sum } from 'drizzle-orm';
 
-export default async function rewardsRoutes(fastify, options) {
-  
-  // ============ Feature Interfaces ============
+export default async function rewardsRoutes(fastify) {
+  // ============ 通用内容打赏接口 ============
 
-  // ============ Feature Interfaces ============
-
-  // 打赏帖子
+  // 打赏目标内容（兼容旧参数 { postId, amount } 与通用参数 { targetType, targetId, amount }）
   fastify.post('/reward', {
     preHandler: [fastify.authenticate],
     schema: {
       tags: ['rewards'],
-      description: '打赏帖子',
+      description: '打赏目标内容（支持通用 targetType/targetId 及兼容旧版 postId）',
       security: [{ bearerAuth: [] }],
       body: {
         type: 'object',
-        required: ['postId', 'amount'],
+        required: ['amount'],
         properties: {
+          targetType: { type: 'string', minLength: 1, maxLength: 30 },
+          targetId: { type: 'number' },
           postId: { type: 'number' },
           amount: { type: 'number', minimum: 1 },
           message: { type: 'string', maxLength: 200 },
@@ -43,24 +40,37 @@ export default async function rewardsRoutes(fastify, options) {
     },
   }, async (request, reply) => {
     try {
-      const { postId, amount, message = null } = request.body;
+      const {
+        targetType: rawTargetType,
+        targetId: rawTargetId,
+        postId,
+        amount,
+        message = null,
+      } = request.body;
 
-      // 验证帖子
-      const [post] = await db
-        .select({
-          id: posts.id,
-          userId: posts.userId,
-          topicId: posts.topicId,
-          isDeleted: posts.isDeleted,
-          postNumber: posts.postNumber,
-        })
-        .from(posts)
-        .where(eq(posts.id, postId))
-        .limit(1);
+      // 兼容旧版仅传 postId 的调用方
+      const targetType = rawTargetType || (postId !== undefined ? 'post' : null);
+      const targetId = rawTargetId ?? postId;
 
-      if (!post) return reply.code(404).send({ error: '帖子不存在' });
-      if (post.isDeleted) return reply.code(400).send({ error: '无法打赏已删除的帖子' });
-      if (post.userId === request.user.id) return reply.code(400).send({ error: '不能打赏自己的帖子' });
+      if (!targetType || targetId === undefined || targetId === null) {
+        return reply.code(400).send({ error: '缺少打赏目标参数（targetType/targetId 或 postId）' });
+      }
+
+      const handler = fastify.rewards?.getTarget(targetType);
+      if (!handler) {
+        return reply.code(400).send({ error: `不支持的打赏目标类型: ${targetType}` });
+      }
+
+      const resolved = await handler.resolve(targetId);
+      if (!resolved) {
+        return reply.code(404).send({ error: handler.notFoundError || '打赏目标不存在' });
+      }
+      if (resolved.isDeleted) {
+        return reply.code(400).send({ error: resolved.deletedError || '无法打赏已删除的内容' });
+      }
+      if (resolved.recipientId === request.user.id) {
+        return reply.code(400).send({ error: resolved.selfRewardError || '不能打赏自己的内容' });
+      }
 
       // 检查金额限制
       const minAmount = await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'reward_min_amount', 1);
@@ -73,42 +83,38 @@ export default async function rewardsRoutes(fastify, options) {
       const isSystemEnabled = await fastify.ledger.isCurrencyActive(DEFAULT_CURRENCY_CODE);
       if (!isSystemEnabled) return reply.code(403).send({ error: '奖励系统未启用' });
 
-      // 判断是话题还是回复 (postNumber === 1 为话题内容)
-      const isTopic = post.postNumber === 1;
-      const notificationType = isTopic ? 'reward_topic' : 'reward_reply';
-      const defaultMessage = isTopic ? '打赏了你的话题' : '打赏了你的回复';
-
       // 打赏留言审核：开启时留言不落公开列/通知/账本描述，转入审核队列，通过后再显示
       const moderateMsg = !!message && (await fastify.moderation.isEnabled('reward_message'));
       const publicMessage = moderateMsg ? null : message;
-      
+
+      const ledgerType = resolved.ledgerType || `reward_${targetType}`;
+
       // 执行转账
       const { fromTx } = await fastify.ledger.transfer({
         fromUserId: request.user.id,
-        toUserId: post.userId,
+        toUserId: resolved.recipientId,
         amount,
         currencyCode: DEFAULT_CURRENCY_CODE,
-        type: 'reward_post',
+        type: ledgerType,
         referenceType: 'reward_transfer',
-        referenceId: `reward_post_${Date.now()}`,
-        description: publicMessage || (isTopic ? '打赏话题' : '打赏回复'),
+        referenceId: `${ledgerType}_${Date.now()}`,
+        description: publicMessage || resolved.defaultDescription || '打赏内容',
         metadata: {
-            message: publicMessage,
-            relatedPostId: postId,
-            source: 'rewards-extension',
-            // Added for history tracking
-            isTopic,
-            topicId: post.topicId,
-            postNumber: post.postNumber 
+          message: publicMessage,
+          targetType,
+          targetId,
+          source: 'rewards-extension',
+          ...(resolved.ledgerMetadata || {}),
         },
       });
 
-      // 记录打赏 (Feature Logic)；审核开启时 message 先不落列
+      // 记录打赏；审核开启时 message 先不落列
       const [reward] = await db.insert(postRewards).values({
-        postId,
+        targetType,
+        postId: targetId,
         fromUserId: request.user.id,
-        toUserId: post.userId,
-        amount, // currency default DEFAULT_CURRENCY_CODE
+        toUserId: resolved.recipientId,
+        amount,
         message: publicMessage,
       }).returning({ id: postRewards.id });
 
@@ -124,8 +130,13 @@ export default async function rewardsRoutes(fastify, options) {
             snapshot: {
               field: 'message',
               new: message,
-              href: `/topic/${post.topicId}#post-${postId}`,
-              meta: { amount, postId, topicId: post.topicId, isTopic },
+              href: resolved.moderationSnapshot?.href || null,
+              meta: {
+                amount,
+                targetType,
+                targetId,
+                ...(resolved.moderationSnapshot?.meta || {}),
+              },
             },
           });
         } catch (e) {
@@ -133,38 +144,94 @@ export default async function rewardsRoutes(fastify, options) {
         }
       }
 
-      // 发送通知（message 用动作文案；留言原文进 metadata，前端不把留言当动作短语）
+      // 发送通知
       await fastify.notification.send({
-        userId: post.userId,
-        type: notificationType,
+        userId: resolved.recipientId,
+        type: resolved.notificationType || 'reward',
         triggeredByUserId: request.user.id,
-        topicId: post.topicId,
-        postId: postId,
-        message: defaultMessage,
+        ...(resolved.notificationExtra || {}),
+        message: resolved.notificationMessage || '打赏了你的内容',
         metadata: {
           amount,
-          isTopic,
+          targetType,
+          targetId,
           rewardMessage: publicMessage,
-        }
+          ...(resolved.notificationMeta || {}),
+        },
       });
 
       return {
         message: '打赏成功',
-        balance: fromTx.balanceAfter, 
+        balance: fromTx.balanceAfter,
       };
     } catch (error) {
-        if (error.message.includes('Insufficient funds')) {
-          const currencyName = await fastify.ledger.getCurrencyName(DEFAULT_CURRENCY_CODE).catch(() => '');
-          return reply.code(400).send({ error: `${currencyName}余额不足` });
-        }
-        if (error.message.includes('未启用')) return reply.code(403).send({ error: error.message });
+      if (error.message.includes('Insufficient funds')) {
+        const currencyName = await fastify.ledger.getCurrencyName(DEFAULT_CURRENCY_CODE).catch(() => '');
+        return reply.code(400).send({ error: `${currencyName}余额不足` });
+      }
+      if (error.message.includes('未启用')) return reply.code(403).send({ error: error.message });
 
-        fastify.log.error(error, '[打赏] 失败');
-        return reply.code(500).send({ error: '打赏失败' });
+      fastify.log.error(error, '[打赏] 失败');
+      return reply.code(500).send({ error: '打赏失败' });
     }
   });
 
-  // 获取帖子的打赏列表
+  // 通用：获取指定目标的打赏列表
+  fastify.get('/targets/:targetType/:targetId', {
+    preHandler: [fastify.optionalAuth],
+    schema: {
+      tags: ['rewards'],
+      description: '获取指定目标的打赏列表',
+      params: {
+        type: 'object',
+        required: ['targetType', 'targetId'],
+        properties: {
+          targetType: { type: 'string', minLength: 1, maxLength: 30 },
+          targetId: { type: 'number' },
+        },
+      },
+      querystring: {
+        type: 'object',
+        properties: {
+          page: { type: 'number', default: 1 },
+          limit: { type: 'number', default: 20, maximum: 100 },
+        },
+      },
+    },
+  }, async (request) => {
+    const { targetType, targetId } = request.params;
+    const { page, limit } = request.query;
+    return await getTargetRewards(targetType, parseInt(targetId, 10), { page, limit });
+  });
+
+  // 通用：批量获取多个目标的打赏统计
+  fastify.post('/targets/:targetType/batch', {
+    preHandler: [fastify.optionalAuth],
+    schema: {
+      tags: ['rewards'],
+      description: '批量获取多个目标的打赏统计',
+      params: {
+        type: 'object',
+        required: ['targetType'],
+        properties: {
+          targetType: { type: 'string', minLength: 1, maxLength: 30 },
+        },
+      },
+      body: {
+        type: 'object',
+        required: ['targetIds'],
+        properties: {
+          targetIds: { type: 'array', items: { type: 'integer' } },
+        },
+      },
+    },
+  }, async (request) => {
+    const { targetType } = request.params;
+    const { targetIds } = request.body;
+    return await getBatchTargetRewardStats(targetType, targetIds);
+  });
+
+  // 向后兼容：获取帖子的打赏列表
   fastify.get('/posts/:postId', {
     preHandler: [fastify.optionalAuth],
     schema: {
@@ -185,13 +252,13 @@ export default async function rewardsRoutes(fastify, options) {
         },
       },
     },
-  }, async (request, reply) => {
-      const { postId } = request.params;
-      const { page, limit } = request.query;
-      return await getPostRewards(parseInt(postId), { page, limit });
+  }, async (request) => {
+    const { postId } = request.params;
+    const { page, limit } = request.query;
+    return await getTargetRewards('post', parseInt(postId, 10), { page, limit });
   });
-  
-    // 批量获取多个帖子的打赏统计
+
+  // 向后兼容：批量获取多个帖子的打赏统计
   fastify.post('/posts/batch', {
     preHandler: [fastify.optionalAuth],
     schema: {
@@ -201,95 +268,70 @@ export default async function rewardsRoutes(fastify, options) {
         type: 'object',
         required: ['postIds'],
         properties: {
-            postIds: { type: 'array', items: { type: 'integer' } }
-        }
-      }
-    }
-  }, async (request, reply) => {
-      const { postIds } = request.body;
-      if (!postIds || postIds.length === 0) return {};
-      
-      const stats = await db
-        .select({
-          postId: postRewards.postId,
-          totalAmount: sql`COALESCE(SUM(${postRewards.amount}), 0)`,
-          totalCount: count(),
-        })
-        .from(postRewards)
-        .where(inArray(postRewards.postId, postIds))
-        .groupBy(postRewards.postId);
-        
-      const statsMap = {};
-      stats.forEach(s => {
-          statsMap[s.postId] = {
-              totalAmount: Number(s.totalAmount),
-              totalCount: Number(s.totalCount)
-          };
-      });
-      
-      postIds.forEach(id => {
-          if(!statsMap[id]) statsMap[id] = { totalAmount: 0, totalCount: 0 };
-      });
-      
-      return statsMap;
+          postIds: { type: 'array', items: { type: 'integer' } },
+        },
+      },
+    },
+  }, async (request) => {
+    const { postIds } = request.body;
+    return await getBatchTargetRewardStats('post', postIds);
   });
 
   // 获取积分排行榜
   fastify.get('/rank', {
-      schema: { 
-        tags: ['rewards'],
-        description: '获取积分排行榜'
-      }
-  }, async (request, reply) => {
-      const { limit = 50, type = 'balance' } = request.query;
-      const items = await getCreditRanking({ limit, type });
-      return { items };
+    schema: {
+      tags: ['rewards'],
+      description: '获取积分排行榜',
+    },
+  }, async (request) => {
+    const { limit = 50, type = 'balance' } = request.query;
+    const items = await getCreditRanking({ limit, type });
+    return { items };
   });
 
   // ============ 管理员接口 ============
-  
+
   fastify.post('/admin/grant', {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
-    schema: { 
-      tags: ['rewards', 'admin'], 
+    schema: {
+      tags: ['rewards', 'admin'],
       description: '发放奖励（仅管理员）',
-      security: [{ bearerAuth: [] }] 
-    }
-  }, async (request, reply) => {
-      const { userId, amount, description } = request.body;
-      const tx = await fastify.ledger.grant({
-          userId,
-          amount,
-          currencyCode: DEFAULT_CURRENCY_CODE,
-          type: 'admin_grant',
-          referenceType: 'admin_operation',
-          referenceId: `admin_grant_${Date.now()}`, 
-          description: description || '管理员发放',
-          metadata: { adminId: request.user.id }
-      });
-      return { message: '发放成功', transaction: tx };
-  });
-  
-   fastify.post('/admin/deduct', {
-    preHandler: [fastify.requirePermission('dashboard.extensions')],
-    schema: { 
-      tags: ['rewards', 'admin'], 
-      description: '扣除奖励（仅管理员）',
-      security: [{ bearerAuth: [] }] 
-    }
-  }, async (request, reply) => {
-      const { userId, amount, description } = request.body;
-      const tx = await fastify.ledger.deduct({
-          userId,
-          amount,
-          currencyCode: DEFAULT_CURRENCY_CODE,
-          type: 'admin_deduct',
-          referenceType: 'admin_operation',
-          referenceId: `admin_deduct_${Date.now()}`,
-          description: description || '管理员扣除',
-          metadata: { adminId: request.user.id }
-      });
-      return { message: '扣除成功', transaction: tx };
+      security: [{ bearerAuth: [] }],
+    },
+  }, async (request) => {
+    const { userId, amount, description } = request.body;
+    const tx = await fastify.ledger.grant({
+      userId,
+      amount,
+      currencyCode: DEFAULT_CURRENCY_CODE,
+      type: 'admin_grant',
+      referenceType: 'admin_operation',
+      referenceId: `admin_grant_${Date.now()}`,
+      description: description || '管理员发放',
+      metadata: { adminId: request.user.id },
+    });
+    return { message: '发放成功', transaction: tx };
   });
 
+  fastify.post('/admin/deduct', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['rewards', 'admin'],
+      description: '扣除奖励（仅管理员）',
+      security: [{ bearerAuth: [] }],
+    },
+  }, async (request) => {
+    const { userId, amount, description } = request.body;
+    const tx = await fastify.ledger.deduct({
+      userId,
+      amount,
+      currencyCode: DEFAULT_CURRENCY_CODE,
+      type: 'admin_deduct',
+      referenceType: 'admin_operation',
+      referenceId: `admin_deduct_${Date.now()}`,
+      description: description || '管理员扣除',
+      metadata: { adminId: request.user.id },
+    });
+    return { message: '扣除成功', transaction: tx };
+  });
 }

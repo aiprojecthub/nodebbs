@@ -19,8 +19,8 @@ export function createRewardMessageAdapter() {
       await dbx.update(postRewards).set({ message: value }).where(eq(postRewards.id, rewardId));
     },
     oplogTarget: (item) => ({
-      targetType: 'post',
-      targetId: item.snapshot?.meta?.postId ?? item.targetId,
+      targetType: item.snapshot?.meta?.targetType || 'post',
+      targetId: item.snapshot?.meta?.targetId ?? item.snapshot?.meta?.postId ?? item.targetId,
       targetLabel: '打赏留言审核',
     }),
   });

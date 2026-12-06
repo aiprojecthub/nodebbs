@@ -1,3 +1,3 @@
-export { anonymizeUser } from './cleanup.js';
+export { anonymizeUser, registerUserAnonymizeHook } from './cleanup.js';
 export { generateAutoUsername, generateUniqueUsername } from './username.js';
 export { userEnricher } from './enricher.js';

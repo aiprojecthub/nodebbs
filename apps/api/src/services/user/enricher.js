@@ -8,6 +8,7 @@ class UserEnricher {
   constructor() {
     this.enrichers = [];
     this.batchEnrichers = [];
+    this.profileEnrichers = [];
     // 默认使用静默 logger（不输出注册日志，仅输出错误）
     this.logger = {
       debug: () => {},
@@ -44,6 +45,38 @@ class UserEnricher {
   registerBatch(name, callback) {
     this.batchEnrichers.push({ name, callback });
     this.logger.debug(`[用户增强] 已注册批量处理器: ${name}`);
+  }
+
+  /**
+   * 注册用户主页详情增强器（仅在个人主页等低频详情接口调用，适合聚合统计如话题数/回复数）
+   * @param {string} name - 增强器的唯一名称
+   * @param {function} callback - 异步函数 (user, context) => Promise<void>
+   */
+  registerProfile(name, callback) {
+    this.profileEnrichers.push({ name, callback });
+    this.logger.debug(`[用户增强] 已注册主页处理器: ${name}`);
+  }
+
+  /**
+   * 在用户主页对象上运行所有主页详情增强器
+   * @param {object} user
+   * @param {object} context
+   * @returns {Promise<object>}
+   */
+  async enrichProfile(user, context = {}) {
+    if (!user) return;
+
+    await Promise.all(
+      this.profileEnrichers.map(async ({ name, callback }) => {
+        try {
+          await callback(user, context);
+        } catch (error) {
+          this.logger.error(error, `[用户增强] 主页处理器 ${name} 执行失败`);
+        }
+      })
+    );
+
+    return user;
   }
 
   /**

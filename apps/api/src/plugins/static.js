@@ -20,12 +20,19 @@ const ipx = createIPX({
 // IPX 处理函数（基于 Express 风格，但兼容 Fastify）
 const ipxHandler = createIPXNodeServer(ipx);
 
+const CORE_STATIC_TYPES = ['assets', 'avatars'];
+
 /**
  * 静态文件服务插件
  * 支持图片处理和静态资源服务
  */
 async function staticPlugin(fastify, options) {
-  const types = ['assets', 'avatars', 'topics', 'badges', 'items', 'frames', 'emojis'].join('|');
+  // 底座仅内置核心目录，其余目录由启用的 extensions 与 modules 通过 options.staticTypes 注入
+  const extraTypes = Array.isArray(options?.staticTypes) ? options.staticTypes : [];
+  const allowedSet = new Set(
+    [...CORE_STATIC_TYPES, ...extraTypes].filter((t) => t && t !== 'attachments')
+  );
+  const types = Array.from(allowedSet).join('|');
   // 为每种上传类型注册 IPX 图片处理路由
   fastify.get(
     `/uploads/:modifiers/:type(${types})/*`,

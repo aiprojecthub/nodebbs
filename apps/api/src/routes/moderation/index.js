@@ -1,43 +1,67 @@
 import db from '../../db/index.js';
-import { reports, posts, topics, users, systemSettings } from '../../db/schema.js';
-import { eq, sql, desc, and, ne, like, or, inArray, count } from 'drizzle-orm';
+import { reports, users, systemSettings } from '../../db/schema.js';
+import { eq, desc, and, like, count } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { EVENTS } from '../../constants/events.js';
 
 // 生成举报通知消息
-function getReportNotificationMessage(reportType, action) {
-  const typeMap = {
-    topic: '话题',
-    post: '回复',
-    user: '用户'
-  };
-  
-  const type = typeMap[reportType] || '内容';
-  
+function getReportNotificationMessage(label, action) {
+  const type = label || '内容';
+
   if (action === 'resolve') {
     return `您举报的${type}已被处理，感谢您帮助维护社区秩序`;
   } else if (action === 'dismiss') {
     return `您举报的${type}未发现违规，感谢您的关注`;
   }
-  
+
   return '您的举报已被处理';
 }
 
 export default async function moderationRoutes(fastify, options) {
+  // 底座内置：注册 'user' 举报目标（业务模块如 forum 通过 fastify.reports.registerTarget 注册 topic/post）
+  if (fastify.reports && !fastify.reports.hasTarget('user')) {
+    fastify.reports.registerTarget('user', {
+      label: '用户',
+      async exists(targetId) {
+        const [user] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+        return user && !user.isBanned ? { exists: true, name: user.username } : { exists: false };
+      },
+      async getDetail(targetId) {
+        const [user] = await db
+          .select({
+            username: users.username,
+            name: users.name,
+            isBanned: users.isBanned,
+          })
+          .from(users)
+          .where(eq(users.id, targetId))
+          .limit(1);
+        return user || null;
+      },
+      async getNotificationMeta(targetId) {
+        const [user] = await db
+          .select({ username: users.username })
+          .from(users)
+          .where(eq(users.id, targetId))
+          .limit(1);
+        return user ? { targetUsername: user.username } : {};
+      },
+    });
+  }
+
   // ============= 新的统一举报接口 =============
-  
+
   // 创建举报
   fastify.post('/reports', {
     preHandler: [fastify.authenticate],
     schema: {
       tags: ['moderation'],
-      description: '举报话题、回复或用户',
+      description: '举报内容或用户',
       security: [{ bearerAuth: [] }],
       body: {
         type: 'object',
         required: ['reportType', 'targetId', 'reason'],
         properties: {
-          reportType: { type: 'string', enum: ['topic', 'post', 'user'] },
+          reportType: { type: 'string', minLength: 1, maxLength: 50 },
           targetId: { type: 'number' },
           reason: { type: 'string', minLength: 10, maxLength: 500 }
         }
@@ -46,30 +70,12 @@ export default async function moderationRoutes(fastify, options) {
   }, async (request, reply) => {
     const { reportType, targetId, reason } = request.body;
 
-    // 验证目标是否存在
-    let targetExists = false;
-    let targetName = '';
-
-    if (reportType === 'topic') {
-      const [topic] = await db.select().from(topics).where(eq(topics.id, targetId)).limit(1);
-      if (topic && !topic.isDeleted) {
-        targetExists = true;
-        targetName = topic.title;
-      }
-    } else if (reportType === 'post') {
-      const [post] = await db.select().from(posts).where(eq(posts.id, targetId)).limit(1);
-      if (post && !post.isDeleted) {
-        targetExists = true;
-        targetName = `回复 #${post.postNumber}`;
-      }
-    } else if (reportType === 'user') {
-      const [user] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
-      if (user && !user.isBanned) {
-        targetExists = true;
-        targetName = user.username;
-      }
+    const targetHandler = fastify.reports?.getTarget(reportType);
+    if (!targetHandler) {
+      return reply.code(400).send({ error: `不支持的举报类型: ${reportType}` });
     }
 
+    const { exists: targetExists } = await targetHandler.exists(targetId);
     if (!targetExists) {
       return reply.code(404).send({ error: '举报目标不存在或已被删除' });
     }
@@ -114,7 +120,7 @@ export default async function moderationRoutes(fastify, options) {
       querystring: {
         type: 'object',
         properties: {
-          reportType: { type: 'string', enum: ['topic', 'post', 'user', 'all'] },
+          reportType: { type: 'string' },
           status: { type: 'string', enum: ['pending', 'resolved', 'dismissed', 'all'] },
           page: { type: 'number', default: 1 },
           limit: { type: 'number', default: 20, maximum: 100 },
@@ -169,46 +175,12 @@ export default async function moderationRoutes(fastify, options) {
       .limit(limit)
       .offset(offset);
 
-    // 获取目标详情
+    // 获取目标详情（经 reports 注册表分发，避免 core 直接查业务表）
     const enrichedReports = await Promise.all(reportsList.map(async (report) => {
+      const targetHandler = fastify.reports?.getTarget(report.reportType);
       let targetInfo = null;
-
-      if (report.reportType === 'topic') {
-        const [topic] = await db
-          .select({
-            title: topics.title,
-            username: users.username,
-            isDeleted: topics.isDeleted
-          })
-          .from(topics)
-          .leftJoin(users, eq(topics.userId, users.id))
-          .where(eq(topics.id, report.targetId))
-          .limit(1);
-        targetInfo = topic;
-      } else if (report.reportType === 'post') {
-        const [post] = await db
-          .select({
-            content: sql`LEFT(${posts.content}, 100)`,
-            username: users.username,
-            topicId: posts.topicId,
-            isDeleted: posts.isDeleted
-          })
-          .from(posts)
-          .leftJoin(users, eq(posts.userId, users.id))
-          .where(eq(posts.id, report.targetId))
-          .limit(1);
-        targetInfo = post;
-      } else if (report.reportType === 'user') {
-        const [user] = await db
-          .select({
-            username: users.username,
-            name: users.name,
-            isBanned: users.isBanned
-          })
-          .from(users)
-          .where(eq(users.id, report.targetId))
-          .limit(1);
-        targetInfo = user;
+      if (targetHandler?.getDetail) {
+        targetInfo = await targetHandler.getDetail(report.targetId);
       }
 
       return {
@@ -284,28 +256,17 @@ export default async function moderationRoutes(fastify, options) {
       .where(eq(reports.id, id))
       .returning();
 
-    // 获取导航所需的目标信息
-    let notificationMeta = {
+    // 获取导航所需的目标信息（经 reports 注册表分发）
+    const targetHandler = fastify.reports?.getTarget(report.reportType);
+    const extraMeta = targetHandler?.getNotificationMeta
+      ? await targetHandler.getNotificationMeta(report.targetId)
+      : {};
+    const notificationMeta = {
       reportId: report.id,
       reportType: report.reportType,
       targetId: report.targetId,
+      ...extraMeta,
     };
-
-    if (report.reportType === 'post') {
-      const [post] = await db
-        .select({ topicId: posts.topicId })
-        .from(posts)
-        .where(eq(posts.id, report.targetId))
-        .limit(1);
-      if (post) notificationMeta.topicId = post.topicId;
-    } else if (report.reportType === 'user') {
-      const [user] = await db
-        .select({ username: users.username })
-        .from(users)
-        .where(eq(users.id, report.targetId))
-        .limit(1);
-      if (user) notificationMeta.targetUsername = user.username;
-    }
 
     // 发送通知给举报人
     try {
@@ -313,7 +274,7 @@ export default async function moderationRoutes(fastify, options) {
         userId: report.reporterId,
         type: action === 'resolve' ? 'report_resolved' : 'report_dismissed',
         triggeredByUserId: request.user.id,
-        message: getReportNotificationMessage(report.reportType, action),
+        message: getReportNotificationMessage(targetHandler?.label, action),
         metadata: notificationMeta
       });
     } catch (error) {
@@ -628,476 +589,7 @@ export default async function moderationRoutes(fastify, options) {
 
 
 
-  // ============= 内容审核接口 =============
-
-  // 获取待审核统计数据（管理员/版主）
-  fastify.get('/stat', {
-    preHandler: [fastify.requirePermission('dashboard.moderation')],
-    schema: {
-      tags: ['moderation'],
-      description: '获取待审核统计数据（管理员/版主）',
-      security: [{ bearerAuth: [] }]
-    }
-  }, async (request, reply) => {
-    // 获取待审核话题总数
-    const [{ count: topicCount }] = await db
-      .select({ count: count() })
-      .from(topics)
-      .where(eq(topics.approvalStatus, 'pending'));
-
-    // 获取待审核回复总数（排除第一条回复）
-    const [{ count: postCount }] = await db
-      .select({ count: count() })
-      .from(posts)
-      .where(and(
-        eq(posts.approvalStatus, 'pending'),
-        ne(posts.postNumber, 1)
-      ));
-
-    return {
-      totalTopics: topicCount,
-      totalPosts: postCount,
-      total: topicCount + postCount
-    };
-  });
-
-  // 获取待审核内容列表（管理员/版主）
-  fastify.get('/pending', {
-    preHandler: [fastify.requirePermission('dashboard.moderation')],
-    schema: {
-      tags: ['moderation'],
-      description: '获取待审核内容列表（管理员/版主）',
-      security: [{ bearerAuth: [] }],
-      querystring: {
-        type: 'object',
-        properties: {
-          type: { type: 'string', enum: ['topic', 'post', 'all'] },
-          page: { type: 'number', default: 1 },
-          limit: { type: 'number', default: 20, maximum: 100 },
-          search: { type: 'string' }
-        }
-      }
-    }
-  }, async (request, reply) => {
-    const { type = 'all', page = 1, limit = 20, search } = request.query;
-    const offset = (page - 1) * limit;
-
-    // 辅助函数：构建话题查询条件（搜索时同时匹配标题和内容）
-    const buildTopicConditions = () => {
-      const conditions = [eq(topics.approvalStatus, 'pending')];
-      if (search && search.trim()) {
-        conditions.push(
-          or(
-            like(topics.title, `%${search.trim()}%`),
-            like(posts.content, `%${search.trim()}%`)
-          )
-        );
-      }
-      return conditions;
-    };
-
-    // 辅助函数：构建回复查询条件
-    const buildPostConditions = () => {
-      const conditions = [
-        eq(posts.approvalStatus, 'pending'),
-        ne(posts.postNumber, 1) // 排除第一条回复
-      ];
-      if (search && search.trim()) {
-        conditions.push(like(posts.content, `%${search.trim()}%`));
-      }
-      return conditions;
-    };
-
-    // 策略：根据 type 选择查询方式
-    // type=topic 或 type=post 时，直接分页查询
-    // type=all 时，先获取元数据列表，合并排序后分页，再批量获取详情
-
-    if (type === 'topic') {
-      // 仅查询话题
-      const topicConditions = buildTopicConditions();
-
-      const pendingTopics = await db
-        .select({
-          id: topics.id,
-          type: sql`'topic'`,
-          title: topics.title,
-          content: sql`LEFT(${posts.content}, 200)`,
-          username: users.username,
-          userId: users.id,
-          createdAt: topics.createdAt,
-          categoryName: sql`NULL`
-        })
-        .from(topics)
-        .innerJoin(users, eq(topics.userId, users.id))
-        .leftJoin(posts, and(eq(posts.topicId, topics.id), eq(posts.postNumber, 1)))
-        .where(and(...topicConditions))
-        .orderBy(desc(topics.createdAt))
-        .limit(limit)
-        .offset(offset);
-
-      // 统计总数
-      let topicCountQuery = db
-        .select({ count: count() })
-        .from(topics);
-
-      if (search && search.trim()) {
-        topicCountQuery = topicCountQuery
-          .leftJoin(posts, and(eq(posts.topicId, topics.id), eq(posts.postNumber, 1)))
-          .where(and(...topicConditions));
-      } else {
-        topicCountQuery = topicCountQuery.where(and(...topicConditions));
-      }
-
-      const [{ count: total }] = await topicCountQuery;
-
-      return {
-        items: pendingTopics,
-        page,
-        limit,
-        total
-      };
-    }
-
-    if (type === 'post') {
-      // 仅查询回复
-      const postConditions = buildPostConditions();
-
-      const pendingPosts = await db
-        .select({
-          id: posts.id,
-          type: sql`'post'`,
-          title: sql`NULL`,
-          content: sql`LEFT(${posts.content}, 200)`,
-          username: users.username,
-          userId: users.id,
-          createdAt: posts.createdAt,
-          topicId: posts.topicId,
-          topicTitle: topics.title
-        })
-        .from(posts)
-        .innerJoin(users, eq(posts.userId, users.id))
-        .innerJoin(topics, eq(posts.topicId, topics.id))
-        .where(and(...postConditions))
-        .orderBy(desc(posts.createdAt))
-        .limit(limit)
-        .offset(offset);
-
-      const [{ count: total }] = await db
-        .select({ count: count() })
-        .from(posts)
-        .where(and(...postConditions));
-
-      return {
-        items: pendingPosts,
-        page,
-        limit,
-        total
-      };
-    }
-
-    // type === 'all'：合并查询策略
-    // 步骤1：获取话题和回复的元数据（ID + createdAt）
-    const topicConditions = buildTopicConditions();
-    const postConditions = buildPostConditions();
-
-    // 获取话题元数据
-    const topicMeta = await db
-      .select({
-        id: topics.id,
-        createdAt: topics.createdAt
-      })
-      .from(topics)
-      .leftJoin(posts, and(eq(posts.topicId, topics.id), eq(posts.postNumber, 1)))
-      .where(and(...topicConditions));
-
-    // 获取回复元数据
-    const postMeta = await db
-      .select({
-        id: posts.id,
-        createdAt: posts.createdAt
-      })
-      .from(posts)
-      .where(and(...postConditions));
-
-    // 步骤2：合并并添加类型标记
-    const allMeta = [
-      ...topicMeta.map(t => ({ ...t, itemType: 'topic' })),
-      ...postMeta.map(p => ({ ...p, itemType: 'post' }))
-    ];
-
-    // 步骤3：按时间降序排序
-    allMeta.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-
-    // 步骤4：分页
-    const total = allMeta.length;
-    const pagedMeta = allMeta.slice(offset, offset + limit);
-
-    // 步骤5：根据分页后的 ID 批量获取详情
-    const topicIds = pagedMeta.filter(m => m.itemType === 'topic').map(m => m.id);
-    const postIds = pagedMeta.filter(m => m.itemType === 'post').map(m => m.id);
-
-    const items = [];
-
-    // 批量获取话题详情
-    if (topicIds.length > 0) {
-      const topicDetails = await db
-        .select({
-          id: topics.id,
-          type: sql`'topic'`,
-          title: topics.title,
-          content: sql`LEFT(${posts.content}, 200)`,
-          username: users.username,
-          userId: users.id,
-          createdAt: topics.createdAt,
-          categoryName: sql`NULL`
-        })
-        .from(topics)
-        .innerJoin(users, eq(topics.userId, users.id))
-        .leftJoin(posts, and(eq(posts.topicId, topics.id), eq(posts.postNumber, 1)))
-        .where(inArray(topics.id, topicIds));
-
-      items.push(...topicDetails);
-    }
-
-    // 批量获取回复详情
-    if (postIds.length > 0) {
-      const postDetails = await db
-        .select({
-          id: posts.id,
-          type: sql`'post'`,
-          title: sql`NULL`,
-          content: sql`LEFT(${posts.content}, 200)`,
-          username: users.username,
-          userId: users.id,
-          createdAt: posts.createdAt,
-          topicId: posts.topicId,
-          topicTitle: topics.title
-        })
-        .from(posts)
-        .innerJoin(users, eq(posts.userId, users.id))
-        .innerJoin(topics, eq(posts.topicId, topics.id))
-        .where(inArray(posts.id, postIds));
-
-      items.push(...postDetails);
-    }
-
-    // 步骤6：按元数据的顺序重新排序（保持分页顺序）
-    const idOrderMap = new Map(pagedMeta.map((m, idx) => [`${m.itemType}-${m.id}`, idx]));
-    items.sort((a, b) => {
-      const keyA = `${a.type}-${a.id}`;
-      const keyB = `${b.type}-${b.id}`;
-      return idOrderMap.get(keyA) - idOrderMap.get(keyB);
-    });
-
-    return {
-      items,
-      page,
-      limit,
-      total
-    };
-  });
-
-  // 批准内容（管理员/版主）
-  fastify.post('/approve/:type/:id', {
-    preHandler: [fastify.requirePermission('dashboard.moderation')],
-    schema: {
-      tags: ['moderation'],
-      description: '批准内容（管理员/版主）',
-      security: [{ bearerAuth: [] }],
-      params: {
-        type: 'object',
-        required: ['type', 'id'],
-        properties: {
-          type: { type: 'string', enum: ['topic', 'post'] },
-          id: { type: 'number' }
-        }
-      }
-    }
-  }, async (request, reply) => {
-    const { type, id } = request.params;
-
-    if (type === 'topic') {
-      const [topic] = await db.select().from(topics).where(eq(topics.id, id)).limit(1);
-
-      if (!topic) {
-        return reply.code(404).send({ error: '话题不存在' });
-      }
-
-      if (topic.approvalStatus !== 'pending') {
-        return reply.code(400).send({ error: '该话题不是待审核状态' });
-      }
-
-      // 批准话题
-      const [updated] = await db
-        .update(topics)
-        .set({ approvalStatus: 'approved' })
-        .where(eq(topics.id, id))
-        .returning();
-
-      // 同时批准话题的第一条回复（话题内容）
-      await db
-        .update(posts)
-        .set({ approvalStatus: 'approved' })
-        .where(and(eq(posts.topicId, id), eq(posts.postNumber, 1)));
-
-      // 记录审核日志
-      await fastify.oplog.add({
-        action: 'approve',
-        targetType: 'topic',
-        targetId: id,
-        moderatorId: request.user.id,
-        previousStatus: 'pending',
-        newStatus: 'approved',
-        ip: request.ip,
-        targetLabel: topic.title,
-      });
-
-      // 触发话题创建事件（幂等性由 rewards listener 的 referenceId 去重保障）
-      if (fastify.eventBus) {
-        fastify.eventBus.emit(EVENTS.TOPIC_CREATED, {
-          id: updated.id,
-          userId: updated.userId,
-          title: updated.title,
-          slug: updated.slug,
-          categoryId: updated.categoryId,
-          createdAt: updated.createdAt,
-        });
-      }
-
-      return { message: '话题已批准（包含话题内容）', topic: updated };
-    } else if (type === 'post') {
-      const [post] = await db.select().from(posts).where(eq(posts.id, id)).limit(1);
-
-      if (!post) {
-        return reply.code(404).send({ error: '回复不存在' });
-      }
-
-      if (post.approvalStatus !== 'pending') {
-        return reply.code(400).send({ error: '该回复不是待审核状态' });
-      }
-
-      const [updated] = await db
-        .update(posts)
-        .set({ approvalStatus: 'approved' })
-        .where(eq(posts.id, id))
-        .returning();
-
-      // 记录审核日志
-      await fastify.oplog.add({
-        action: 'approve',
-        targetType: 'post',
-        targetId: id,
-        moderatorId: request.user.id,
-        previousStatus: 'pending',
-        newStatus: 'approved',
-        ip: request.ip,
-        targetLabel: post.rawContent?.substring(0, 100),
-      });
-
-      // 触发回复创建事件（幂等性由 rewards listener 的 referenceId 去重保障）
-      if (fastify.eventBus) {
-        fastify.eventBus.emit(EVENTS.POST_CREATED, {
-          id: updated.id,
-          userId: updated.userId,
-          topicId: updated.topicId,
-          postNumber: updated.postNumber,
-          replyToPostId: updated.replyToPostId || null,
-          createdAt: updated.createdAt,
-        });
-      }
-
-      return { message: '回复已批准', post: updated };
-    }
-  });
-
-  // 拒绝内容（管理员/版主）
-  fastify.post('/reject/:type/:id', {
-    preHandler: [fastify.requirePermission('dashboard.moderation')],
-    schema: {
-      tags: ['moderation'],
-      description: '拒绝内容（管理员/版主）',
-      security: [{ bearerAuth: [] }],
-      params: {
-        type: 'object',
-        required: ['type', 'id'],
-        properties: {
-          type: { type: 'string', enum: ['topic', 'post'] },
-          id: { type: 'number' }
-        }
-      }
-    }
-  }, async (request, reply) => {
-    const { type, id } = request.params;
-
-    if (type === 'topic') {
-      const [topic] = await db.select().from(topics).where(eq(topics.id, id)).limit(1);
-
-      if (!topic) {
-        return reply.code(404).send({ error: '话题不存在' });
-      }
-
-      if (topic.approvalStatus !== 'pending') {
-        return reply.code(400).send({ error: '该话题不是待审核状态' });
-      }
-
-      // 拒绝话题
-      const [updated] = await db
-        .update(topics)
-        .set({ approvalStatus: 'rejected' })
-        .where(eq(topics.id, id))
-        .returning();
-
-      // 同时拒绝话题的第一条回复（话题内容）
-      await db
-        .update(posts)
-        .set({ approvalStatus: 'rejected' })
-        .where(and(eq(posts.topicId, id), eq(posts.postNumber, 1)));
-
-      // 记录审核日志
-      await fastify.oplog.add({
-        action: 'reject',
-        targetType: 'topic',
-        targetId: id,
-        moderatorId: request.user.id,
-        previousStatus: 'pending',
-        newStatus: 'rejected',
-        ip: request.ip,
-        targetLabel: topic.title,
-      });
-
-      return { message: '话题已拒绝（包含话题内容）', topic: updated };
-    } else if (type === 'post') {
-      const [post] = await db.select().from(posts).where(eq(posts.id, id)).limit(1);
-
-      if (!post) {
-        return reply.code(404).send({ error: '回复不存在' });
-      }
-
-      if (post.approvalStatus !== 'pending') {
-        return reply.code(400).send({ error: '该回复不是待审核状态' });
-      }
-
-      const [updated] = await db
-        .update(posts)
-        .set({ approvalStatus: 'rejected' })
-        .where(eq(posts.id, id))
-        .returning();
-
-      // 记录审核日志
-      await fastify.oplog.add({
-        action: 'reject',
-        targetType: 'post',
-        targetId: id,
-        moderatorId: request.user.id,
-        previousStatus: 'pending',
-        newStatus: 'rejected',
-        ip: request.ip,
-        targetLabel: post.rawContent?.substring(0, 100),
-      });
-
-      return { message: '回复已拒绝', post: updated };
-    }
-  });
+  // 论坛专属待审路由（/stat /pending /approve /reject）已迁入 modules/forum/routes/moderation/
 
   // ============= 通用审核队列（P1）=============
 

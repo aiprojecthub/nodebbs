@@ -12,6 +12,8 @@ import path from 'node:path';
 import AutoLoad from '@fastify/autoload';
 import { dirname } from './utils/index.js';
 import { modules } from './modules/index.js';
+import { extensions } from './extensions/index.js';
+import { collectStaticDirs, registerExtensions } from './extensions/loader.js';
 
 const __dirname = dirname(import.meta.url);
 
@@ -21,39 +23,36 @@ const __dirname = dirname(import.meta.url);
  * @param {object} opts - 选项
  */
 export default async function (fastify, opts) {
+  // 从启用的扩展和业务模块中汇总允许 IPX 处理的静态图片子目录（避免 core 硬编码业务目录）
+  const staticTypes = collectStaticDirs([...extensions, ...modules]);
+
   /**
    * 加载基础插件
    * 位置：src/plugins/
-   * 包含：数据库 (db)、Redis (redis)、认证 (auth)、消息 (message) 等
+   * 包含：数据库 (db)、Redis (redis)、认证 (auth)、消息 (message)、扩展点注册表 (registries) 等
    */
   fastify.register(AutoLoad, {
     dir: path.join(__dirname, 'plugins'),
-    options: Object.assign({}, opts),
+    options: Object.assign({}, opts, { staticTypes }),
     maxDepth: 1,
   });
 
   /**
-   * 加载业务扩展模块
-   * 位置：src/extensions/
-   * 包含：积分系统 (points)、商城 (shop)、徽章 (badges) 等可选功能
+   * 加载已启用的扩展（静态组合根，按依赖拓扑顺序注册）
+   * 位置：src/extensions/index.js
    */
-  fastify.register(AutoLoad, {
-    dir: path.join(__dirname, 'extensions'),
-    options: Object.assign({}, opts),
-    maxDepth: 1,
-  });
+  registerExtensions(fastify, extensions, opts);
 
   /**
-   * 加载业务模块（硬编码，无运行时开关）
+   * 加载业务模块（静态组合根，硬编码无运行时开关）
    * 位置：src/modules/  —— 组合根见 src/modules/index.js
-   * 迁移期：模块为占位插件；其 routes/services 仍由下方 routes 自动加载，P3 阶段迁入模块目录。
    */
   for (const mod of modules) {
     fastify.register(mod, Object.assign({}, opts));
   }
 
   /**
-   * 加载 API 路由
+   * 加载核心 API 路由
    * 位置：src/routes/
    * 所有路由自动添加 /api 前缀
    */

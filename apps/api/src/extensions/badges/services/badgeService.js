@@ -1,8 +1,41 @@
 import db from '../../../db/index.js';
 import { badges, userBadges } from '../schema.js';
 import { userCheckIns } from '../../rewards/schema.js';
-import { users, topics, posts, shopItems } from '../../../db/schema.js';
+import { users, shopItems } from '../../../db/schema.js';
 import { eq, and, sql, inArray, count } from 'drizzle-orm';
+
+/**
+ * 勋章解锁指标计算器注册表
+ * 底座/扩展内置通用指标（registration_days / checkin_streak），
+ * 业务指标（如 forum 的 post_count / topic_count / like_received_count）由各业务模块注入。
+ */
+const metricProviders = new Map([
+  [
+    'registration_days',
+    async (_userId, user) =>
+      Math.floor((Date.now() - new Date(user.createdAt).getTime()) / (1000 * 60 * 60 * 24)),
+  ],
+  [
+    'checkin_streak',
+    async (userId) => {
+      const [creditInfo] = await db
+        .select({ streak: userCheckIns.checkInStreak })
+        .from(userCheckIns)
+        .where(eq(userCheckIns.userId, userId))
+        .limit(1);
+      return creditInfo ? creditInfo.streak : 0;
+    },
+  ],
+]);
+
+/**
+ * 注册自定义勋章解锁指标计算器
+ * @param {string} type - 指标类型名（与 unlockCondition.type 对应）
+ * @param {(userId: number, user: object) => Promise<number>} provider - 返回该用户当前指标数值
+ */
+export function registerBadgeMetric(type, provider) {
+  metricProviders.set(type, provider);
+}
 
 /**
  * 授予用户徽章
@@ -180,44 +213,17 @@ export async function updateBadge(id, data) {
  * @param {string} userId - 用户 ID
  */
 export async function checkBadgeConditions(userId) {
-  // 1. 获取用户统计信息
+  // 1. 获取用户基础信息
   const [user] = await db
     .select({
       id: users.id,
       createdAt: users.createdAt,
     })
     .from(users)
-    .where(eq(users.id, userId));
+    .where(eq(users.id, userId))
+    .limit(1);
 
-  if (!user) return;
-
-  // 统计帖子数
-  const [{ count: postCount }] = await db
-    .select({ count: count() })
-    .from(posts)
-    .where(and(eq(posts.userId, userId), eq(posts.isDeleted, false)));
-
-  // 统计话题数
-  const [{ count: topicCount }] = await db
-    .select({ count: count() })
-    .from(topics)
-    .where(and(eq(topics.userId, userId), eq(topics.isDeleted, false)));
-
-  // 统计收到的点赞数 (用户帖子的点赞总和)
-  const [{ sum: likeCount }] = await db
-    .select({ sum: sql`sum(${posts.likeCount})` })
-    .from(posts)
-    .where(and(eq(posts.userId, userId), eq(posts.isDeleted, false)));
-
-  // 获取签到连胜
-  const [creditInfo] = await db
-    .select({ streak: userCheckIns.checkInStreak })
-    .from(userCheckIns)
-    .where(eq(userCheckIns.userId, userId));
-  const checkinStreak = creditInfo ? creditInfo.streak : 0;
-
-  // 计算注册天数
-  const daysRegistered = Math.floor((new Date() - new Date(user.createdAt)) / (1000 * 60 * 60 * 24));
+  if (!user) return [];
 
   // 2. 获取所有激活的徽章
   const allBadges = await db
@@ -225,7 +231,23 @@ export async function checkBadgeConditions(userId) {
     .from(badges)
     .where(eq(badges.isActive, true));
 
-  // 3. 评估条件
+  // 3. 按需延迟计算各类指标（同一用户本次检查内缓存结果，避免无谓查询）
+  const metricCache = new Map();
+  const getMetricValue = async (metricType) => {
+    if (metricCache.has(metricType)) {
+      return metricCache.get(metricType);
+    }
+    const provider = metricProviders.get(metricType);
+    if (!provider) {
+      metricCache.set(metricType, null);
+      return null;
+    }
+    const value = Number(await provider(userId, user)) || 0;
+    metricCache.set(metricType, value);
+    return value;
+  };
+
+  // 4. 评估条件
   const newBadges = [];
 
   for (const badge of allBadges) {
@@ -233,35 +255,16 @@ export async function checkBadgeConditions(userId) {
 
     try {
       const condition = JSON.parse(badge.unlockCondition);
-      let qualified = false;
+      if (!condition?.type || condition.type === 'manual') continue;
 
-      switch (condition.type) {
-        case 'post_count':
-          qualified = postCount >= (condition.threshold || 0);
-          break;
-        case 'topic_count':
-          qualified = topicCount >= (condition.threshold || 0);
-          break;
-        case 'like_received_count':
-          qualified = (Number(likeCount) || 0) >= (condition.threshold || 0);
-          break;
-        case 'checkin_streak':
-          qualified = checkinStreak >= (condition.threshold || 0);
-          break;
-        case 'registration_days':
-          qualified = daysRegistered >= (condition.threshold || 0);
-          break;
-        case 'manual':
-        default:
-          qualified = false;
-      }
+      const currentValue = await getMetricValue(condition.type);
+      const qualified = currentValue !== null && currentValue >= (condition.threshold || 0);
 
       if (qualified) {
         // 尝试授予徽章 (幂等)
         const result = await grantBadge(userId, badge.id, 'system_rule');
         if (result && result.isNew) {
-           // 使用明确的 isNew 标记判断是否为新获取的徽章
-           newBadges.push(badge);
+          newBadges.push(badge);
         }
       }
     } catch (error) {

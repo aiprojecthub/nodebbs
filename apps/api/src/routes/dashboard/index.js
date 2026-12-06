@@ -1,9 +1,10 @@
 import db from '../../db/index.js';
-import { users, categories, topics, posts } from '../../db/schema.js';
-import { sql, eq, and, ne, count } from 'drizzle-orm';
+import { users } from '../../db/schema.js';
+import { eq, count } from 'drizzle-orm';
 
-export default async function dashboardRoutes(fastify, options) {
+export default async function dashboardRoutes(fastify) {
   // 获取统计数据（仅管理员可访问）
+  // 底座仅统计核心用户数，各业务模块统计项通过 fastify.dashboardStats.register() 注入。
   fastify.get('/stats', {
     preHandler: [fastify.requirePermission('dashboard.access')],
     schema: {
@@ -13,56 +14,26 @@ export default async function dashboardRoutes(fastify, options) {
       response: {
         200: {
           type: 'object',
+          additionalProperties: true,
           properties: {
             totalUsers: { type: 'number' },
-            totalCategories: { type: 'number' },
-            totalTopics: { type: 'number' },
-            totalPosts: { type: 'number' }
-          }
-        }
-      }
-    }
+          },
+        },
+      },
+    },
   }, async (request, reply) => {
     try {
-      // 并行查询所有统计数据
-      const [
-        usersCount,
-        categoriesCount,
-        topicsCount,
-        postsCount
-      ] = await Promise.all([
-        // 总用户数（排除已删除用户）
-        db.select({ count: count() })
+      const [[usersCount], moduleStats] = await Promise.all([
+        db
+          .select({ count: count() })
           .from(users)
-          .where(eq(users.isDeleted, false))
-          .then(result => result[0]),
-
-        // 分类数量
-        db.select({ count: count() })
-          .from(categories)
-          .then(result => result[0]),
-
-        // 话题数量（排除已删除话题）
-        db.select({ count: count() })
-          .from(topics)
-          .where(eq(topics.isDeleted, false))
-          .then(result => result[0]),
-
-        // 回复数量（排除第一条回复，因为第一条回复是话题内容本身）
-        db.select({ count: count() })
-          .from(posts)
-          .where(and(
-            eq(posts.isDeleted, false),
-            ne(posts.postNumber, 1)
-          ))
-          .then(result => result[0])
+          .where(eq(users.isDeleted, false)),
+        fastify.dashboardStats ? fastify.dashboardStats.collect() : Promise.resolve({}),
       ]);
 
       return {
         totalUsers: usersCount.count,
-        totalCategories: categoriesCount.count,
-        totalTopics: topicsCount.count,
-        totalPosts: postsCount.count
+        ...moduleStats,
       };
     } catch (error) {
       fastify.log.error(error, '获取统计数据失败');

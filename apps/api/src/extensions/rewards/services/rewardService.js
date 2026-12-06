@@ -170,13 +170,18 @@ export async function checkIn(fastify, userId) {
 }
 
 /**
- * 获取帖子的打赏列表
+ * 获取指定目标的打赏列表（支持任意 targetType）
  */
-export async function getPostRewards(postId, options = {}) {
+export async function getTargetRewards(targetType, targetId, options = {}) {
   const { page = 1, limit = 20 } = options;
   const offset = (page - 1) * limit;
 
   try {
+    const condition = and(
+      eq(postRewards.targetType, targetType),
+      eq(postRewards.postId, targetId)
+    );
+
     const rewards = await db
       .select({
         id: postRewards.id,
@@ -190,7 +195,7 @@ export async function getPostRewards(postId, options = {}) {
       })
       .from(postRewards)
       .innerJoin(users, eq(postRewards.fromUserId, users.id))
-      .where(eq(postRewards.postId, postId))
+      .where(condition)
       .orderBy(desc(postRewards.createdAt))
       .limit(limit)
       .offset(offset);
@@ -217,7 +222,7 @@ export async function getPostRewards(postId, options = {}) {
       rewards.forEach(reward => {
         if (frameMap.has(reward.fromUserId)) {
           reward.userAvatarFrame = {
-             itemMetadata: frameMap.get(reward.fromUserId).itemMetadata
+            itemMetadata: frameMap.get(reward.fromUserId).itemMetadata,
           };
         }
       });
@@ -229,7 +234,7 @@ export async function getPostRewards(postId, options = {}) {
         totalCount: count(),
       })
       .from(postRewards)
-      .where(eq(postRewards.postId, postId));
+      .where(condition);
 
     return {
       items: rewards,
@@ -242,6 +247,44 @@ export async function getPostRewards(postId, options = {}) {
     console.error('[打赏] 列表查询失败:', error);
     throw error;
   }
+}
+
+/**
+ * 批量获取多个目标的打赏统计
+ */
+export async function getBatchTargetRewardStats(targetType, targetIds) {
+  if (!targetIds || targetIds.length === 0) return {};
+
+  const stats = await db
+    .select({
+      targetId: postRewards.postId,
+      totalAmount: sql`COALESCE(SUM(${postRewards.amount}), 0)`,
+      totalCount: count(),
+    })
+    .from(postRewards)
+    .where(and(eq(postRewards.targetType, targetType), inArray(postRewards.postId, targetIds)))
+    .groupBy(postRewards.postId);
+
+  const statsMap = {};
+  stats.forEach((s) => {
+    statsMap[s.targetId] = {
+      totalAmount: Number(s.totalAmount),
+      totalCount: Number(s.totalCount),
+    };
+  });
+
+  targetIds.forEach((id) => {
+    if (!statsMap[id]) statsMap[id] = { totalAmount: 0, totalCount: 0 };
+  });
+
+  return statsMap;
+}
+
+/**
+ * 向后兼容别名：获取帖子的打赏列表
+ */
+export async function getPostRewards(postId, options = {}) {
+  return getTargetRewards('post', postId, options);
 }
 
 /**

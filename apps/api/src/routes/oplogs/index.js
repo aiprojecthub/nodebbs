@@ -1,6 +1,6 @@
 import db from '../../db/index.js';
-import { oplogs, posts, topics, users } from '../../db/schema.js';
-import { eq, desc, and, like, count, sql } from 'drizzle-orm';
+import { oplogs, users } from '../../db/schema.js';
+import { eq, desc, and, like, count } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 export default async function oplogsRoutes(fastify, options) {
@@ -14,17 +14,17 @@ export default async function oplogsRoutes(fastify, options) {
       querystring: {
         type: 'object',
         properties: {
-          targetType: { type: 'string', enum: ['topic', 'post', 'user', 'report', 'all'] },
-          action: { type: 'string', enum: ['approve', 'reject', 'ban', 'unban', 'username_change', 'email_bind', 'phone_bind', 'email_change', 'phone_change', 'request_deletion', 'restore', 'anonymize', 'edit_resubmit', 'resubmit', 'report_resolve', 'report_dismiss', 'oauth_link', 'oauth_unlink', 'all'] },
+          targetType: { type: 'string' },
+          action: { type: 'string' },
           targetId: { type: 'number' },
           moderatorId: { type: 'number' },
           page: { type: 'number', default: 1 },
           limit: { type: 'number', default: 20, maximum: 100 },
-          search: { type: 'string' }
-        }
-      }
-    }
-  }, async (request, reply) => {
+          search: { type: 'string' },
+        },
+      },
+    },
+  }, async (request) => {
     const {
       targetType = 'all',
       action = 'all',
@@ -32,7 +32,7 @@ export default async function oplogsRoutes(fastify, options) {
       moderatorId,
       page = 1,
       limit = 20,
-      search
+      search,
     } = request.query;
     const offset = (page - 1) * limit;
 
@@ -54,9 +54,6 @@ export default async function oplogsRoutes(fastify, options) {
     }
 
     const targetUsers = alias(users, 'targetUsers');
-    const topicAuthors = alias(users, 'topicAuthors');
-    const postAuthors = alias(users, 'postAuthors');
-    const postTopics = alias(topics, 'postTopics');
 
     let query = db
       .select({
@@ -73,24 +70,12 @@ export default async function oplogsRoutes(fastify, options) {
         moderatorUsername: users.username,
         moderatorName: users.name,
         moderatorRole: users.role,
-        topicTitle: topics.title,
-        topicSlug: topics.slug,
-        topicAuthor: topicAuthors.username,
-        postContent: sql`LEFT(${posts.content}, 100)`,
-        postAuthor: postAuthors.username,
-        postTopicId: posts.topicId,
-        postTopicTitle: postTopics.title,
         targetUserUsername: targetUsers.username,
         targetUserName: targetUsers.name,
-        targetUserRole: targetUsers.role
+        targetUserRole: targetUsers.role,
       })
       .from(oplogs)
       .innerJoin(users, eq(oplogs.moderatorId, users.id))
-      .leftJoin(topics, and(eq(oplogs.targetId, topics.id), eq(oplogs.targetType, 'topic')))
-      .leftJoin(topicAuthors, eq(topics.userId, topicAuthors.id))
-      .leftJoin(posts, and(eq(oplogs.targetId, posts.id), eq(oplogs.targetType, 'post')))
-      .leftJoin(postAuthors, eq(posts.userId, postAuthors.id))
-      .leftJoin(postTopics, eq(posts.topicId, postTopics.id))
       .leftJoin(targetUsers, and(eq(oplogs.targetId, targetUsers.id), eq(oplogs.targetType, 'user')));
 
     if (conditions.length > 0) {
@@ -102,42 +87,71 @@ export default async function oplogsRoutes(fastify, options) {
       .limit(limit)
       .offset(offset);
 
-    const enrichedLogs = logsList.map(log => {
+    // 按 targetType 归组，经 fastify.oplogTargets 批量补充业务模块目标详情（避免 core 跨表 JOIN）
+    const idsByType = new Map();
+    for (const log of logsList) {
+      if (log.targetType === 'user') continue;
+      if (!idsByType.has(log.targetType)) {
+        idsByType.set(log.targetType, new Set());
+      }
+      idsByType.get(log.targetType).add(log.targetId);
+    }
+
+    const resolvedByType = new Map();
+    await Promise.all(
+      Array.from(idsByType.entries()).map(async ([type, idSet]) => {
+        const resolver = fastify.oplogTargets?.get(type);
+        if (!resolver) return;
+        try {
+          const map = await resolver(Array.from(idSet));
+          if (map instanceof Map) {
+            resolvedByType.set(type, map);
+          }
+        } catch (error) {
+          fastify.log.error(error, `[oplogs] 解析目标详情失败: ${type}`);
+        }
+      })
+    );
+
+    const enrichedLogs = logsList.map((log) => {
       let targetInfo = null;
 
-      if (log.targetType === 'topic' && (log.targetLabel || log.topicTitle)) {
-        targetInfo = {
-          title: log.targetLabel || log.topicTitle,
-          slug: log.topicSlug,
-          authorUsername: log.topicAuthor
-        };
-      } else if (log.targetType === 'post' && (log.targetLabel || log.postContent)) {
-        targetInfo = {
-          content: log.targetLabel || log.postContent,
-          authorUsername: log.postAuthor,
-          topicId: log.postTopicId,
-          topicTitle: log.postTopicTitle
-        };
-      } else if (log.targetType === 'user' && log.targetUserUsername) {
+      if (log.targetType === 'user' && log.targetUserUsername) {
         targetInfo = {
           username: log.targetUserUsername,
           name: log.targetUserName,
           role: log.targetUserRole,
-          label: log.targetLabel || null
+          label: log.targetLabel || null,
         };
+      } else {
+        const resolved = resolvedByType.get(log.targetType)?.get(log.targetId);
+        if (resolved) {
+          targetInfo = {
+            ...resolved,
+            ...(log.targetLabel && !resolved.title && !resolved.content ? { label: log.targetLabel } : {}),
+            ...(log.targetType === 'topic' && log.targetLabel ? { title: log.targetLabel } : {}),
+            ...(log.targetType === 'post' && log.targetLabel ? { content: log.targetLabel } : {}),
+          };
+        } else if (log.targetLabel) {
+          // 对应业务模块未加载时，回退使用日志写入时的快照标签
+          targetInfo = {
+            label: log.targetLabel,
+            title: log.targetLabel,
+          };
+        }
       }
 
       const {
         targetLabel,
-        topicTitle, topicSlug, topicAuthor,
-        postContent, postAuthor, postTopicId, postTopicTitle,
-        targetUserUsername, targetUserName, targetUserRole,
+        targetUserUsername,
+        targetUserName,
+        targetUserRole,
         ...cleanLog
       } = log;
 
       return {
         ...cleanLog,
-        targetInfo
+        targetInfo,
       };
     });
 
@@ -171,12 +185,12 @@ export default async function oplogsRoutes(fastify, options) {
         type: 'object',
         required: ['targetType', 'targetId'],
         properties: {
-          targetType: { type: 'string', enum: ['topic', 'post', 'user'] },
-          targetId: { type: 'number' }
-        }
-      }
-    }
-  }, async (request, reply) => {
+          targetType: { type: 'string', minLength: 1, maxLength: 50 },
+          targetId: { type: 'number' },
+        },
+      },
+    },
+  }, async (request) => {
     const { targetType, targetId } = request.params;
 
     const logs = await db
@@ -190,7 +204,7 @@ export default async function oplogsRoutes(fastify, options) {
         createdAt: oplogs.createdAt,
         moderatorUsername: users.username,
         moderatorName: users.name,
-        moderatorRole: users.role
+        moderatorRole: users.role,
       })
       .from(oplogs)
       .innerJoin(users, eq(oplogs.moderatorId, users.id))

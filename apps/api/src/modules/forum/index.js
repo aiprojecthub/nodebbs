@@ -12,6 +12,7 @@ import {
   drawDueLotteries,
 } from './services/lotteryService.js';
 import { cleanupExpiredDraftAttachments } from './services/attachmentService.js';
+import { registerForumIntegrations } from './services/coreIntegrations.js';
 
 const __dirname = dirname(import.meta.url);
 
@@ -21,10 +22,10 @@ const __dirname = dirname(import.meta.url);
  * 决策：投票/抽奖是论坛功能（与 topics 同住本模块），直接使用 topics。
  * 论坛表定义在 ./db/schema.js（由 core 的 src/db/schema.js 末尾 re-export 作为 drizzle 组合入口）。
  *
- * 自注册：
- *  - API 路由（topics / posts / categories / tags / search / polls / lotteries），统一 /api 前缀。
- *  - 清理任务（草稿投票/抽奖、到期开奖、孤儿通知）注册到 core 的 fastify.cleanup 调度器——
- *    依赖反转：core 不再 import 任何论坛服务。
+ * 自注册（依赖反转：core 与扩展均不反向依赖论坛）：
+ *  - API 路由（topics / posts / categories / tags / search / polls / lotteries / attachments / users / moderation / sitemap），统一 /api 前缀。
+ *  - 清理任务（草稿投票/抽奖、到期开奖、孤儿通知、孤儿帖子打赏）注册到 core 的 fastify.cleanup 调度器。
+ *  - 审核适配器、举报目标、操作日志解析器、后台统计、Sitemap、用户主页统计、用户删除钩子、勋章指标、打赏目标统一在 coreIntegrations 中注册。
  */
 async function forumModule(fastify, opts) {
   // 论坛清理任务自注册到核心调度器
@@ -51,6 +52,17 @@ async function forumModule(fastify, opts) {
       `);
       return res.rowCount ?? 0;
     });
+    // post_rewards 已解除对 posts.id 的数据库外键（泛化为通用打赏），定期清理已删帖子的孤儿记录
+    if (fastify.rewards) {
+      fastify.cleanup.registerTask('orphan-post-rewards', async () => {
+        const res = await db.execute(sql`
+          DELETE FROM post_rewards
+          WHERE target_type = 'post'
+            AND NOT EXISTS (SELECT 1 FROM posts WHERE posts.id = post_rewards.post_id)
+        `);
+        return res.rowCount ?? 0;
+      });
+    }
   }
 
   // RBAC「分类作用域」解析器自注册：父分类 → 含子分类的全集（向下继承）。
@@ -75,6 +87,9 @@ async function forumModule(fastify, opts) {
     });
   }
 
+  // 向底座与扩展的标准扩展点注入论坛能力
+  registerForumIntegrations(fastify);
+
   // 论坛 API 路由
   fastify.register(AutoLoad, {
     dir: path.join(__dirname, 'routes'),
@@ -82,8 +97,13 @@ async function forumModule(fastify, opts) {
   });
 }
 
-export default fp(forumModule, {
+const wrappedForumModule = fp(forumModule, {
   name: 'forum-module',
-  // cleanup / rbac 提供注册 API；db/认证/权限/账本/存储由 plugins+extensions 先行注册
-  dependencies: ['db', 'cleanup', 'rbac'],
+  // cleanup / rbac / registries 提供核心注册 API；extensions（ledger/badges/rewards）可选，按需接入
+  dependencies: ['db', 'cleanup', 'rbac', 'registries'],
 });
+
+// 声明论坛模块需要放行 IPX 图片处理的 uploads 子目录（供 server.js 自动汇总给 staticPlugin）
+wrappedForumModule.staticDirs = ['topics'];
+
+export default wrappedForumModule;

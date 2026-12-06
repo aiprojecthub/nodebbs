@@ -1,6 +1,6 @@
 import db from '../../db/index.js';
-import { notifications, users, topics, posts } from '../../db/schema.js';
-import { eq, sql, desc, and, or, like, count, lt } from 'drizzle-orm';
+import { notifications, users } from '../../db/schema.js';
+import { eq, desc, and, or, like, count, lt } from 'drizzle-orm';
 import { createPaginator } from '../../utils/pagination.js';
 
 export default async function notificationRoutes(fastify, options) {
@@ -69,20 +69,23 @@ export default async function notificationRoutes(fastify, options) {
         triggeredByUsername: users.username,
         triggeredByAvatar: users.avatar,
         topicId: notifications.topicId,
-        topicTitle: topics.title,
         postId: notifications.postId,
         triggeredByName: users.name,
         metadata: notifications.metadata
       })
       .from(notifications)
       .leftJoin(users, eq(notifications.triggeredByUserId, users.id))
-      .leftJoin(topics, eq(notifications.topicId, topics.id))
       .where(and(...allConditions))
       .orderBy(desc(notifications.createdAt), desc(notifications.id))
       .limit(paginator.fetchSize)
       .offset(paginator.offset);
 
     const { items, nextCursor } = paginator.paginate(notificationsList);
+
+    // 经通知增强器批量补充业务关联字段（如 forum 补充 topicTitle）
+    if (fastify.notificationEnricher) {
+      await fastify.notificationEnricher.enrich(items);
+    }
 
     // 非游标模式下查询总数
     let totalCount = 0;

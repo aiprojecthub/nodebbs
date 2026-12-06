@@ -1,14 +1,29 @@
 import db from '../../db/index.js';
 import {
-  users, accounts, sessions, follows, bookmarks, likes,
+  users, accounts, sessions, follows,
   notifications, blockedUsers, verifications, conversations,
-  messages, subscriptions,
+  messages,
 } from '../../db/schema.js';
 import { eq, or } from 'drizzle-orm';
 import crypto from 'crypto';
 
 /**
- * 匿名化用户 — 清除 PII，保留帖子/话题（作者通过 username 自动匿名）
+ * 用户匿名化事务内清理钩子注册表
+ * 允许业务模块（如 forum）在匿名化同一事务内清理自有用户关联表（bookmarks / subscriptions / likes 等）。
+ */
+const anonymizeHooks = new Map();
+
+/**
+ * 注册用户匿名化事务钩子
+ * @param {string} name
+ * @param {(tx: object, userId: number) => Promise<void>} hook
+ */
+export function registerUserAnonymizeHook(name, hook) {
+  anonymizeHooks.set(name, hook);
+}
+
+/**
+ * 匿名化用户 — 清除 PII 与底座关联数据，并执行各模块注册的匿名化清理钩子
  */
 export async function anonymizeUser(userId) {
   await db.transaction(async (tx) => {
@@ -30,7 +45,7 @@ export async function anonymizeUser(userId) {
       deletionReason: null,
     }).where(eq(users.id, userId));
 
-    // 2. 清除关联数据
+    // 2. 清除底座关联数据
     await Promise.all([
       tx.delete(sessions).where(eq(sessions.userId, userId)),
       tx.delete(accounts).where(eq(accounts.userId, userId)),
@@ -38,9 +53,6 @@ export async function anonymizeUser(userId) {
       tx.delete(follows).where(
         or(eq(follows.followerId, userId), eq(follows.followingId, userId))
       ),
-      tx.delete(bookmarks).where(eq(bookmarks.userId, userId)),
-      tx.delete(subscriptions).where(eq(subscriptions.userId, userId)),
-      tx.delete(likes).where(eq(likes.userId, userId)),
       tx.delete(notifications).where(
         or(eq(notifications.userId, userId), eq(notifications.triggeredByUserId, userId))
       ),
@@ -61,10 +73,12 @@ export async function anonymizeUser(userId) {
       ).where(eq(conversations.id, conv.id));
     }
 
-    // 标记该用户发送的所有消息为已删除（在循环外执行一次）
     await tx.update(messages).set({ isDeletedBySender: true })
       .where(eq(messages.senderId, userId));
 
-    // 4. 帖子/话题保留，不做删除 — 作者信息已通过 username 变更自动匿名
+    // 4. 在同一事务内执行业务模块注册的清理钩子（如 forum 的 bookmarks / subscriptions / likes）
+    for (const hook of anonymizeHooks.values()) {
+      await hook(tx, userId);
+    }
   });
 }

@@ -2,15 +2,15 @@ import { readFile } from 'fs/promises';
 import { join } from 'path';
 import { dirname } from '../utils/index.js';
 import db from '../db/index.js';
-import { topics, posts, users } from '../db/schema.js';
-import { sql, gte, eq, and, ne, count } from 'drizzle-orm';
+import { users } from '../db/schema.js';
+import { eq, count } from 'drizzle-orm';
 
 const __dirname = dirname(import.meta.url);
 const pkg = JSON.parse(
   await readFile(join(__dirname, '../../package.json'), 'utf-8')
 );
 
-export default async function rootRoutes(fastify, options) {
+export default async function rootRoutes(fastify) {
   // 健康检查
   fastify.get(
     '/',
@@ -31,7 +31,7 @@ export default async function rootRoutes(fastify, options) {
         },
       },
     },
-    async (request, reply) => {
+    async () => {
       return {
         status: 'ok',
         service: 'Nodebbs API',
@@ -41,20 +41,18 @@ export default async function rootRoutes(fastify, options) {
     }
   );
 
-  // 论坛统计
+  // 站点统计（底座仅统计用户数与在线人数，业务模块统计经 dashboardStats 注册表汇总）
   fastify.get(
     '/stats',
     {
       preHandler: [fastify.optionalAuth],
       schema: {
         tags: ['system'],
-        description: '获取论坛统计',
+        description: '获取站点统计',
         response: {
           200: {
             type: 'object',
             properties: {
-              totalTopics: { type: 'number' },
-              totalPosts: { type: 'number' },
               totalUsers: { type: 'number' },
             },
             additionalProperties: true,
@@ -68,30 +66,17 @@ export default async function rootRoutes(fastify, options) {
         return reply.code(404).send({});
       }
 
-      // 获取话题总数（不含已删除）
-      const [{ count: totalTopics }] = await db
-        .select({ count: count() })
-        .from(topics)
-        .where(eq(topics.isDeleted, false));
-
-      // 获取帖子总数（不含已删除）
-      const [{ count: totalPosts }] = await db
-        .select({ count: count() })
-        .from(posts)
-        .where(and(eq(posts.isDeleted, false), ne(posts.postNumber, 1)));
-
-      // 获取用户总数（不含已删除）
-      const [{ count: totalUsers }] = await db
-        .select({ count: count() })
-        .from(users)
-        .where(eq(users.isDeleted, false));
-
-      // 从在线追踪插件获取在线用户数（如可用）
-      const onlineStats = await fastify.getOnlineStats();
+      const [[{ count: totalUsers }], moduleStats, onlineStats] = await Promise.all([
+        db
+          .select({ count: count() })
+          .from(users)
+          .where(eq(users.isDeleted, false)),
+        fastify.dashboardStats ? fastify.dashboardStats.collect() : Promise.resolve({}),
+        fastify.getOnlineStats(),
+      ]);
 
       return {
-        totalTopics,
-        totalPosts,
+        ...moduleStats,
         totalUsers,
         online: onlineStats,
       };

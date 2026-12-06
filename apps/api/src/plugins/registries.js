@@ -1,0 +1,223 @@
+import fp from 'fastify-plugin';
+
+/**
+ * 底座通用扩展点注册表插件
+ *
+ * 为 extensions 和 modules 提供统一的依赖反转注册接口，
+ * 使 core 无需反向 import 业务表或业务服务即可汇总统计、站点地图、举报目标及用户删除前清理。
+ */
+async function registriesPlugin(fastify) {
+  // ============ 1. 管理后台统计注册表 ============
+  const dashboardProviders = new Map();
+
+  fastify.decorate('dashboardStats', {
+    /**
+     * 注册统计提供者
+     * @param {string} name - 唯一标识
+     * @param {() => Promise<Record<string, number>>} provider - 返回需要合并到 /api/dashboard/stats 的字段
+     */
+    register(name, provider) {
+      dashboardProviders.set(name, provider);
+      fastify.log.debug(`[扩展点] dashboardStats 已注册: ${name}`);
+    },
+    async collect() {
+      const merged = {};
+      await Promise.all(
+        Array.from(dashboardProviders.entries()).map(async ([name, provider]) => {
+          try {
+            const partial = await provider();
+            if (partial && typeof partial === 'object') {
+              Object.assign(merged, partial);
+            }
+          } catch (error) {
+            fastify.log.error(error, `[扩展点] dashboardStats:${name} 执行失败`);
+          }
+        })
+      );
+      return merged;
+    },
+  });
+
+  // ============ 2. Sitemap 扩展点注册表 ============
+  const sitemapStatsProviders = new Map();
+  const sitemapTaxonomyProviders = new Map();
+
+  fastify.decorate('sitemap', {
+    /**
+     * 注册 sitemap 分片统计提供者（合并进 /api/sitemap/stats）
+     * @param {string} name
+     * @param {(request: object) => Promise<Record<string, any>>} provider
+     */
+    registerStats(name, provider) {
+      sitemapStatsProviders.set(name, provider);
+      fastify.log.debug(`[扩展点] sitemap.stats 已注册: ${name}`);
+    },
+    /**
+     * 注册 sitemap 分类/标签等目录提供者（合并进 /api/sitemap/taxonomy）
+     * @param {string} name
+     * @param {(request: object) => Promise<Record<string, any>>} provider
+     */
+    registerTaxonomy(name, provider) {
+      sitemapTaxonomyProviders.set(name, provider);
+      fastify.log.debug(`[扩展点] sitemap.taxonomy 已注册: ${name}`);
+    },
+    async collectStats(request) {
+      const merged = {};
+      await Promise.all(
+        Array.from(sitemapStatsProviders.entries()).map(async ([name, provider]) => {
+          try {
+            const partial = await provider(request);
+            if (partial && typeof partial === 'object') {
+              Object.assign(merged, partial);
+            }
+          } catch (error) {
+            fastify.log.error(error, `[扩展点] sitemap.stats:${name} 执行失败`);
+          }
+        })
+      );
+      return merged;
+    },
+    async collectTaxonomy(request) {
+      const merged = {};
+      await Promise.all(
+        Array.from(sitemapTaxonomyProviders.entries()).map(async ([name, provider]) => {
+          try {
+            const partial = await provider(request);
+            if (partial && typeof partial === 'object') {
+              Object.assign(merged, partial);
+            }
+          } catch (error) {
+            fastify.log.error(error, `[扩展点] sitemap.taxonomy:${name} 执行失败`);
+          }
+        })
+      );
+      return merged;
+    },
+  });
+
+  // ============ 3. 举报目标注册表 ============
+  const reportTargets = new Map();
+
+  fastify.decorate('reports', {
+    /**
+     * 注册可被举报的目标类型
+     * @param {string} type - 目标类型标识（如 'user' | 'topic' | 'post'）
+     * @param {object} handler
+     * @param {string} handler.label - 展示名称（用于通知文案）
+     * @param {(targetId: number) => Promise<{ exists: boolean, name?: string }>} handler.exists
+     * @param {(targetId: number) => Promise<object|null>} handler.getDetail
+     * @param {(targetId: number) => Promise<object>} [handler.getNotificationMeta]
+     */
+    registerTarget(type, handler) {
+      reportTargets.set(type, handler);
+      fastify.log.debug(`[扩展点] reports.target 已注册: ${type}`);
+    },
+    hasTarget(type) {
+      return reportTargets.has(type);
+    },
+    getTarget(type) {
+      return reportTargets.get(type) || null;
+    },
+    listTargetTypes() {
+      return Array.from(reportTargets.keys());
+    },
+  });
+
+  // ============ 4. 用户生命周期同步钩子 ============
+  const beforeDeleteHooks = new Map();
+
+  fastify.decorate('userLifecycle', {
+    /**
+     * 注册用户硬删除前的同步清理钩子（避免外键约束冲突）
+     * @param {string} name
+     * @param {(userId: number) => Promise<void>} hook
+     */
+    registerBeforeDelete(name, hook) {
+      beforeDeleteHooks.set(name, hook);
+      fastify.log.debug(`[扩展点] userLifecycle.beforeDelete 已注册: ${name}`);
+    },
+    async runBeforeDelete(userId) {
+      for (const [name, hook] of beforeDeleteHooks.entries()) {
+        try {
+          await hook(userId);
+        } catch (error) {
+          fastify.log.error(error, `[扩展点] userLifecycle.beforeDelete:${name} 执行失败`);
+          throw error;
+        }
+      }
+    },
+  });
+
+  // ============ 5. 操作日志目标批量解析注册表 ============
+  const oplogResolvers = new Map();
+
+  fastify.decorate('oplogTargets', {
+    /**
+     * 注册操作日志目标类型的批量详情解析器（避免 core oplogs 路由跨表 JOIN 业务表）
+     * @param {string} targetType - 如 'topic' | 'post'
+     * @param {(ids: number[], logsByTargetId: Map<number, object>) => Promise<Map<number, object>>} resolver
+     */
+    register(targetType, resolver) {
+      oplogResolvers.set(targetType, resolver);
+      fastify.log.debug(`[扩展点] oplogTargets 已注册: ${targetType}`);
+    },
+    get(targetType) {
+      return oplogResolvers.get(targetType) || null;
+    },
+  });
+
+  // ============ 6. 通知列表批量增强注册表 ============
+  const notificationEnrichers = new Map();
+
+  fastify.decorate('notificationEnricher', {
+    /**
+     * 注册通知列表批量增强器（如 forum 按 topicId 批量回填 topicTitle，避免 core 跨表 JOIN）
+     * @param {string} name
+     * @param {(items: object[]) => Promise<void>} enricher
+     */
+    register(name, enricher) {
+      notificationEnrichers.set(name, enricher);
+      fastify.log.debug(`[扩展点] notificationEnricher 已注册: ${name}`);
+    },
+    async enrich(items) {
+      if (!items || items.length === 0) return items;
+      await Promise.all(
+        Array.from(notificationEnrichers.entries()).map(async ([name, enricher]) => {
+          try {
+            await enricher(items);
+          } catch (error) {
+            fastify.log.error(error, `[扩展点] notificationEnricher:${name} 执行失败`);
+          }
+        })
+      );
+      return items;
+    },
+  });
+
+  // ============ 7. 已启用扩展状态注册表 ============
+  const enabledExtensions = new Map();
+
+  fastify.decorate('extensions', {
+    register(descriptor) {
+      enabledExtensions.set(descriptor.id, {
+        id: descriptor.id,
+        name: descriptor.name || descriptor.id,
+        dependencies: descriptor.dependencies || [],
+      });
+    },
+    has(id) {
+      return enabledExtensions.has(id);
+    },
+    list() {
+      return Array.from(enabledExtensions.values());
+    },
+    listIds() {
+      return Array.from(enabledExtensions.keys());
+    },
+  });
+}
+
+export default fp(registriesPlugin, {
+  name: 'registries',
+  dependencies: [],
+});
