@@ -31,6 +31,26 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { usePermission } from '@/hooks/usePermission';
+import { extensionRegistry } from '@/extensions';
+
+const EXTENSION_ICON_MAP = {
+  Coins,
+  ShoppingCart,
+  Medal,
+  Megaphone,
+  Smile,
+  Store,
+};
+
+function mapExtensionNavItem(item) {
+  return {
+    href: item.href,
+    icon: EXTENSION_ICON_MAP[item.icon] || Store,
+    label: item.label,
+    permission: item.permission,
+    exact: item.exact,
+  };
+}
 
 export default function DashboardSidebar() {
   const pathname = usePathname();
@@ -50,7 +70,22 @@ export default function DashboardSidebar() {
     }));
   };
 
-  const navItems = [
+  // 从已启用扩展清单收集后台导航项（按 group 归类并按 order 排序）
+  const extNavByGroup = useMemo(() => {
+    const grouped = {};
+    const allExtItems = extensionRegistry.getNavItems('dashboardNav');
+    for (const item of allExtItems) {
+      const group = item.group || 'extensions';
+      if (!grouped[group]) grouped[group] = [];
+      grouped[group].push(item);
+    }
+    for (const list of Object.values(grouped)) {
+      list.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+    }
+    return grouped;
+  }, []);
+
+  const navItems = useMemo(() => [
     // 概览 - 独立项
     {
       href: '/dashboard',
@@ -73,7 +108,7 @@ export default function DashboardSidebar() {
       ],
     },
 
-    // 页面与素材（站点静态页与媒体素材）
+    // 页面与素材（站点静态页与媒体素材 + 扩展注入如 emojis）
     {
       key: 'assets',
       label: '页面与素材',
@@ -81,7 +116,7 @@ export default function DashboardSidebar() {
       children: [
         { href: '/dashboard/files', icon: Files, label: '文件管理', permission: 'dashboard.files' },
         { href: '/dashboard/pages', icon: FileCode, label: '页面管理', permission: 'dashboard.pages' },
-        { href: '/dashboard/emojis', icon: Smile, label: '表情管理', permission: 'dashboard.emojis' },
+        ...(extNavByGroup.assets || []).map(mapExtensionNavItem),
       ],
     },
 
@@ -109,24 +144,20 @@ export default function DashboardSidebar() {
       ],
     },
 
-    // 扩展功能
+    // 扩展功能（全部由已启用扩展清单动态注入；无可用项时分组自动隐藏）
     {
       key: 'extensions',
       label: '扩展功能',
       icon: Store,
-      children: [
-        { href: '/dashboard/ledger', icon: Coins, label: '货币管理', permission: 'dashboard.extensions' },
-        { href: '/dashboard/shop', icon: ShoppingCart, label: '商城管理', permission: 'dashboard.extensions' },
-        { href: '/dashboard/badges', icon: Medal, label: '勋章管理', permission: 'dashboard.extensions' },
-      ],
+      children: (extNavByGroup.extensions || []).map(mapExtensionNavItem),
     },
 
-    // 运营管理 - 广告
-    { href: '/dashboard/ads', icon: Megaphone, label: '广告管理', permission: 'dashboard.ads' },
+    // 顶级扩展入口（如广告管理）
+    ...(extNavByGroup['top-before-settings'] || []).map(mapExtensionNavItem),
 
     // 系统配置 - 独立项
     { href: '/dashboard/settings', icon: Settings, label: '系统配置', permission: 'dashboard.settings' },
-  ];
+  ], [extNavByGroup]);
 
   // 根据权限过滤菜单项
   const filteredNavItems = useMemo(() => {
@@ -146,7 +177,7 @@ export default function DashboardSidebar() {
         return !item.permission || hasPermission(item.permission) ? item : null;
       })
       .filter(Boolean);
-  }, [hasPermission]);
+  }, [navItems, hasPermission]);
 
   const isActive = (href, exact = false) => {
     if (exact) {

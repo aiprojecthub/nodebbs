@@ -1,5 +1,6 @@
 import { request, getCurrentUser } from './api';
 import { cache } from 'react';
+import { loadExtensionsSsrData } from '@/extensions/server';
 import {
   THEMES,
   FONT_SIZES,
@@ -37,18 +38,22 @@ export async function getLayoutData() {
     return null;
   };
 
-  const [settings, apiInfo, currenciesData] = await Promise.all([
+  const [settings, apiInfo, extensionData] = await Promise.all([
     request('/settings').catch(swallow('/settings')),
     getApiInfo().catch(swallow('/')),
-    request('/ledger/active-currencies').catch(swallow('/ledger/active-currencies')),
+    loadExtensionsSsrData({ request, swallow }),
   ]);
-
-  const activeCurrencies = Array.isArray(currenciesData) ? currenciesData : [];
 
   // 获取当前用户 (SSR)
   const user = await getCurrentUser();
 
-  return { settings, apiInfo, user, activeCurrencies };
+  return {
+    settings,
+    apiInfo,
+    user,
+    extensionData,
+    activeCurrencies: extensionData?.ledger?.activeCurrencies || [],
+  };
 }
 
 /**

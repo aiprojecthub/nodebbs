@@ -32,12 +32,19 @@ export function LedgerProvider({ children, activeCurrencies = [] }) {
   );
 }
 
+const DISABLED_LEDGER_STATE = {
+  isRewardsEnabled: false,
+  isWalletEnabled: false,
+  isShopEnabled: false,
+  currencies: [],
+  defaultCurrency: null,
+  loading: false,
+};
+
 export function useLedger() {
   const context = useContext(LedgerContext);
-  if (!context) {
-    throw new Error('useLedger must be used within LedgerProvider');
-  }
-  return context;
+  // 当 ledger 扩展未启用（未挂载 LedgerProvider）时安全降级，避免组件崩溃
+  return context || DISABLED_LEDGER_STATE;
 }
 
 /**

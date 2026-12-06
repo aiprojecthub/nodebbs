@@ -85,16 +85,22 @@ export function EmojiProvider({ children }) {
   );
 }
 
+const noop = () => {};
+const DISABLED_EMOJI_STATE = {
+  groups: [],
+  getEmoji: () => null,
+  loading: false,
+  ensureLoaded: noop,
+};
+
 export const useEmoji = () => {
   const context = useContext(EmojiContext);
-  if (!context) {
-    throw new Error('useEmoji must be used within an EmojiProvider');
-  }
+  const resolved = context || DISABLED_EMOJI_STATE;
 
-  // 懒加载：首次调用 useEmoji 时才触发数据请求
+  // 懒加载：首次调用 useEmoji 时才触发数据请求（未启用扩展时为 noop）
   useEffect(() => {
-    context.ensureLoaded();
-  }, [context.ensureLoaded]);
+    resolved.ensureLoaded();
+  }, [resolved.ensureLoaded]);
 
-  return context;
+  return resolved;
 };

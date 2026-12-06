@@ -3,20 +3,17 @@ import './globals.css';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
-import { LedgerProvider } from '@/extensions/ledger/contexts/LedgerContext';
-import { EmojiProvider } from '@/components/common/Emoji/EmojiProvider';
+import { ExtensionProviders } from '@/extensions/ExtensionProviders';
 
 // 决策 A：模块硬编码（无运行时开关），底座外壳由「当前业务模块」提供。
 // 根布局直接引用 forum 模块的 AppLayout——这是有意的、与后端 modules/index.js 一致的组合根耦合；
 // 换业务系统时在复制阶段改这一行（及 modules 注册），而非运行时切换。
 import { AppLayout as AppLayoutComponent } from '@/modules/forum/ui';
 
-import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
 import ProgressBar from '@/components/common/ProgressBar';
 import { getLayoutData, generateThemeScript, getLayoutMetadata } from '@/lib/server/layout';
 import { Toaster } from '@/components/common/Toaster';
 import { ConfirmPopoverPortal } from '@/components/common/ConfirmPopover';
-import { AdsProvider } from '@/extensions/ads/components';
 import { ChineseNewYear } from '@/components/effects/ChineseNewYear';
 
 
@@ -40,7 +37,7 @@ function AppLayout({ children, apiInfo }) {
 
 export default async function RootLayout({ children }) {
   // 获取所有 SSR 数据 (并行)
-  const { settings, apiInfo, user, activeCurrencies } = await getLayoutData();
+  const { settings, apiInfo, user, extensionData } = await getLayoutData();
 
   // 生成初始化脚本
   const initScript = generateThemeScript();
@@ -65,19 +62,14 @@ export default async function RootLayout({ children }) {
         <ThemeProvider>
           <SettingsProvider initialSettings={settings}>
             <AuthProvider initialUser={user}>
-              <LedgerProvider activeCurrencies={activeCurrencies}>
-                <AdsProvider>
-                <EmojiProvider>
+              <ExtensionProviders initialData={extensionData}>
                 <ProgressBar>
                   <AppLayout apiInfo={apiInfo}>{children}</AppLayout>
-                  <AutoCheckIn />
                   <Toaster />
                   <ConfirmPopoverPortal />
                   <ChineseNewYear />
                 </ProgressBar>
-                </EmojiProvider>
-                </AdsProvider>
-              </LedgerProvider>
+              </ExtensionProviders>
             </AuthProvider>
           </SettingsProvider>
         </ThemeProvider>

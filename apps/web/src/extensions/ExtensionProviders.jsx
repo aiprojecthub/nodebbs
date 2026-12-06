@@ -1,6 +1,6 @@
 'use client';
 
-import { extensionRegistry } from '@/extensions';
+import { clientExtensionRegistry } from '@/extensions/client';
 
 /**
  * 统一包裹所有已启用扩展声明的 Provider，并挂载全局小部件（globalWidgets）。
@@ -11,7 +11,7 @@ import { extensionRegistry } from '@/extensions';
  * @param {React.ReactNode} props.children
  */
 export function ExtensionProviders({ initialData = {}, children }) {
-  const list = extensionRegistry.list;
+  const list = clientExtensionRegistry.list;
 
   // 收集所有全局挂载小部件
   const widgets = [];

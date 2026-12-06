@@ -207,15 +207,23 @@ export function AdsProvider({ preloadSlots = [], children }) {
   return <AdsContext.Provider value={value}>{children}</AdsContext.Provider>;
 }
 
+const noop = () => {};
+const DISABLED_ADS_CONTEXT = {
+  slotsData: {},
+  fetchSlotAds: async () => ({ slot: null, ads: [] }),
+  recordClick: noop,
+  recordImpression: noop,
+  refreshSlot: noop,
+  refreshAll: noop,
+  isSlotRequested: () => true,
+};
+
 /**
- * 获取广告系统上下文
+ * 获取广告系统上下文（未启用 ads 扩展时安全降级为空状态，不发请求）
  */
 export function useAdsContext() {
   const context = useContext(AdsContext);
-  if (!context) {
-    throw new Error('useAdsContext must be used within an AdsProvider');
-  }
-  return context;
+  return context || DISABLED_ADS_CONTEXT;
 }
 
 /**

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { usePathname } from 'next/navigation';
 import Link from '@/components/common/Link';
 import {
@@ -22,7 +22,18 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useLedger, useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
+import { extensionRegistry } from '@/extensions';
 import { cn } from '@/lib/utils';
+
+const PROFILE_EXT_ICON_MAP = {
+  Wallet,
+  ShoppingCart,
+  Package,
+  Medal,
+  Coins,
+  Store,
+  Gift,
+};
 
 export default function ProfileSidebar() {
   const pathname = usePathname();
@@ -41,6 +52,22 @@ export default function ProfileSidebar() {
       [key]: !prev[key],
     }));
   };
+
+  // 从已启用扩展清单动态收集「社区互动」菜单项
+  const rewardsShopChildren = useMemo(() => {
+    return extensionRegistry
+      .getNavItems('profileNav')
+      .filter((item) => item.group === 'rewards-shop')
+      .filter((item) => !item.requiresWallet || isWalletEnabled)
+      .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
+      .map((item) => ({
+        href: item.href,
+        icon: PROFILE_EXT_ICON_MAP[item.icon] || Store,
+        label: item.labelTemplate
+          ? item.labelTemplate.replace('{currencyName}', currencyName)
+          : item.label,
+      }));
+  }, [isWalletEnabled, currencyName]);
 
   const menuItems = [
     {
@@ -77,33 +104,11 @@ export default function ProfileSidebar() {
         },
       ],
     },
-    ...(isWalletEnabled ? [{
+    ...(rewardsShopChildren.length > 0 ? [{
       key: 'rewards-shop',
       label: '社区互动',
       icon: Store,
-      children: [
-        {
-          href: '/profile/wallet',
-          icon: Wallet,
-          label: '我的钱包',
-        },
-
-        {
-          href: '/profile/shop',
-          icon: ShoppingCart,
-          label: `${currencyName}商城`,
-        },
-        {
-          href: '/profile/items',
-          icon: Package,
-          label: '我的道具',
-        },
-        {
-          href: '/profile/badges',
-          icon: Medal,
-          label: '我的勋章',
-        },
-      ],
+      children: rewardsShopChildren,
     }] : []),
     {
       key: 'account',

@@ -24,6 +24,15 @@ import { CaptchaSeeder } from './captcha.js';
 import { AdsSeeder } from './ads.js';
 import { RBACSeeder } from './rbac.js';
 import { CategorySeeder } from './categories.js';
+import { ENABLED_EXTENSIONS } from '../../extensions/manifest.js';
+
+const EXTENSION_SEEDER_MAP = {
+  ledger: LedgerSeeder,
+  rewards: RewardsSeeder,
+  badges: BadgesSeeder,
+  shop: ShopSeeder,
+  ads: AdsSeeder,
+};
 
 const { Pool } = pg;
 
@@ -131,19 +140,23 @@ class SeederManager {
 
 const manager = new SeederManager();
 
-// 1. Register New Seeders
+// 1. 注册底座 Seeder
 manager.register(new SettingsSeeder());
 manager.register(new OAuthSeeder());
 manager.register(new MessageSeeder());
 manager.register(new StorageSeeder());
 manager.register(new InvitationSeeder());
-manager.register(new RewardsSeeder());
-manager.register(new LedgerSeeder());
-
-manager.register(new BadgesSeeder());
-manager.register(new ShopSeeder());
 manager.register(new CaptchaSeeder());
-manager.register(new AdsSeeder());
+
+// 2. 按 extensions/manifest.js 中启用的扩展自动注册对应 Seeder
+for (const extId of ENABLED_EXTENSIONS) {
+  const SeederClass = EXTENSION_SEEDER_MAP[extId];
+  if (SeederClass) {
+    manager.register(new SeederClass());
+  }
+}
+
+// 3. 注册权限与业务模块 Seeder
 manager.register(new RBACSeeder());
 manager.register(new CategorySeeder());
 

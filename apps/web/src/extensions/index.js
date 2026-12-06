@@ -1,40 +1,151 @@
 /**
- * 前端扩展组合根（composition root）
+ * 前端扩展组合根（同构模块：纯配置与导航声明，Server / Client 均可安全导入）
  *
- * 与后端 apps/api/src/extensions/index.js 保持一一对应。
- * Phase 0 先完成清单注册与框架原语；Phase 2 起将各扩展的 Provider / 菜单 / 插槽逐一迁入各自 manifest。
+ * 与后端 apps/api/src/extensions/manifest.js 保持一一对应。
+ * 停用某扩展只需注释掉 ENABLED_WEB_EXTENSIONS 中对应行：
+ * - Provider / 全局小部件自动卸载
+ * - 管理后台与个人中心侧边栏菜单自动隐藏
+ * - 对应路由页面由 <ExtensionGate> 自动返回 404
  */
 import { createWebExtensionRegistry, defineWebExtension } from '@/extensions/registry';
 
-export const webExtensions = [
-  defineWebExtension({
-    id: 'ledger',
-    name: '账本系统',
-  }),
-  defineWebExtension({
-    id: 'shop',
-    name: '积分商城',
-    dependencies: ['ledger'],
-  }),
-  defineWebExtension({
-    id: 'badges',
-    name: '勋章系统',
-    dependencies: ['ledger'],
-  }),
-  defineWebExtension({
-    id: 'rewards',
-    name: '激励与打赏',
-    dependencies: ['ledger'],
-  }),
-  defineWebExtension({
-    id: 'ads',
-    name: '广告系统',
-  }),
-  defineWebExtension({
-    id: 'emojis',
-    name: '表情包系统',
-  }),
+export const ENABLED_WEB_EXTENSIONS = [
+  'ledger',
+  'shop',
+  'badges',
+  'rewards',
+  'ads',
+  'emojis',
 ];
+
+const ALL_WEB_EXTENSIONS = new Map(
+  [
+    defineWebExtension({
+      id: 'ledger',
+      name: '账本系统',
+      dashboardNav: [
+        {
+          group: 'extensions',
+          href: '/dashboard/ledger',
+          icon: 'Coins',
+          label: '货币管理',
+          permission: 'dashboard.extensions',
+          order: 10,
+        },
+      ],
+      profileNav: [
+        {
+          group: 'rewards-shop',
+          href: '/profile/wallet',
+          icon: 'Wallet',
+          label: '我的钱包',
+          requiresWallet: true,
+          order: 10,
+        },
+      ],
+    }),
+    defineWebExtension({
+      id: 'shop',
+      name: '积分商城',
+      dependencies: ['ledger'],
+      dashboardNav: [
+        {
+          group: 'extensions',
+          href: '/dashboard/shop',
+          icon: 'ShoppingCart',
+          label: '商城管理',
+          permission: 'dashboard.extensions',
+          order: 20,
+        },
+      ],
+      profileNav: [
+        {
+          group: 'rewards-shop',
+          href: '/profile/shop',
+          icon: 'ShoppingCart',
+          labelTemplate: '{currencyName}商城',
+          label: '积分商城',
+          requiresWallet: true,
+          order: 20,
+        },
+        {
+          group: 'rewards-shop',
+          href: '/profile/items',
+          icon: 'Package',
+          label: '我的道具',
+          requiresWallet: true,
+          order: 30,
+        },
+      ],
+    }),
+    defineWebExtension({
+      id: 'badges',
+      name: '勋章系统',
+      dependencies: ['ledger'],
+      dashboardNav: [
+        {
+          group: 'extensions',
+          href: '/dashboard/badges',
+          icon: 'Medal',
+          label: '勋章管理',
+          permission: 'dashboard.extensions',
+          order: 30,
+        },
+      ],
+      profileNav: [
+        {
+          group: 'rewards-shop',
+          href: '/profile/badges',
+          icon: 'Medal',
+          label: '我的勋章',
+          requiresWallet: true,
+          order: 40,
+        },
+      ],
+    }),
+    defineWebExtension({
+      id: 'rewards',
+      name: '激励与打赏',
+      dependencies: ['ledger'],
+    }),
+    defineWebExtension({
+      id: 'ads',
+      name: '广告系统',
+      dashboardNav: [
+        {
+          group: 'top-before-settings',
+          href: '/dashboard/ads',
+          icon: 'Megaphone',
+          label: '广告管理',
+          permission: 'dashboard.ads',
+          order: 10,
+        },
+      ],
+    }),
+    defineWebExtension({
+      id: 'emojis',
+      name: '表情包系统',
+      dashboardNav: [
+        {
+          group: 'assets',
+          href: '/dashboard/emojis',
+          icon: 'Smile',
+          label: '表情管理',
+          permission: 'dashboard.emojis',
+          order: 30,
+        },
+      ],
+    }),
+  ].map((ext) => [ext.id, ext])
+);
+
+export const webExtensions = ENABLED_WEB_EXTENSIONS.map((id) => {
+  const ext = ALL_WEB_EXTENSIONS.get(id);
+  if (!ext) {
+    throw new Error(`[web-extensions] ENABLED_WEB_EXTENSIONS 中包含未知扩展: ${id}`);
+  }
+  return ext;
+});
 
 export const extensionRegistry = createWebExtensionRegistry(webExtensions);
 
