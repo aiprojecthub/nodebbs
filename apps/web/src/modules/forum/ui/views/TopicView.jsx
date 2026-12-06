@@ -47,7 +47,7 @@ export default function TopicView({
 
         {/* 话题专属右侧栏 */}
         <div className='hidden lg:block w-64 shrink-0'>
-          <StickySidebar className='space-y-4'>
+          <StickySidebar title="话题" priority={10} className='space-y-4'>
             <AdSlot slotCode='topic_sidebar_top' />
             <TopicSidebar />
             <AdSlot slotCode='topic_sidebar_bottom' />

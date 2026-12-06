@@ -17,10 +17,15 @@ export default function FloatingBall({ children, onClick, className }) {
   const ballRef = useRef(null);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
-  const [isLeft, setIsLeft] = useState(true); // 吸附在左侧还是右侧
   const [isInitialized, setIsInitialized] = useState(false);
   const [mounted, setMounted] = useState(false); // 用于 Portal 挂载检测
-  
+
+  // 使用 ref 同步最新位置和点击回调，避免拖动时反复解绑/重绑 touch 事件
+  const positionRef = useRef(position);
+  positionRef.current = position;
+  const onClickRef = useRef(onClick);
+  onClickRef.current = onClick;
+
   // 拖动相关的 ref（使用 ref 存储，避免闭包问题）
   const dragStateRef = useRef({
     startX: 0,
@@ -30,26 +35,26 @@ export default function FloatingBall({ children, onClick, className }) {
     hasMoved: false,
     isDragging: false,
   });
-  
-  // 悬浮球尺寸
-  const BALL_SIZE = 44;
+
+  // 悬浮球尺寸（与 w-12 h-12 = 48px 一致）
+  const BALL_SIZE = 48;
   // 吸附时距离边缘的距离
   const EDGE_MARGIN = 12;
   // 阻力系数 (0-1, 越小阻力越大)
   const DRAG_RESISTANCE = 0.85;
-  
+
   // 挂载检测，确保只在客户端渲染 Portal
   useEffect(() => {
     setMounted(true);
   }, []);
-  
+
   // 获取安全区域边界
   const getSafeArea = useCallback(() => {
     const safeAreaTop = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sat') || '0');
     const safeAreaBottom = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sab') || '0');
     const safeAreaLeft = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sal') || '0');
     const safeAreaRight = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sar') || '0');
-    
+
     return {
       top: Math.max(safeAreaTop, 56 + 16), // Header 高度 + 间距
       bottom: Math.max(safeAreaBottom, 16),
@@ -57,22 +62,22 @@ export default function FloatingBall({ children, onClick, className }) {
       right: Math.max(safeAreaRight, EDGE_MARGIN),
     };
   }, []);
-  
+
   // 初始化位置（左下角）
   useEffect(() => {
     const safeArea = getSafeArea();
     const initialY = window.innerHeight - BALL_SIZE - safeArea.bottom - 80;
-    
+
     setPosition({ x: safeArea.left, y: initialY });
     setIsInitialized(true);
   }, [getSafeArea]);
-  
+
   // 限制位置在安全区域内
   const clampPosition = useCallback((x, y) => {
     const safeArea = getSafeArea();
     const maxX = window.innerWidth - BALL_SIZE - safeArea.right;
     const maxY = window.innerHeight - BALL_SIZE - safeArea.bottom;
-    
+
     return {
       x: Math.max(safeArea.left, Math.min(x, maxX)),
       y: Math.max(safeArea.top, Math.min(y, maxY)),
@@ -81,18 +86,19 @@ export default function FloatingBall({ children, onClick, className }) {
 
   // 使用 ref 绑定 touch 事件（设置 passive: false 以允许 preventDefault）
   useEffect(() => {
+    if (!mounted || !isInitialized) return undefined;
     const ball = ballRef.current;
-    if (!ball) return;
+    if (!ball) return undefined;
 
     const handleTouchStart = (e) => {
       e.preventDefault();
       const touch = e.touches[0];
-      
+
       dragStateRef.current = {
         startX: touch.clientX,
         startY: touch.clientY,
-        positionStartX: position.x,
-        positionStartY: position.y,
+        positionStartX: positionRef.current.x,
+        positionStartY: positionRef.current.y,
         hasMoved: false,
         isDragging: true,
       };
@@ -103,21 +109,21 @@ export default function FloatingBall({ children, onClick, className }) {
       e.preventDefault();
       const state = dragStateRef.current;
       if (!state.isDragging) return;
-      
+
       const touch = e.touches[0];
       const deltaX = (touch.clientX - state.startX) * DRAG_RESISTANCE;
       const deltaY = (touch.clientY - state.startY) * DRAG_RESISTANCE;
-      
+
       // 判断是否有移动
       if (Math.abs(deltaX) > 5 || Math.abs(deltaY) > 5) {
         dragStateRef.current.hasMoved = true;
       }
-      
+
       const newPos = clampPosition(
         state.positionStartX + deltaX,
         state.positionStartY + deltaY
       );
-      
+
       setPosition(newPos);
     };
 
@@ -125,28 +131,26 @@ export default function FloatingBall({ children, onClick, className }) {
       e.preventDefault();
       const state = dragStateRef.current;
       if (!state.isDragging) return;
-      
+
       dragStateRef.current.isDragging = false;
       setIsDragging(false);
-      
+
       // 如果没有移动，触发点击
       if (!state.hasMoved) {
-        onClick?.();
+        onClickRef.current?.();
         return;
       }
-      
+
       // 根据当前位置决定吸附到左侧还是右侧
-      setPosition(prev => {
+      setPosition((prev) => {
         const safeArea = getSafeArea();
         const centerX = window.innerWidth / 2;
         const shouldBeLeft = prev.x + BALL_SIZE / 2 < centerX;
-        
-        setIsLeft(shouldBeLeft);
-        
-        const targetX = shouldBeLeft 
-          ? safeArea.left 
+
+        const targetX = shouldBeLeft
+          ? safeArea.left
           : window.innerWidth - BALL_SIZE - safeArea.right;
-        
+
         return clampPosition(targetX, prev.y);
       });
     };
@@ -161,79 +165,77 @@ export default function FloatingBall({ children, onClick, className }) {
       ball.removeEventListener('touchmove', handleTouchMove);
       ball.removeEventListener('touchend', handleTouchEnd);
     };
-  }, [position.x, position.y, clampPosition, getSafeArea, onClick]);
-  
+  }, [mounted, isInitialized, clampPosition, getSafeArea]);
+
   // Mouse 事件处理（用于桌面端调试）
   const handleMouseDown = useCallback((e) => {
     e.preventDefault();
-    
+
     dragStateRef.current = {
       startX: e.clientX,
       startY: e.clientY,
-      positionStartX: position.x,
-      positionStartY: position.y,
+      positionStartX: positionRef.current.x,
+      positionStartY: positionRef.current.y,
       hasMoved: false,
       isDragging: true,
     };
     setIsDragging(true);
-  }, [position.x, position.y]);
-  
+  }, []);
+
   useEffect(() => {
     const state = dragStateRef.current;
-    if (!isDragging) return;
-    
+    if (!isDragging) return undefined;
+
     const handleMouseMove = (e) => {
       if (!state.isDragging) return;
-      
+
       const deltaX = (e.clientX - state.startX) * DRAG_RESISTANCE;
       const deltaY = (e.clientY - state.startY) * DRAG_RESISTANCE;
-      
+
       if (Math.abs(deltaX) > 5 || Math.abs(deltaY) > 5) {
         dragStateRef.current.hasMoved = true;
       }
-      
+
       const newPos = clampPosition(
         state.positionStartX + deltaX,
         state.positionStartY + deltaY
       );
-      
+
       setPosition(newPos);
     };
-    
+
     const handleMouseUp = () => {
       if (!state.isDragging) return;
-      
+
       dragStateRef.current.isDragging = false;
       setIsDragging(false);
-      
+
       if (!state.hasMoved) {
-        onClick?.();
+        onClickRef.current?.();
         return;
       }
-      
-      setPosition(prev => {
+
+      setPosition((prev) => {
         const safeArea = getSafeArea();
         const centerX = window.innerWidth / 2;
         const shouldBeLeft = prev.x + BALL_SIZE / 2 < centerX;
-        
-        setIsLeft(shouldBeLeft);
-        
-        const targetX = shouldBeLeft 
-          ? safeArea.left 
+
+        const targetX = shouldBeLeft
+          ? safeArea.left
           : window.innerWidth - BALL_SIZE - safeArea.right;
-        
+
         return clampPosition(targetX, prev.y);
       });
     };
-    
+
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
-    
+
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
-  }, [isDragging, clampPosition, getSafeArea, onClick]);
+  }, [isDragging, clampPosition, getSafeArea]);
   
   // 监听窗口大小变化
   useEffect(() => {

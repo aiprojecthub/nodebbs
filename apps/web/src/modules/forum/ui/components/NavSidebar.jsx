@@ -32,7 +32,7 @@ export default function NavSidebar({ categories = [] }) {
     // hidden lg:block：移动端用 CSS 隐藏内联渲染，避免 SSR/hydration 时「出现→收起」闪现
     // self-stretch：PageLayout 是 items-start，需撑满高度才能让内部 sticky 生效
     <div className='hidden lg:block w-44 shrink-0 self-stretch'>
-      <StickySidebar>
+      <StickySidebar title="导航" priority={0}>
         <nav className='flex flex-col gap-3'>
           {navItems.map((item) => {
             const Icon = item.icon;
