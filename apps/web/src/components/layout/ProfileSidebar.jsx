@@ -33,6 +33,8 @@ const PROFILE_EXT_ICON_MAP = {
   Coins,
   Store,
   Gift,
+  Mail,
+  ShieldOff,
 };
 
 export default function ProfileSidebar() {
@@ -53,21 +55,36 @@ export default function ProfileSidebar() {
     }));
   };
 
-  // 从已启用扩展清单动态收集「社区互动」菜单项
-  const rewardsShopChildren = useMemo(() => {
-    return extensionRegistry
+  // 从已启用扩展清单按分组动态收集个人中心菜单项
+  const extProfileNavByGroup = useMemo(() => {
+    const grouped = {};
+    const items = extensionRegistry
       .getNavItems('profileNav')
-      .filter((item) => item.group === 'rewards-shop')
-      .filter((item) => !item.requiresWallet || isWalletEnabled)
-      .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
-      .map((item) => ({
+      .filter((item) => !item.requiresWallet || isWalletEnabled);
+
+    for (const item of items) {
+      const group = item.group || 'rewards-shop';
+      if (!grouped[group]) grouped[group] = [];
+      grouped[group].push(item);
+    }
+
+    const mapped = {};
+    for (const [group, list] of Object.entries(grouped)) {
+      list.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+      mapped[group] = list.map((item) => ({
         href: item.href,
         icon: PROFILE_EXT_ICON_MAP[item.icon] || Store,
         label: item.labelTemplate
           ? item.labelTemplate.replace('{currencyName}', currencyName)
           : item.label,
       }));
+    }
+    return mapped;
   }, [isWalletEnabled, currencyName]);
+
+  const rewardsShopChildren = extProfileNavByGroup['rewards-shop'] || [];
+  const messageExtChildren = extProfileNavByGroup.messages || [];
+  const accountExtChildren = extProfileNavByGroup.account || [];
 
   const menuItems = [
     {
@@ -92,11 +109,7 @@ export default function ProfileSidebar() {
       label: '消息中心',
       icon: Mail,
       children: [
-        {
-          href: '/profile/messages',
-          icon: Mail,
-          label: '站内信',
-        },
+        ...messageExtChildren,
         {
           href: '/profile/notifications',
           icon: Bell,
@@ -120,16 +133,7 @@ export default function ProfileSidebar() {
           icon: Settings,
           label: '个人设置',
         },
-        {
-          href: '/profile/blocked',
-          icon: ShieldOff,
-          label: '拉黑用户',
-        },
-        {
-          href: '/profile/invitations',
-          icon: Gift,
-          label: '我的邀请码',
-        },
+        ...accountExtChildren,
       ],
     },
   ];

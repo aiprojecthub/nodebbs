@@ -14,7 +14,6 @@ import ProgressBar from '@/components/common/ProgressBar';
 import { getLayoutData, generateThemeScript, getLayoutMetadata } from '@/lib/server/layout';
 import { Toaster } from '@/components/common/Toaster';
 import { ConfirmPopoverPortal } from '@/components/common/ConfirmPopover';
-import { ChineseNewYear } from '@/components/effects/ChineseNewYear';
 
 
 // 强制动态渲染，因为需要读取 cookies
@@ -67,7 +66,6 @@ export default async function RootLayout({ children }) {
                   <AppLayout apiInfo={apiInfo}>{children}</AppLayout>
                   <Toaster />
                   <ConfirmPopoverPortal />
-                  <ChineseNewYear />
                 </ProgressBar>
               </ExtensionProviders>
             </AuthProvider>

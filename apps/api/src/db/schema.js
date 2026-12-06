@@ -63,50 +63,12 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   // 反向关系由 modules/forum/db/schema.js 中的 topicsRelations.user 等承载。
   notificationsReceived: many(notifications, { relationName: 'notificationReceiver' }),
   notificationsSent: many(notifications, { relationName: 'notificationSender' }),
-  follows: many(follows, { relationName: 'follower' }),
-  followers: many(follows, { relationName: 'following' }),
   accounts: many(accounts),
   sessions: many(sessions),
   verifications: many(verifications),
-  createdInvitations: many(invitationCodes, {
-    relationName: 'createdInvitations',
-  }),
-  usedInvitations: many(invitationCodes, { relationName: 'usedInvitations' }),
   files: many(files),
 }));
 
-
-// ============ Follows (用户关注) ============
-export const follows = pgTable(
-  'follows',
-  {
-    ...$defaults,
-    followerId: integer('follower_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    followingId: integer('following_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-  },
-  (table) => [
-    unique().on(table.followerId, table.followingId),
-    index('follows_follower_idx').on(table.followerId),
-    index('follows_following_idx').on(table.followingId),
-  ]
-);
-
-export const followsRelations = relations(follows, ({ one }) => ({
-  follower: one(users, {
-    fields: [follows.followerId],
-    references: [users.id],
-    relationName: 'follower',
-  }),
-  following: one(users, {
-    fields: [follows.followingId],
-    references: [users.id],
-    relationName: 'following',
-  }),
-}));
 
 // ============ Notifications (通知) ============
 export const notifications = pgTable(
@@ -147,99 +109,6 @@ export const notificationsRelations = relations(notifications, ({ one }) => ({
   }),
   // topic/post 关系已随论坛 schema 迁出；通知路由通过列 topicId/postId + 显式 join 取用，
   // 不再使用 drizzle 关系（原 with:{topic} 未被使用）。
-}));
-
-// ============ Conversations (会话) ============
-export const conversations = pgTable(
-  'conversations',
-  {
-    ...$defaults,
-    user1Id: integer('user1_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }), // 始终为较小的 userId
-    user2Id: integer('user2_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }), // 始终为较大的 userId
-    lastMessageId: integer('last_message_id'), // FK 在 messages 定义后手动处理
-    lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
-    user1UnreadCount: integer('user1_unread_count').notNull().default(0),
-    user2UnreadCount: integer('user2_unread_count').notNull().default(0),
-    isDeletedByUser1: boolean('is_deleted_by_user1').notNull().default(false),
-    isDeletedByUser2: boolean('is_deleted_by_user2').notNull().default(false),
-  },
-  (table) => [
-    unique('conversations_user_pair').on(table.user1Id, table.user2Id),
-    index('conversations_user1_idx').on(table.user1Id),
-    index('conversations_user2_idx').on(table.user2Id),
-    index('conversations_last_message_at_idx').on(table.lastMessageAt),
-  ]
-);
-
-export const conversationsRelations = relations(conversations, ({ one, many }) => ({
-  user1: one(users, {
-    fields: [conversations.user1Id],
-    references: [users.id],
-    relationName: 'conversationsAsUser1',
-  }),
-  user2: one(users, {
-    fields: [conversations.user2Id],
-    references: [users.id],
-    relationName: 'conversationsAsUser2',
-  }),
-  lastMessage: one(messages, {
-    fields: [conversations.lastMessageId],
-    references: [messages.id],
-  }),
-  messages: many(messages),
-}));
-
-// ============ Messages (私信) ============
-export const messages = pgTable(
-  'messages',
-  {
-    ...$defaults,
-    conversationId: integer('conversation_id')
-      .notNull()
-      .references(() => conversations.id, { onDelete: 'cascade' }),
-    senderId: integer('sender_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    recipientId: integer('recipient_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    content: text('content').notNull(),
-    isRead: boolean('is_read').notNull().default(false),
-    readAt: timestamp('read_at'),
-    isDeletedBySender: boolean('is_deleted_by_sender').notNull().default(false),
-    isDeletedByRecipient: boolean('is_deleted_by_recipient')
-      .notNull()
-      .default(false),
-  },
-  (table) => [
-    index('messages_conversation_idx').on(table.conversationId),
-    index('messages_sender_idx').on(table.senderId),
-    index('messages_recipient_idx').on(table.recipientId),
-    index('messages_is_read_idx').on(table.isRead),
-    index('messages_created_at_idx').on(table.createdAt),
-    index('messages_conversation_created_at_idx').on(table.conversationId, table.createdAt),
-  ]
-);
-
-export const messagesRelations = relations(messages, ({ one }) => ({
-  conversation: one(conversations, {
-    fields: [messages.conversationId],
-    references: [conversations.id],
-  }),
-  sender: one(users, {
-    fields: [messages.senderId],
-    references: [users.id],
-    relationName: 'sentMessages',
-  }),
-  recipient: one(users, {
-    fields: [messages.recipientId],
-    references: [users.id],
-    relationName: 'receivedMessages',
-  }),
 }));
 
 // ============ Reports (举报) ============
@@ -314,39 +183,6 @@ export const oplogsRelations = relations(oplogs, ({ one }) => ({
     fields: [oplogs.moderatorId],
     references: [users.id],
     relationName: 'moderator',
-  }),
-}));
-
-// ============ Blocked Users (拉黑用户) ============
-export const blockedUsers = pgTable(
-  'blocked_users',
-  {
-    ...$defaults,
-    userId: integer('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }), // 拉黑操作的用户
-    blockedUserId: integer('blocked_user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }), // 被拉黑的用户
-    reason: text('reason'), // 拉黑原因（可选）
-  },
-  (table) => [
-    index('blocked_users_user_idx').on(table.userId),
-    index('blocked_users_blocked_user_idx').on(table.blockedUserId),
-    unique('unique_block').on(table.userId, table.blockedUserId),
-  ]
-);
-
-export const blockedUsersRelations = relations(blockedUsers, ({ one }) => ({
-  user: one(users, {
-    fields: [blockedUsers.userId],
-    references: [users.id],
-    relationName: 'blocker',
-  }),
-  blockedUser: one(users, {
-    fields: [blockedUsers.blockedUserId],
-    references: [users.id],
-    relationName: 'blocked',
   }),
 }));
 
@@ -436,69 +272,6 @@ export const sessionsRelations = relations(sessions, ({ one }) => ({
     references: [users.id],
   }),
 }));
-
-// ============ Invitation Codes (邀请码) ============
-export const invitationCodes = pgTable(
-  'invitation_codes',
-  {
-    ...$defaults,
-    code: varchar('code', { length: 32 }).notNull().unique(),
-    createdBy: integer('created_by')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    usedBy: integer('used_by').references(() => users.id, {
-      onDelete: 'set null',
-    }),
-    status: varchar('status', { length: 20 }).notNull().default('active'),
-    maxUses: integer('max_uses').notNull().default(1),
-    usedCount: integer('used_count').notNull().default(0),
-    expiresAt: timestamp('expires_at', { withTimezone: true }),
-    note: text('note'),
-    usedAt: timestamp('used_at', { withTimezone: true }),
-  },
-  (table) => [
-    index('invitation_codes_code_idx').on(table.code),
-    index('invitation_codes_created_by_idx').on(table.createdBy),
-    index('invitation_codes_used_by_idx').on(table.usedBy),
-    index('invitation_codes_status_idx').on(table.status),
-    index('invitation_codes_created_at_idx').on(table.createdAt),
-    index('invitation_codes_expires_at_idx').on(table.expiresAt),
-  ]
-);
-
-export const invitationCodesRelations = relations(
-  invitationCodes,
-  ({ one }) => ({
-    creator: one(users, {
-      fields: [invitationCodes.createdBy],
-      references: [users.id],
-      relationName: 'createdInvitations',
-    }),
-    user: one(users, {
-      fields: [invitationCodes.usedBy],
-      references: [users.id],
-      relationName: 'usedInvitations',
-    }),
-  })
-);
-
-// ============ Invitation Rules (邀请规则) ============
-export const invitationRules = pgTable(
-  'invitation_rules',
-  {
-    ...$defaults,
-    role: varchar('role', { length: 50 }).notNull().default('user').unique(),
-    dailyLimit: integer('daily_limit').notNull().default(1),
-    maxUsesPerCode: integer('max_uses_per_code').notNull().default(1),
-    expireDays: integer('expire_days').notNull().default(30),
-    pointsCost: integer('points_cost').notNull().default(0),
-  },
-  (table) => [
-    index('invitation_rules_role_idx').on(table.role),
-  ]
-);
-
-export const invitationRulesRelations = relations(invitationRules, () => ({}));
 
 // ============ OAuth Providers (OAuth 提供商) ============
 export const oauthProviders = pgTable(
@@ -731,6 +504,12 @@ export * from './moderation-schema.js';
 
 // ============ Emoji Groups (表情包分组) ============
 export * from '../extensions/emojis/schema.js';
+
+// ============ Invitations System (邀请码系统) ============
+export * from '../extensions/invitations/schema.js';
+
+// ============ Social System (社交系统：关注/私信/拉黑) ============
+export * from '../extensions/social/schema.js';
 
 // ============ 业务模块 schema（组合入口）============
 // 论坛模块表（categories/topics/posts/tags/polls/lotteries/...）由模块自有 schema 定义，

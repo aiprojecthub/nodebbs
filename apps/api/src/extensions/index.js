@@ -12,6 +12,8 @@ import badgesPlugin from './badges/index.js';
 import rewardsPlugin from './rewards/index.js';
 import adsPlugin from './ads/index.js';
 import emojisPlugin from './emojis/index.js';
+import invitationsPlugin from './invitations/index.js';
+import socialPlugin from './social/index.js';
 
 const ALL_EXTENSIONS = new Map(
   [
@@ -50,6 +52,16 @@ const ALL_EXTENSIONS = new Map(
       name: '表情包系统',
       staticDirs: ['emojis'],
       plugin: emojisPlugin,
+    }),
+    defineExtension({
+      id: 'invitations',
+      name: '邀请码系统',
+      plugin: invitationsPlugin,
+    }),
+    defineExtension({
+      id: 'social',
+      name: '社交系统',
+      plugin: socialPlugin,
     }),
   ].map((ext) => [ext.id, ext])
 );

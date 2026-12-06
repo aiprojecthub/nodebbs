@@ -2,11 +2,9 @@ import { userEnricher } from '../../services/user/index.js';
 import db from '../../db/index.js';
 import { users } from '../../db/schema.js';
 import { count, eq } from 'drizzle-orm';
-import { validateInvitationCode, markInvitationCodeAsUsed } from '../../services/invitationService.js';
 import { validateUsername, parseReservedUsernames } from '../../utils/validateUsername.js';
 import { normalizeEmail, normalizeUsername } from '../../utils/normalization.js';
 import { checkSpammer, formatSpamCheckMessage } from '../../services/spamService.js';
-import { DEFAULT_CURRENCY_CODE } from '../../extensions/ledger/constants.js';
 
 export default async function registerRoute(fastify, options) {
   fastify.post(
@@ -102,13 +100,16 @@ export default async function registerRoute(fastify, options) {
 
         isInvitationMode = registrationMode === 'invitation';
         if (isInvitationMode) {
+          if (!fastify.invitations) {
+            return reply.code(403).send({ error: '邀请码扩展未启用，请联系管理员调整注册模式' });
+          }
           if (!invitationCode) {
             return reply
               .code(400)
               .send({ error: '邀请码注册模式下必须提供邀请码' });
           }
 
-          const validation = await validateInvitationCode(invitationCode.trim());
+          const validation = await fastify.invitations.validateCode(invitationCode.trim());
 
           if (!validation.valid) {
             return reply.code(400).send({ error: validation.message });
@@ -251,36 +252,10 @@ export default async function registerRoute(fastify, options) {
       // 注册成功后，不再发送邮件
       fastify.log.info(`[注册] 用户 ${email} 注册成功，等待邮箱验证`);
 
-      // 如果使用了邀请码，标记为已使用并处理奖励（不阻断注册流程）
-      if (isInvitationMode && invitationCode) {
+      // 如果使用了邀请码，交由 invitations 扩展标记为已使用并处理奖励（不阻断注册流程）
+      if (isInvitationMode && invitationCode && fastify.invitations) {
         try {
-          const usedInvitation = await markInvitationCodeAsUsed(invitationCode.trim(), newUser.id);
-
-          if (usedInvitation && usedInvitation.createdBy) {
-            const isRewardsActive = await fastify.ledger.isCurrencyActive(DEFAULT_CURRENCY_CODE);
-
-            if (isRewardsActive) {
-              const inviteAmount = await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'invite_reward_amount', 50);
-
-              if (inviteAmount > 0) {
-                await fastify.ledger.grant({
-                  userId: usedInvitation.createdBy,
-                  amount: inviteAmount,
-                  currencyCode: DEFAULT_CURRENCY_CODE,
-                  type: 'invite_user',
-                  referenceType: 'invite_user',
-                  referenceId: `${usedInvitation.createdBy}_invite_${newUser.id}`,
-                  description: `邀请新用户注册：${newUser.username}`,
-                  metadata: {
-                    invitedUserId: newUser.id,
-                    invitedUsername: newUser.username,
-                    source: 'rewards-extension'
-                  }
-                });
-                fastify.log.info(`[奖励系统] 已给邀请人 ${usedInvitation.createdBy} 发放邀请奖励`);
-              }
-            }
-          }
+          await fastify.invitations.consumeCode(invitationCode.trim(), newUser);
         } catch (error) {
           fastify.log.error(error, `[注册] 邀请码后处理失败: code=${invitationCode}, userId=${newUser.id}`);
         }

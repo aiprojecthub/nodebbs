@@ -148,6 +148,31 @@ async function registriesPlugin(fastify) {
     },
   });
 
+  // ============ 4.5 角色生命周期同步钩子 ============
+  const beforeRoleDeleteHooks = new Map();
+
+  fastify.decorate('roleLifecycle', {
+    /**
+     * 注册角色删除前的同步清理钩子（如 invitations 扩展清理关联的 invitation_rules）
+     * @param {string} name
+     * @param {(role: object) => Promise<void>} hook
+     */
+    registerBeforeDelete(name, hook) {
+      beforeRoleDeleteHooks.set(name, hook);
+      fastify.log.debug(`[扩展点] roleLifecycle.beforeDelete 已注册: ${name}`);
+    },
+    async runBeforeDelete(role) {
+      for (const [name, hook] of beforeRoleDeleteHooks.entries()) {
+        try {
+          await hook(role);
+        } catch (error) {
+          fastify.log.error(error, `[扩展点] roleLifecycle.beforeDelete:${name} 执行失败`);
+          throw error;
+        }
+      }
+    },
+  });
+
   // ============ 5. 操作日志目标批量解析注册表 ============
   const oplogResolvers = new Map();
 

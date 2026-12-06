@@ -13,4 +13,6 @@ export const ENABLED_EXTENSIONS = [
   'rewards',
   'ads',
   'emojis',
+  'invitations',
+  'social',
 ];

@@ -1,6 +1,7 @@
 import { customAlphabet } from 'nanoid';
-import db from '../db/index.js';
-import { invitationCodes, invitationRules, users } from '../db/schema.js';
+import db from '../../../db/index.js';
+import { users } from '../../../db/schema.js';
+import { invitationCodes, invitationRules } from '../schema.js';
 import { eq, and, gte, sql, count, inArray } from 'drizzle-orm';
 
 /**

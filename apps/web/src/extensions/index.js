@@ -16,6 +16,9 @@ export const ENABLED_WEB_EXTENSIONS = [
   'rewards',
   'ads',
   'emojis',
+  'invitations',
+  'social',
+  'effects',
 ];
 
 const ALL_WEB_EXTENSIONS = new Map(
@@ -135,6 +138,53 @@ const ALL_WEB_EXTENSIONS = new Map(
           order: 30,
         },
       ],
+    }),
+    defineWebExtension({
+      id: 'invitations',
+      name: '邀请码系统',
+      dashboardNav: [
+        {
+          group: 'users',
+          href: '/dashboard/invitations',
+          icon: 'Gift',
+          label: '邀请码',
+          permission: 'dashboard.invitations',
+          order: 30,
+        },
+      ],
+      profileNav: [
+        {
+          group: 'account',
+          href: '/profile/invitations',
+          icon: 'Gift',
+          label: '我的邀请码',
+          order: 30,
+        },
+      ],
+    }),
+    defineWebExtension({
+      id: 'social',
+      name: '社交系统',
+      profileNav: [
+        {
+          group: 'messages',
+          href: '/profile/messages',
+          icon: 'Mail',
+          label: '站内信',
+          order: 10,
+        },
+        {
+          group: 'account',
+          href: '/profile/blocked',
+          icon: 'ShieldOff',
+          label: '拉黑用户',
+          order: 20,
+        },
+      ],
+    }),
+    defineWebExtension({
+      id: 'effects',
+      name: '节日特效',
     }),
   ].map((ext) => [ext.id, ext])
 );

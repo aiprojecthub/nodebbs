@@ -40,6 +40,7 @@ const EXTENSION_ICON_MAP = {
   Megaphone,
   Smile,
   Store,
+  Gift,
 };
 
 function mapExtensionNavItem(item) {
@@ -120,7 +121,7 @@ export default function DashboardSidebar() {
       ],
     },
 
-    // 用户管理
+    // 用户管理（扩展如 invitations 动态注入）
     {
       key: 'users',
       label: '用户管理',
@@ -128,7 +129,7 @@ export default function DashboardSidebar() {
       children: [
         { href: '/dashboard/users', icon: Users, label: '用户管理', permission: 'dashboard.users' },
         { href: '/dashboard/roles', icon: Shield, label: '角色与权限', permission: 'dashboard.roles' },
-        { href: '/dashboard/invitations', icon: Gift, label: '邀请码', permission: 'dashboard.invitations' },
+        ...(extNavByGroup.users || []).map(mapExtensionNavItem),
       ],
     },
 

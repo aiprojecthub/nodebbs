@@ -1,5 +1,6 @@
-import db from '../../db/index.js';
-import { blockedUsers, users } from '../../db/schema.js';
+import db from '../../../db/index.js';
+import { users } from '../../../db/schema.js';
+import { blockedUsers } from '../schema.js';
 import { eq, and, or, sql, count } from 'drizzle-orm';
 
 export default async function blockedUsersRoutes(fastify) {

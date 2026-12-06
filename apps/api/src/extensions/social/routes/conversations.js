@@ -1,13 +1,8 @@
-import db from '../../db/index.js';
-import {
-  conversations,
-  messages,
-  users,
-  blockedUsers,
-  follows,
-} from '../../db/schema.js';
+import db from '../../../db/index.js';
+import { users } from '../../../db/schema.js';
+import { conversations, messages, blockedUsers, follows } from '../schema.js';
 import { eq, sql, desc, and, or, lt, count } from 'drizzle-orm';
-import { createPaginator } from '../../utils/pagination.js';
+import { createPaginator } from '../../../utils/pagination.js';
 
 /**
  * 获取或创建两个用户之间的会话

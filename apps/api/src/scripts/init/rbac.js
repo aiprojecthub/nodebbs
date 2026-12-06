@@ -12,7 +12,6 @@ import {
   rolePermissions,
   userRoles,
   users,
-  invitationRules,
 } from '../../db/schema.js';
 import {
   SYSTEM_ROLES,
@@ -22,7 +21,6 @@ import {
   validateRbacConfig,
 } from '../../config/rbac.js';
 import { BaseSeeder } from './base.js';
-import { InvitationSeeder } from './invitation.js';
 import chalk from 'chalk';
 
 export class RBACSeeder extends BaseSeeder {
@@ -221,13 +219,6 @@ export class RBACSeeder extends BaseSeeder {
     // 5. 兜底保护：确保至少有一个管理员角色（引导模式）
     await this.bootstrapAdmin(db, roleIdMap['admin']);
 
-    // 6. 初始化默认邀请规则 (RBAC 配套)
-    // 邀请规则依赖于角色，因此必须在角色初始化后执行
-    // 且 clean rbac 也会清理 invitationRules，所以 init rbac 必须负责恢复
-    this.logger.item('初始化邀请规则...', '🎫');
-    const invitationSeeder = new InvitationSeeder();
-    await invitationSeeder.init(db, reset);
-
     this.logger.summary({
       total: result.roles.total + result.permissions.total + result.rolePermissions.total,
       addedCount: result.roles.addedCount + result.permissions.addedCount + result.rolePermissions.addedCount,
@@ -281,9 +272,6 @@ export class RBACSeeder extends BaseSeeder {
     // 按依赖顺序删除
     await db.delete(rolePermissions);
     this.logger.success('已清理角色权限关联');
-
-    await db.delete(invitationRules);
-    this.logger.success('已清理邀请规则');
 
     await db.delete(userRoles);
     this.logger.success('已清理用户角色关联');

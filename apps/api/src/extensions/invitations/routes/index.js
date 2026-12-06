@@ -1,5 +1,6 @@
-import db from '../../db/index.js';
-import { invitationCodes, invitationRules, users, roles, permissions, rolePermissions } from '../../db/schema.js';
+import db from '../../../db/index.js';
+import { users, roles, permissions, rolePermissions } from '../../../db/schema.js';
+import { invitationCodes, invitationRules } from '../schema.js';
 import { eq, and, desc, sql, or, like, asc, count } from 'drizzle-orm';
 import {
   generateInvitationCode,
@@ -9,8 +10,8 @@ import {
   disableInvitationCode,
   enableInvitationCode,
   getInvitationStats,
-} from '../../services/invitationService.js';
-import { DEFAULT_CURRENCY_CODE } from '../../extensions/ledger/constants.js';
+} from '../services/invitationService.js';
+import { DEFAULT_CURRENCY_CODE } from '../../ledger/constants.js';
 
 export default async function invitationsRoutes(fastify) {
   // 生成邀请码
