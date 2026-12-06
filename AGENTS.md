@@ -2,25 +2,33 @@
 
 本文件为在 NodeBBS 代码库上工作的 AI agent 提供背景、约定与规范。
 
-> **平台化架构**：代码分为「通用底座（core）」与「业务模块（modules）」两层，单向依赖。
+> **平台化架构**：代码分为「通用底座（core）」「可选能力扩展（extensions）」「业务模块（modules）」三层，单向依赖。
 > 论坛（forum）是当前唯一业务模块，是新增模块的范例。
 
-## 🧩 平台化架构（Core + Modules）
+## 🧩 平台化架构（Core + Extensions + Modules）
 
-目标：底座可复制，业务可插拔。复制底座 + 替换 `modules/<业务>` 即可生成新系统。
+目标：底座可复制，扩展按需开关，业务可插拔。复制底座 + 勾选 `extensions` + 替换 `modules/<业务>` 即可生成新系统。
 
 ### 依赖方向（铁律）
 
 ```
-modules/<业务>  ──►  core        （单向：模块依赖底座，底座不依赖模块）
+modules/<业务>  ──►  extensions/<扩展>  ──►  core   （严格单向，禁止反向 import）
+modules/<业务>  ──────────────────────────►  core
 ```
 
-底座**只在两个「组合根」**知晓模块，这是设计而非耦合：
-- 后端 `apps/api/src/modules/index.js` —— 列出已启用模块的 Fastify 插件。
-- 后端 `apps/api/src/db/schema.js` 末尾 —— `export *` 各模块 schema，作为 drizzle 的表组合入口。
-- 前端 `apps/web/src/app/layout.js` —— 组合根布局，按需接线模块布局/Provider。
+底座**只在以下「组合根」**知晓扩展与模块，这是设计而非耦合：
+- **后端扩展启停清单**：`apps/api/src/extensions/manifest.js`（`ENABLED_EXTENSIONS`，同时驱动 `extensions/index.js` 与 `scripts/init/index.js` Seeder）。
+- **后端模块组合根**：`apps/api/src/modules/index.js` —— 列出已启用模块的 Fastify 插件。
+- **后端 Schema 组合入口**：`apps/api/src/db/schema.js` 末尾 —— 显式按行 `export *` 各启用扩展与模块的 schema。
+- **前端扩展组合根**：`apps/web/src/extensions/index.js`（`ENABLED_WEB_EXTENSIONS` + 菜单清单），配合 `server.js`（SSR 数据）、`client.js`（Provider/全局组件/插槽）与 `<ExtensionProviders>` / `<ExtensionSlot>` / `<ExtensionGate>`。
+- **前端根布局**：`apps/web/src/app/layout.js` —— 仅挂载当前业务模块外壳与 `<ExtensionProviders>`。
 
-「底座」当前物理上就是 `apps/api/src/` 根（`plugins/`、`db/`、`services/`、`config/`、`utils/`、`constants/`、`extensions/`、底座 `routes/`）与 `apps/web/src/` 根（`components/`、`hooks/`、`contexts/`、`lib/`、`extensions/` 等）。**禁止**底座代码 import `modules/`（除上述组合根）。
+**禁止**底座代码（`apps/api/src/{plugins,routes,services}`）反向 import `modules/` 或硬编码查询业务/扩展表；跨层协作一律通过底座标准扩展点（`plugins/registries.js`：`dashboardStats`、`sitemap`、`reports`、`oplogTargets`、`notificationEnricher`、`userLifecycle`、`roleLifecycle`，以及 `cleanup`、`moderation`、`eventBus`、`userEnricher.registerProfile`、`registerUserAnonymizeHook`）完成依赖反转。
+
+### 扩展启停与校验命令
+
+- 校验前后端扩展清单一致性、依赖完整性、Schema 导出与核心边界：`pnpm ext:check`
+- 复制底座新建项目后裁剪已停用扩展目录（默认 dry-run，加 `--apply` 生效）：`pnpm ext:prune` / `pnpm ext:prune -- --apply`
 
 ### 路径别名（重要，覆盖默认 import 约定）
 

@@ -4,6 +4,8 @@
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev",
+    "ext:check": "node scripts/extensions.mjs check",
+    "ext:prune": "node scripts/extensions.mjs prune",
     "release": "bash scripts/release.sh"
   },
   "devDependencies": {
