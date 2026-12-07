@@ -8,6 +8,7 @@
  *   dependencies?: string[],     // 依赖的其他扩展 id 列表
  *   plugin: Function,            // Fastify 插件（建议用 fastify-plugin 包裹）
  *   staticDirs?: string[],       // 需要放行 IPX 图片处理的 uploads 子目录名
+ *   dbSetupStatements?: Array<{ name: string, sql: string }>, // db-setup 初始化脚本执行的扩展/自定义索引 SQL
  *   permissions?: Array,         // 扩展自有权限点（Phase 2 接入）
  *   rolePermissions?: Object,    // 默认角色权限映射（Phase 2 接入）
  *   seeder?: Class,              // 扩展自有 Seeder 类（Phase 2 接入）
@@ -26,6 +27,7 @@ export function defineExtension(descriptor) {
   return {
     dependencies: [],
     staticDirs: [],
+    dbSetupStatements: [],
     ...descriptor,
   };
 }
@@ -97,6 +99,28 @@ export function collectStaticDirs(items = []) {
     }
   }
   return Array.from(dirs);
+}
+
+/**
+ * 从扩展与模块清单中汇总 db-setup 自定义 SQL 语句（数据库扩展 / 自定义索引）
+ * 每项形如 { name: string, sql: string }，按 sql 去重并保留注册顺序。
+ * @param {Array<object>} items
+ * @returns {Array<{ name: string, sql: string }>}
+ */
+export function collectDbSetupStatements(items = []) {
+  const seen = new Set();
+  const statements = [];
+  for (const item of items) {
+    const list = item?.dbSetupStatements || [];
+    for (const stmt of list) {
+      if (!stmt || !stmt.name || !stmt.sql) continue;
+      const key = stmt.sql.trim();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      statements.push({ name: stmt.name, sql: stmt.sql });
+    }
+  }
+  return statements;
 }
 
 /**

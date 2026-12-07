@@ -108,4 +108,16 @@ const wrappedForumModule = fp(forumModule, {
 // 声明论坛模块需要放行 IPX 图片处理的 uploads 子目录（供 server.js 自动汇总给 staticPlugin）
 wrappedForumModule.staticDirs = ['topics'];
 
+// 声明论坛模块的自定义数据库索引（供 scripts/db-setup.js 自动汇总执行）
+wrappedForumModule.dbSetupStatements = [
+  {
+    name: 'topics.title GIN 索引',
+    sql: 'CREATE INDEX IF NOT EXISTS topics_title_trgm_idx ON topics USING gin (title gin_trgm_ops)',
+  },
+  {
+    name: 'posts.raw_content GIN 索引',
+    sql: 'CREATE INDEX IF NOT EXISTS posts_raw_content_trgm_idx ON posts USING gin (raw_content gin_trgm_ops)',
+  },
+];
+
 export default wrappedForumModule;

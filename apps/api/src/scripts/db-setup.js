@@ -4,29 +4,23 @@
  * 用于手动创建 Drizzle schema 无法管理的数据库扩展和自定义索引。
  * 所有 SQL 使用 IF NOT EXISTS，幂等安全，可重复执行。
  *
+ * 底座仅维护核心表索引；扩展与业务模块的自定义索引通过各自的
+ * `dbSetupStatements` 静态声明自动汇总，更换业务模块时无需修改本脚本。
+ *
  * 使用方式：
- *   pnpm run db:index
+ *   pnpm run db:setup
  *   # 或 Docker 环境
- *   docker exec nodebbs-api pnpm run db:index
+ *   docker exec nodebbs-api pnpm run db:setup
  */
-import pg from 'pg';
+import { pool } from '../db/index.js';
+import { extensions } from '../extensions/index.js';
+import { modules } from '../modules/index.js';
+import { collectDbSetupStatements } from '../extensions/loader.js';
 
-const pool = new pg.Pool({
-  connectionString: process.env.DATABASE_URL,
-});
-
-const statements = [
+const coreStatements = [
   {
     name: 'pg_trgm 扩展',
     sql: 'CREATE EXTENSION IF NOT EXISTS pg_trgm',
-  },
-  {
-    name: 'topics.title GIN 索引',
-    sql: 'CREATE INDEX IF NOT EXISTS topics_title_trgm_idx ON topics USING gin (title gin_trgm_ops)',
-  },
-  {
-    name: 'posts.raw_content GIN 索引',
-    sql: 'CREATE INDEX IF NOT EXISTS posts_raw_content_trgm_idx ON posts USING gin (raw_content gin_trgm_ops)',
   },
   {
     name: 'users.username GIN 索引',
@@ -36,6 +30,11 @@ const statements = [
     name: 'users.name GIN 索引',
     sql: 'CREATE INDEX IF NOT EXISTS users_name_trgm_idx ON users USING gin (name gin_trgm_ops)',
   },
+];
+
+const statements = [
+  ...coreStatements,
+  ...collectDbSetupStatements([...extensions, ...modules]),
 ];
 
 async function main() {
