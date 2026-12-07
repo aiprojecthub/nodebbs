@@ -54,21 +54,3 @@ export const invitationCodesRelations = relations(
     }),
   })
 );
-
-// ============ Invitation Rules (邀请规则) ============
-export const invitationRules = pgTable(
-  'invitation_rules',
-  {
-    ...$defaults,
-    role: varchar('role', { length: 50 }).notNull().default('user').unique(),
-    dailyLimit: integer('daily_limit').notNull().default(1),
-    maxUsesPerCode: integer('max_uses_per_code').notNull().default(1),
-    expireDays: integer('expire_days').notNull().default(30),
-    pointsCost: integer('points_cost').notNull().default(0),
-  },
-  (table) => [
-    index('invitation_rules_role_idx').on(table.role),
-  ]
-);
-
-export const invitationRulesRelations = relations(invitationRules, () => ({}));

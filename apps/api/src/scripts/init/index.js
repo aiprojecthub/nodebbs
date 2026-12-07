@@ -14,7 +14,6 @@ import { SettingsSeeder } from './settings.js';
 import { OAuthSeeder } from './oauth.js';
 import { MessageSeeder } from './message.js';
 import { StorageSeeder } from './storage.js';
-import { InvitationSeeder } from './invitation.js';
 import { RewardsSeeder } from './rewards.js';
 import { LedgerSeeder } from './ledger.js';
 
@@ -32,7 +31,6 @@ const EXTENSION_SEEDER_MAP = {
   badges: BadgesSeeder,
   shop: ShopSeeder,
   ads: AdsSeeder,
-  invitations: InvitationSeeder,
 };
 
 const { Pool } = pg;

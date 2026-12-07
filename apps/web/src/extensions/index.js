@@ -152,15 +152,6 @@ const ALL_WEB_EXTENSIONS = new Map(
           order: 30,
         },
       ],
-      profileNav: [
-        {
-          group: 'account',
-          href: '/profile/invitations',
-          icon: 'Gift',
-          label: '我的邀请码',
-          order: 30,
-        },
-      ],
     }),
     defineWebExtension({
       id: 'social',

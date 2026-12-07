@@ -26,8 +26,12 @@ export function usePrivacySettings() {
 
   useEffect(() => {
     if (user && !initialized) {
+      // 历史存量 'followers' 保守降级为 'disabled'
+      const normalizedMsgPerm = !user.messagePermission || user.messagePermission === 'everyone'
+        ? 'everyone'
+        : 'disabled';
       setFormData({
-        messagePermission: user.messagePermission || 'everyone',
+        messagePermission: normalizedMsgPerm,
         contentVisibility: user.contentVisibility || 'everyone',
       });
       setInitialized(true);

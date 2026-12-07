@@ -1,6 +1,6 @@
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
-import { conversations, messages, blockedUsers, follows } from '../schema.js';
+import { conversations, messages, blockedUsers } from '../schema.js';
 import { eq, sql, desc, and, or, lt, count } from 'drizzle-orm';
 import { createPaginator } from '../../../utils/pagination.js';
 
@@ -410,30 +410,11 @@ export default async function conversationRoutes(fastify) {
         return reply.code(404).send({ error: '收件人不存在' });
       }
 
-      // 检查接收者的消息权限
+      // 检查接收者的消息权限（仅支持 everyone / disabled；历史存量 followers 保守视为 disabled）
       const recipientPermission = recipient.messagePermission || 'everyone';
 
-      if (recipientPermission === 'disabled') {
+      if (recipientPermission !== 'everyone') {
         return reply.code(403).send({ error: '该用户已禁用站内信功能' });
-      }
-
-      if (recipientPermission === 'followers') {
-        const [followRelation] = await db
-          .select()
-          .from(follows)
-          .where(
-            and(
-              eq(follows.followerId, currentUserId),
-              eq(follows.followingId, recipientId)
-            )
-          )
-          .limit(1);
-
-        if (!followRelation) {
-          return reply
-            .code(403)
-            .send({ error: '该用户只接收关注者的站内信' });
-        }
       }
 
       // 检查当前用户是否禁用私信

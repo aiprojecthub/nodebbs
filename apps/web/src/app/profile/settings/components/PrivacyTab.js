@@ -52,7 +52,6 @@ export function PrivacyTab() {
               <SelectTrigger>
                 <SelectValue placeholder="请选择">
                   {formData.messagePermission === 'everyone' && '所有已登录用户'}
-                  {formData.messagePermission === 'followers' && '关注我的用户'}
                   {formData.messagePermission === 'disabled' && '禁用'}
                 </SelectValue>
               </SelectTrigger>
@@ -62,14 +61,6 @@ export function PrivacyTab() {
                     <span className='font-medium'>所有已登录用户</span>
                     <span className='text-xs text-muted-foreground'>
                       任何登录用户都可以给你发站内信
-                    </span>
-                  </div>
-                </SelectItem>
-                <SelectItem value='followers'>
-                  <div className='flex flex-col items-start'>
-                    <span className='font-medium'>关注我的用户</span>
-                    <span className='text-xs text-muted-foreground'>
-                      只有关注你的用户可以发站内信
                     </span>
                   </div>
                 </SelectItem>

@@ -387,26 +387,6 @@ export const userApi = {
     });
   },
 
-  // 关注用户
-  async followUser(username) {
-    return apiClient.post(`/users/${username}/follow`);
-  },
-
-  // 取消关注
-  async unfollowUser(username) {
-    return apiClient.delete(`/users/${username}/follow`);
-  },
-
-  // 获取粉丝列表
-  async getFollowers(username, page = 1, limit = 20) {
-    return apiClient.get(`/users/${username}/followers`, { page, limit });
-  },
-
-  // 获取关注列表
-  async getFollowing(username, page = 1, limit = 20) {
-    return apiClient.get(`/users/${username}/following`, { page, limit });
-  },
-
   // 获取用户收藏列表
   async getBookmarks(username, params = {}) {
     return apiClient.get(`/users/${username}/bookmarks`, params);
@@ -943,26 +923,11 @@ export const filesApi = {
   },
 };
 
-// ============= 邀请码 API =============
+// ============= 邀请码 API（公开校验 + 管理员管理） =============
 export const invitationsApi = {
-  // 生成邀请码
-  async generate(data) {
-    return apiClient.post('/invitations/generate', data);
-  },
-
-  // 获取我的邀请码列表
-  async getMyCodes(params) {
-    return apiClient.get('/invitations/my-codes', params);
-  },
-
   // 验证邀请码
   async validate(code) {
     return apiClient.post('/invitations/validate', { code });
-  },
-
-  // 获取我的邀请配额
-  async getMyQuota() {
-    return apiClient.get('/invitations/my-quota');
   },
 
   // 管理员 API
@@ -972,7 +937,7 @@ export const invitationsApi = {
       return apiClient.get('/invitations/all', params);
     },
 
-    // 手动生成邀请码
+    // 生成邀请码（支持批量 count）
     async generate(data) {
       return apiClient.post('/invitations/generate-admin', data);
     },
@@ -990,34 +955,6 @@ export const invitationsApi = {
     // 获取统计数据
     async getStats() {
       return apiClient.get('/invitations/stats');
-    },
-  },
-
-
-
-  // 邀请规则管理 API（管理员）
-  rules: {
-    // 获取所有规则
-    async getAll() {
-      return apiClient.get('/invitations/rules');
-    },
-
-    // 获取指定角色的规则
-    async getByRole(role) {
-      return apiClient.get(`/invitations/rules/${role}`);
-    },
-
-    // 创建或更新规则
-    async upsert(role, data) {
-      return apiClient.request(`/invitations/rules/${role}`, {
-        method: 'PUT',
-        body: JSON.stringify(data),
-      });
-    },
-
-    // 删除规则
-    async delete(role) {
-      return apiClient.delete(`/invitations/rules/${role}`);
     },
   },
 };

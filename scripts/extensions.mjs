@@ -67,7 +67,7 @@ const EXTENSION_CATALOG = {
     dependencies: [],
     apiDir: 'apps/api/src/extensions/invitations',
     webDir: null,
-    webRoutes: ['apps/web/src/app/dashboard/invitations', 'apps/web/src/app/profile/invitations'],
+    webRoutes: ['apps/web/src/app/dashboard/invitations'],
   },
   social: {
     scope: 'fullstack',
@@ -77,8 +77,6 @@ const EXTENSION_CATALOG = {
     webRoutes: [
       'apps/web/src/app/profile/messages',
       'apps/web/src/app/profile/blocked',
-      'apps/web/src/app/(main)/users/[id]/followers',
-      'apps/web/src/app/(main)/users/[id]/following',
     ],
   },
   effects: {

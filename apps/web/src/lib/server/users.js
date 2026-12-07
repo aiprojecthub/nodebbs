@@ -43,37 +43,3 @@ export async function getUserPosts(userId, page = 1, limit = 20) {
   });
   return fetchData(`/posts?${params}`, { fallback: { items: [], total: 0 } });
 }
-
-/**
- * 获取用户的粉丝列表
- * @param {string} username - 用户名
- * @param {number} page - 页码
- * @param {number} limit - 每页数量
- * @returns {Promise<{items: array, total: number}>}
- */
-export async function getUserFollowers(username, page = 1, limit = 20) {
-  const params = new URLSearchParams({
-    page: page.toString(),
-    limit: limit.toString(),
-  });
-  return fetchData(`/users/${username}/followers?${params}`, {
-    fallback: { items: [], total: 0 },
-  });
-}
-
-/**
- * 获取用户的关注列表
- * @param {string} username - 用户名
- * @param {number} page - 页码
- * @param {number} limit - 每页数量
- * @returns {Promise<{items: array, total: number}>}
- */
-export async function getUserFollowing(username, page = 1, limit = 20) {
-  const params = new URLSearchParams({
-    page: page.toString(),
-    limit: limit.toString(),
-  });
-  return fetchData(`/users/${username}/following?${params}`, {
-    fallback: { items: [], total: 0 },
-  });
-}

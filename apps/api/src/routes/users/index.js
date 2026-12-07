@@ -330,9 +330,6 @@ export default async function userRoutes(fastify, options) {
             contentVisibility: { type: 'string' },
             topicCount: { type: 'number' },
             postCount: { type: 'number' },
-            followerCount: { type: 'number' },
-            followingCount: { type: 'number' },
-            isFollowing: { type: 'boolean' },
             avatarFrame: {
               type: ['object', 'null'],
               properties: {
@@ -431,7 +428,7 @@ export default async function userRoutes(fastify, options) {
           name: { type: 'string', maxLength: 255 },
           bio: { type: 'string' },
           avatar: { type: 'string', maxLength: 500 },
-          messagePermission: { type: 'string', enum: ['everyone', 'followers', 'disabled'] },
+          messagePermission: { type: 'string', enum: ['everyone', 'disabled'] },
           contentVisibility: { type: 'string', enum: ['everyone', 'authenticated', 'private'] }
         }
       },

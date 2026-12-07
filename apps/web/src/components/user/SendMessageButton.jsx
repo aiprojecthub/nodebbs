@@ -43,8 +43,8 @@ export default function SendMessageButton({ recipientId, recipientName, recipien
     return null;
   }
 
-  // 如果接收者禁用了站内信，不显示按钮
-  if (recipientMessagePermission === 'disabled') {
+  // 如果接收者禁用了站内信（历史存量 followers 同样保守视为禁用），不显示按钮
+  if (recipientMessagePermission && recipientMessagePermission !== 'everyone') {
     return null;
   }
 

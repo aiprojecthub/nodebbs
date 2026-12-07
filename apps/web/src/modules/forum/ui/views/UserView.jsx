@@ -28,12 +28,7 @@ export default function UserView({
     needsAuthCheck,
     authLoading,
     openLoginDialog,
-  } = useUserProfile({
-    user,
-    initialFollowerCount: user.followerCount,
-    initialFollowingCount: user.followingCount,
-    initialIsFollowing: user.isFollowing,
-  });
+  } = useUserProfile({ user });
 
   const activityTabs = (
     <UserActivityTabs
