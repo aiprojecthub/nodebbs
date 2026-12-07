@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import {
   Select,
@@ -15,9 +15,32 @@ import { toast } from 'sonner';
 import { FormDialog } from '@/components/common/FormDialog';
 import { ImageUpload } from '@/components/common/ImageUpload';
 import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
+import { badgesApi } from '@/extensions/badges/api';
+
+const DEFAULT_METRICS = [
+  { type: 'manual', label: '人工发放 (Manual)' },
+  { type: 'checkin_streak', label: '连续签到 (Check-in Streak)' },
+  { type: 'registration_days', label: '注册天数 (Days Registered)' },
+];
 
 export function BadgeFormDialog({ open, onOpenChange, mode, initialData, onSubmit }) {
   const currencyName = useDefaultCurrencyName();
+  const [metrics, setMetrics] = useState(DEFAULT_METRICS);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    badgesApi.getMetrics()
+      .then((res) => {
+        if (active && Array.isArray(res?.items) && res.items.length > 0) {
+          setMetrics(res.items);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open]);
   const { register, handleSubmit, control, reset, watch, formState: { errors } } = useForm({
     defaultValues: {
       name: '',
@@ -259,12 +282,11 @@ export function BadgeFormDialog({ open, onOpenChange, mode, initialData, onSubmi
                           <SelectValue placeholder="选择类型" />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="manual">人工发放 (Manual)</SelectItem>
-                          <SelectItem value="post_count">发帖数量 (Post Count)</SelectItem>
-                          <SelectItem value="topic_count">话题数量 (Topic Count)</SelectItem>
-                          <SelectItem value="like_received_count">获赞数量 (Likes Received)</SelectItem>
-                          <SelectItem value="checkin_streak">连续签到 (Check-in Streak)</SelectItem>
-                          <SelectItem value="registration_days">注册天数 (Days Registered)</SelectItem>
+                          {metrics.map((m) => (
+                            <SelectItem key={m.type} value={m.type}>
+                              {m.label}
+                            </SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                     )}

@@ -3,7 +3,50 @@ import { DEFAULT_CURRENCY_CODE } from '../ledger/constants.js';
 import { EVENTS } from '../../constants/events.js';
 
 /**
- * 注册勋章系统事件监听器
+ * 触发指定用户的勋章解锁检查并在获得新勋章时发送通知。
+ * 暴露给业务模块通过 fastify.badges.triggerCheck(userId) 调用。
+ *
+ * @param {import('fastify').FastifyInstance} fastify
+ * @param {number} userId
+ */
+export async function triggerBadgeCheck(fastify, userId) {
+  if (!userId) return [];
+  try {
+    if (fastify.ledger) {
+      const isCreditsActive = await fastify.ledger.isCurrencyActive(DEFAULT_CURRENCY_CODE);
+      if (!isCreditsActive) return [];
+    }
+
+    fastify.log.debug(`[勋章] 正在检查用户 ${userId} 的解锁条件`);
+    const newBadges = await checkBadgeConditions(userId);
+
+    if (newBadges && newBadges.length > 0) {
+      fastify.log.info(`[勋章] 用户 ${userId} 解锁了 ${newBadges.length} 枚新勋章`);
+
+      for (const badge of newBadges) {
+        await fastify.notification.send({
+          userId,
+          type: 'badge_earned',
+          message: `恭喜！你获得了一枚新勋章：${badge.name}`,
+          metadata: {
+            badgeId: badge.id,
+            badgeName: badge.name,
+            iconUrl: badge.iconUrl,
+            slug: badge.slug,
+          },
+        });
+      }
+    }
+
+    return newBadges || [];
+  } catch (error) {
+    fastify.log.error(error, '[勋章] 检查勋章解锁条件时出错');
+    return [];
+  }
+}
+
+/**
+ * 注册勋章扩展内置事件监听器（仅监听通用的签到事件；业务模块事件由各模块自行触发 triggerCheck）
  * @param {import('fastify').FastifyInstance} fastify
  */
 export function registerBadgeListeners(fastify) {
@@ -12,53 +55,10 @@ export function registerBadgeListeners(fastify) {
     return;
   }
 
-  const handleActivity = async (payload) => {
-    try {
-      // 检查积分货币是否启用 (Assuming badges rely on credits system)
-      if (fastify.ledger) {
-        const isCreditsActive = await fastify.ledger.isCurrencyActive(DEFAULT_CURRENCY_CODE);
-        if (!isCreditsActive) return;
-      }
-
-      const userId = payload.userId || payload.user?.id;
-      if (userId) {
-        fastify.log.debug(`[勋章] 正在检查用户 ${userId} 的解锁条件`);
-        const newBadges = await checkBadgeConditions(userId);
-
-        if (newBadges && newBadges.length > 0) {
-          fastify.log.info(`[勋章] 用户 ${userId} 解锁了 ${newBadges.length} 枚新勋章`);
-
-          // 为每个新徽章创建通知
-          for (const badge of newBadges) {
-            await fastify.notification.send({
-              userId,
-              type: 'badge_earned',
-              message: `恭喜！你获得了一枚新勋章：${badge.name}`,
-              metadata: {
-                 badgeId: badge.id,
-                 badgeName: badge.name,
-                 iconUrl: badge.iconUrl,
-                 slug: badge.slug
-              }
-            });
-          }
-        }
-      }
-    } catch (error) {
-      fastify.log.error(error, '[勋章] 检查勋章解锁条件时出错');
-    }
-  };
-
-  // 监听可能触发徽章的事件
-  fastify.eventBus.on(EVENTS.POST_CREATED, handleActivity);
-  fastify.eventBus.on(EVENTS.TOPIC_CREATED, handleActivity);
-  fastify.eventBus.on(EVENTS.POST_LIKED, (payload) => {
-     // 对于 'like_received_count'，给被点赞的帖子作者触发勋章检查
-     if (payload.postAuthorId) {
-        handleActivity({ userId: payload.postAuthorId });
-     }
+  fastify.eventBus.on(EVENTS.USER_CHECKIN, (payload) => {
+    const userId = payload?.userId || payload?.user?.id;
+    if (userId) triggerBadgeCheck(fastify, userId);
   });
-  fastify.eventBus.on(EVENTS.USER_CHECKIN, handleActivity); // 监听签到事件
 
   fastify.log.info('[勋章] 事件监听器已注册');
 }

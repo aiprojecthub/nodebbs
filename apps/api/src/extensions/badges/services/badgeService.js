@@ -11,19 +11,25 @@ import { eq, and, sql, inArray, count } from 'drizzle-orm';
  */
 const metricProviders = new Map([
   [
-    'registration_days',
-    async (_userId, user) =>
-      Math.floor((Date.now() - new Date(user.createdAt).getTime()) / (1000 * 60 * 60 * 24)),
+    'checkin_streak',
+    {
+      label: '连续签到 (Check-in Streak)',
+      provider: async (userId) => {
+        const [creditInfo] = await db
+          .select({ streak: userCheckIns.checkInStreak })
+          .from(userCheckIns)
+          .where(eq(userCheckIns.userId, userId))
+          .limit(1);
+        return creditInfo ? creditInfo.streak : 0;
+      },
+    },
   ],
   [
-    'checkin_streak',
-    async (userId) => {
-      const [creditInfo] = await db
-        .select({ streak: userCheckIns.checkInStreak })
-        .from(userCheckIns)
-        .where(eq(userCheckIns.userId, userId))
-        .limit(1);
-      return creditInfo ? creditInfo.streak : 0;
+    'registration_days',
+    {
+      label: '注册天数 (Days Registered)',
+      provider: async (_userId, user) =>
+        Math.floor((Date.now() - new Date(user.createdAt).getTime()) / (1000 * 60 * 60 * 24)),
     },
   ],
 ]);
@@ -32,9 +38,27 @@ const metricProviders = new Map([
  * 注册自定义勋章解锁指标计算器
  * @param {string} type - 指标类型名（与 unlockCondition.type 对应）
  * @param {(userId: number, user: object) => Promise<number>} provider - 返回该用户当前指标数值
+ * @param {{ label?: string }} [meta] - 展示标签（供管理后台下拉选项动态渲染）
  */
-export function registerBadgeMetric(type, provider) {
-  metricProviders.set(type, provider);
+export function registerBadgeMetric(type, provider, meta = {}) {
+  metricProviders.set(type, {
+    label: meta.label || type,
+    provider,
+  });
+}
+
+/**
+ * 列出所有可用解锁条件类型（包含内置 manual 与所有已注册指标）
+ * @returns {Array<{ type: string, label: string }>}
+ */
+export function listBadgeMetrics() {
+  return [
+    { type: 'manual', label: '人工发放 (Manual)' },
+    ...Array.from(metricProviders.entries()).map(([type, entry]) => ({
+      type,
+      label: entry.label,
+    })),
+  ];
 }
 
 /**
@@ -237,12 +261,12 @@ export async function checkBadgeConditions(userId) {
     if (metricCache.has(metricType)) {
       return metricCache.get(metricType);
     }
-    const provider = metricProviders.get(metricType);
-    if (!provider) {
+    const entry = metricProviders.get(metricType);
+    if (!entry?.provider) {
       metricCache.set(metricType, null);
       return null;
     }
-    const value = Number(await provider(userId, user)) || 0;
+    const value = Number(await entry.provider(userId, user)) || 0;
     metricCache.set(metricType, value);
     return value;
   };

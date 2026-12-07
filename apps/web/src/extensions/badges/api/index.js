@@ -1,6 +1,11 @@
 import apiClient from '../../../lib/api';
 
 export const badgesApi = {
+  // 获取后端已注册的勋章解锁指标列表（底座内置 + 业务模块注入）
+  async getMetrics() {
+    return apiClient.get('/badges/metrics');
+  },
+
   // 获取所有可用勋章
   async getAll(params = {}) {
     return apiClient.get('/badges', params);

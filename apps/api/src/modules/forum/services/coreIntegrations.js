@@ -204,29 +204,41 @@ export function registerForumIntegrations(fastify) {
 
   // 8. 勋章扩展指标注入（当 badges 扩展启用时）
   if (fastify.badges) {
-    fastify.badges.registerMetric('post_count', async (userId) => {
-      const [{ count: value }] = await db
-        .select({ count: count() })
-        .from(posts)
-        .where(and(eq(posts.userId, userId), eq(posts.isDeleted, false)));
-      return value;
-    });
+    fastify.badges.registerMetric(
+      'post_count',
+      async (userId) => {
+        const [{ count: value }] = await db
+          .select({ count: count() })
+          .from(posts)
+          .where(and(eq(posts.userId, userId), eq(posts.isDeleted, false)));
+        return value;
+      },
+      { label: '发帖数量 (Post Count)' }
+    );
 
-    fastify.badges.registerMetric('topic_count', async (userId) => {
-      const [{ count: value }] = await db
-        .select({ count: count() })
-        .from(topics)
-        .where(and(eq(topics.userId, userId), eq(topics.isDeleted, false)));
-      return value;
-    });
+    fastify.badges.registerMetric(
+      'topic_count',
+      async (userId) => {
+        const [{ count: value }] = await db
+          .select({ count: count() })
+          .from(topics)
+          .where(and(eq(topics.userId, userId), eq(topics.isDeleted, false)));
+        return value;
+      },
+      { label: '话题数量 (Topic Count)' }
+    );
 
-    fastify.badges.registerMetric('like_received_count', async (userId) => {
-      const [{ sum }] = await db
-        .select({ sum: sql`sum(${posts.likeCount})` })
-        .from(posts)
-        .where(and(eq(posts.userId, userId), eq(posts.isDeleted, false)));
-      return Number(sum) || 0;
-    });
+    fastify.badges.registerMetric(
+      'like_received_count',
+      async (userId) => {
+        const [{ sum }] = await db
+          .select({ sum: sql`sum(${posts.likeCount})` })
+          .from(posts)
+          .where(and(eq(posts.userId, userId), eq(posts.isDeleted, false)));
+        return Number(sum) || 0;
+      },
+      { label: '获赞数量 (Likes Received)' }
+    );
   }
 
   // 9. 奖励扩展打赏目标注入（当 rewards 扩展启用时）
@@ -270,6 +282,7 @@ export function registerForumIntegrations(fastify) {
             isTopic,
             topicId: post.topicId,
             postNumber: post.postNumber,
+            href: `/topic/${post.topicId}#post-${post.id}`,
           },
           moderationSnapshot: {
             href: `/topic/${post.topicId}#post-${post.id}`,

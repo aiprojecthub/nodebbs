@@ -7,12 +7,24 @@ import {
   grantBadge,
   revokeUserBadge,
   updateUserBadgeDisplay,
+  listBadgeMetrics,
 } from '../services/badgeService.js';
 import db from '../../../db/index.js';
 import { users, badges } from '../../../db/schema.js';
 import { eq } from 'drizzle-orm';
 
 export default async function badgeRoutes(fastify, options) {
+  // 获取当前已注册的勋章解锁条件指标（供管理后台动态渲染选项）
+  fastify.get('/metrics', {
+    preHandler: [fastify.optionalAuth],
+    schema: {
+      tags: ['badges'],
+      description: '获取可用的勋章解锁条件指标列表',
+    },
+  }, async () => {
+    return { items: listBadgeMetrics() };
+  });
+
   // 获取勋章列表 (RESTful: GET /badges)
   fastify.get('/', {
     preHandler: [fastify.optionalAuth],

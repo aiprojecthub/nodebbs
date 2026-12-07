@@ -13,6 +13,7 @@ import {
 } from './services/lotteryService.js';
 import { cleanupExpiredDraftAttachments } from './services/attachmentService.js';
 import { registerForumIntegrations } from './services/coreIntegrations.js';
+import { registerForumEconomyListeners } from './services/economyListeners.js';
 
 const __dirname = dirname(import.meta.url);
 
@@ -87,8 +88,9 @@ async function forumModule(fastify, opts) {
     });
   }
 
-  // 向底座与扩展的标准扩展点注入论坛能力
+  // 向底座与扩展的标准扩展点注入论坛能力 + 论坛行为激励/勋章联动监听器
   registerForumIntegrations(fastify);
+  registerForumEconomyListeners(fastify);
 
   // 论坛 API 路由
   fastify.register(AutoLoad, {

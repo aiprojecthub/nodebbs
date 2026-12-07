@@ -19,7 +19,19 @@ const QUICK_AMOUNTS = [1, 5, 10, 20, 50, 100];
 
 import { RewardSuccessDialog } from './RewardSuccessDialog';
 
-export function RewardDialog({ open, onOpenChange, postId, postAuthor, onSuccess, onViewHistory }) {
+export function RewardDialog({
+  open,
+  onOpenChange,
+  targetType = 'post',
+  targetId,
+  recipientName,
+  postId,
+  postAuthor,
+  onSuccess,
+  onViewHistory,
+}) {
+  const resolvedTargetId = targetId ?? postId;
+  const resolvedRecipientName = recipientName ?? postAuthor;
   const currencyName = useDefaultCurrencyName();
   const [amount, setAmount] = useState('');
   const [message, setMessage] = useState('');
@@ -104,7 +116,7 @@ export function RewardDialog({ open, onOpenChange, postId, postAuthor, onSuccess
 
     setIsSubmitting(true);
     try {
-      await rewardsApi.reward(postId, rewardAmount, message || undefined);
+      await rewardsApi.rewardTarget(targetType, resolvedTargetId, rewardAmount, message || undefined);
       // toast.success(`成功打赏 ${rewardAmount} 积分！`); // Removed toast in favor of dialog
 
       // 本地更新余额（减去打赏金额），无需重新调用接口
@@ -159,7 +171,7 @@ export function RewardDialog({ open, onOpenChange, postId, postAuthor, onSuccess
                 <div className="flex items-center justify-between w-full">
                     <div className="flex items-center gap-2">
                       <Heart className="h-5 w-5 text-red-500" />
-                      打赏 {postAuthor}
+                      打赏 {resolvedRecipientName}
                     </div>
                     {onViewHistory && (
                       <Button 

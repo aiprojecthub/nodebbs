@@ -1,12 +1,11 @@
 import fp from 'fastify-plugin';
 import rewardsRoutes from './routes/index.js';
 import checkInRoutes from './routes/checkin.js';
-import { registerRewardListeners } from './listeners.js';
 import { createRewardMessageAdapter } from './moderation.js';
 
 /**
  * 奖励扩展
- * 处理签到激励、通用内容打赏（targetType + targetId）和事件监听器。
+ * 专注于通用签到激励与通用内容打赏（targetType + targetId），不感知具体业务事件。
  * 暴露 fastify.rewards.registerTarget(type, handler) 供业务模块注入可打赏目标解析器。
  */
 async function rewardsPlugin(fastify) {
@@ -37,9 +36,6 @@ async function rewardsPlugin(fastify) {
   // 注册路由
   fastify.register(rewardsRoutes, { prefix: '/api/rewards' });
   fastify.register(checkInRoutes, { prefix: '/api' });
-
-  // 注册事件监听器
-  await registerRewardListeners(fastify);
 
   // 注册打赏留言审核适配器（字段暂存类）
   if (fastify.moderation) {

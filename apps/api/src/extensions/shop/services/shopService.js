@@ -905,52 +905,6 @@ export async function useItem(userId, userItemId, useData = {}) {
         .set({ quantity: newQuantity, status: newStatus })
         .where(eq(userItems.id, userItemId));
 
-      // ======== 业务副作用分发（按商品 metadata.action 扩展）========
-      // switch (action) {
-      //   case 'topic_pin': {
-      //     // 置顶卡：将帖子置顶 N 天
-      //     // 前端传入 targetType: 'topic', targetId: topicId
-      //     // 置顶天数从 itemMeta.durationDays 读取
-      //     const { targetId } = useData;
-      //     if (!targetId) throw new Error('请指定要置顶的帖子');
-      //     const days = itemMeta.durationDays || 7;
-      //     await tx.update(topics)
-      //       .set({ isPinned: true, pinnedUntil: new Date(Date.now() + days * 86400000) })
-      //       .where(eq(topics.id, targetId));
-      //     break;
-      //   }
-      //   case 'rename': {
-      //     // 改名卡：修改用户名
-      //     // 前端传入 metadata: { newUsername }
-      //     const newName = useData.metadata?.newUsername;
-      //     if (!newName) throw new Error('请提供新用户名');
-      //     // TODO: 检查重名
-      //     await tx.update(users)
-      //       .set({ username: newName })
-      //       .where(eq(users.id, userId));
-      //     break;
-      //   }
-      //   case 'topic_highlight': {
-      //     // 加精卡：帖子加精
-      //     const { targetId } = useData;
-      //     if (!targetId) throw new Error('请指定要加精的帖子');
-      //     await tx.update(topics)
-      //       .set({ isHighlighted: true })
-      //       .where(eq(topics.id, targetId));
-      //     break;
-      //   }
-      //   case 'double_points': {
-      //     // 双倍积分卡（瞬时）：下一次签到积分 ×2
-      //     await tx.update(users)
-      //       .set({ doublePointsNext: true })
-      //       .where(eq(users.id, userId));
-      //     break;
-      //   }
-      //   default:
-      //     // 通用消耗：只扣减数量+写日志，不执行额外副作用
-      //     break;
-      // }
-
       // 3. 写入使用日志
       const [log] = await tx
         .insert(userItemLogs)

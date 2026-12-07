@@ -13,7 +13,8 @@ import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerConte
 
 const PAGE_LIMIT = 10;
 
-export function RewardListDialog({ open, onOpenChange, postId }) {
+export function RewardListDialog({ open, onOpenChange, targetType = 'post', targetId, postId }) {
+  const resolvedTargetId = targetId ?? postId;
   const currencyName = useDefaultCurrencyName();
   const [loading, setLoading] = useState(false);
   const [rewards, setRewards] = useState([]);
@@ -23,18 +24,21 @@ export function RewardListDialog({ open, onOpenChange, postId }) {
   const [hasMore, setHasMore] = useState(false);
 
   useEffect(() => {
-    if (open && postId) {
+    if (open && resolvedTargetId) {
       // 重置状态并获取第一页
       setPage(1);
       setRewards([]);
       fetchRewards(1);
     }
-  }, [open, postId]);
+  }, [open, targetType, resolvedTargetId]);
 
   const fetchRewards = async (pageNum) => {
     setLoading(true);
     try {
-      const data = await rewardsApi.getPostRewards(postId, { page: pageNum, limit: PAGE_LIMIT });
+      const data = await rewardsApi.getTargetRewards(targetType, resolvedTargetId, {
+        page: pageNum,
+        limit: PAGE_LIMIT,
+      });
       
       if (pageNum === 1) {
         setRewards(data.items || []);
