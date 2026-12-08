@@ -5,7 +5,7 @@
  * 所有配置从 config/rbac.js 导入，确保单一数据源
  */
 
-import { eq, and, inArray } from 'drizzle-orm';
+import { eq, and, notInArray } from 'drizzle-orm';
 import {
   roles,
   permissions,
@@ -116,6 +116,24 @@ export class RBACSeeder extends BaseSeeder {
         permissionIdMap[permData.slug] = inserted.id;
       }
     }
+    // 清理已从 SYSTEM_PERMISSIONS 下线的废弃系统权限（role_permissions 通过外键 cascade 自动清理）
+    const activeSystemSlugs = SYSTEM_PERMISSIONS.map((p) => p.slug);
+    const removedSystemPerms = await db
+      .delete(permissions)
+      .where(
+        and(
+          eq(permissions.isSystem, true),
+          notInArray(permissions.slug, activeSystemSlugs)
+        )
+      )
+      .returning({ slug: permissions.slug });
+
+    if (removedSystemPerms.length > 0) {
+      this.logger.info(
+        `已清理 ${removedSystemPerms.length} 个废弃系统权限: ${removedSystemPerms.map((p) => p.slug).join(', ')}`
+      );
+    }
+
     this.logger.info(`权限初始化完成 (新增: ${result.permissions.addedCount}, 更新: ${result.permissions.updatedCount}, 跳过: ${result.permissions.skippedCount})`);
 
     // 3. 初始化角色权限关联

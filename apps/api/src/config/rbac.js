@@ -22,7 +22,6 @@ export const MODULE_OPTIONS = [
   { value: 'tag', label: '标签' },
   { value: 'user', label: '用户' },
   { value: 'upload', label: '上传' },
-  { value: 'invitation', label: '邀请' },
   { value: 'system', label: '系统' },
   { value: 'dashboard', label: '管理后台' },
 ];
@@ -401,16 +400,6 @@ export const SYSTEM_PERMISSIONS = [
     conditions: ['rateLimit', 'accountAge'],
   },
 
-  // ========== 邀请权限 ==========
-  {
-    slug: 'invitation.create',
-    name: '生成邀请码',
-    module: 'invitation',
-    action: 'create',
-    isSystem: true,
-    conditions: ['rateLimit', 'accountAge'],
-  },
-
   // ========== 系统权限 ==========
   {
     slug: 'system.stats',
@@ -668,8 +657,6 @@ export const ROLE_PERMISSION_MAP = {
     'upload.attachments',
     // 标签
     'tag.read', 'tag.create',
-    // 邀请
-    // 'invitation.create',
   ],
 
   // 访客：只有查看权限
