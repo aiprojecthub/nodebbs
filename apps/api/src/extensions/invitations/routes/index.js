@@ -217,6 +217,7 @@ export default async function invitationsRoutes(fastify) {
         return {
           id: invitation.id,
           code: invitation.code,
+          status: invitation.status,
           maxUses: invitation.maxUses,
           usedCount: invitation.usedCount,
           expiresAt: invitation.expiresAt,

@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import { useDebounce } from '@uidotdev/usehooks';
-import { Button } from '@/components/ui/button';
 import CopyButton from '@/components/common/CopyButton';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -21,13 +20,22 @@ import {
   Users,
   Ticket,
   RotateCcw,
-  Plus,
 } from 'lucide-react';
 import { invitationsApi } from '@/lib/api';
 import { toast } from 'sonner';
 import Time from '@/components/common/Time';
 
-export function InvitationList() {
+const INITIAL_GENERATE_FORM = {
+  note: '',
+  count: '1',
+  maxUses: '1',
+  expireDays: '30',
+};
+
+export function InvitationList({
+  generateDialogOpen,
+  onGenerateDialogOpenChange,
+}) {
   const [codes, setCodes] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -37,16 +45,16 @@ export function InvitationList() {
   const debouncedSearch = useDebounce(search, 500);
   const [statusFilter, setStatusFilter] = useState('all');
 
+  const [internalDialogOpen, setInternalDialogOpen] = useState(false);
+  const showGenerateDialog =
+    generateDialogOpen !== undefined ? generateDialogOpen : internalDialogOpen;
+  const setShowGenerateDialog =
+    onGenerateDialogOpenChange || setInternalDialogOpen;
 
-  const [showGenerateDialog, setShowGenerateDialog] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const limit = 20;
 
-  const [generateForm, setGenerateForm] = useState({
-    note: '',
-    maxUses: 1,
-    expireDays: 30,
-  });
+  const [generateForm, setGenerateForm] = useState(INITIAL_GENERATE_FORM);
 
   useEffect(() => {
     if (page !== 1) {
@@ -90,26 +98,55 @@ export function InvitationList() {
   };
 
   const handleGenerate = async () => {
+    const count = Number(generateForm.count);
+    if (!Number.isInteger(count) || count < 1 || count > 100) {
+      toast.error('生成数量需为 1 到 100 之间的整数');
+      return;
+    }
+
+    const maxUses = Number(generateForm.maxUses);
+    if (!Number.isInteger(maxUses) || maxUses < 1) {
+      toast.error('最大使用次数需为大于 0 的整数');
+      return;
+    }
+
+    const expireDaysRaw = String(generateForm.expireDays ?? '').trim();
+    let expireDays = null;
+    if (expireDaysRaw !== '') {
+      const parsed = Number(expireDaysRaw);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        toast.error('有效期需为大于 0 的整数，留空表示永不过期');
+        return;
+      }
+      expireDays = parsed;
+    }
+
     setSubmitting(true);
     try {
-      const newCode = await invitationsApi.admin.generate(generateForm);
-      toast.success('邀请码生成成功！');
+      const payload = {
+        note: generateForm.note.trim() || undefined,
+        maxUses,
+        expireDays,
+        count,
+      };
+      const result = await invitationsApi.admin.generate(payload);
+      toast.success(
+        count > 1
+          ? `成功生成 ${result.count || count} 个邀请码！`
+          : '邀请码生成成功！'
+      );
       setShowGenerateDialog(false);
-      setGenerateForm({ note: '', maxUses: 1, expireDays: 30 });
+      setGenerateForm(INITIAL_GENERATE_FORM);
 
-      // 局部更新：将新生成的邀请码添加到列表顶部
-      setCodes((prevCodes) => [newCode, ...prevCodes]);
-      setTotal((prevTotal) => prevTotal + 1);
-
-      // 局部更新统计数据
-      setStats((prevStats) => ({
-        ...prevStats,
-        totalCodes: prevStats.totalCodes + 1,
-        activeCodes: prevStats.activeCodes + 1,
-      }));
+      fetchStats();
+      if (page !== 1) {
+        setPage(1);
+      } else {
+        fetchCodes();
+      }
     } catch (err) {
       console.error('生成邀请码失败:', err);
-      toast.error(err.response?.data?.error || '生成邀请码失败');
+      toast.error(err.message || '生成邀请码失败');
     } finally {
       setSubmitting(false);
     }
@@ -146,10 +183,14 @@ export function InvitationList() {
       );
 
       // 局部更新统计数据：活跃数减1
-      setStats((prevStats) => ({
-        ...prevStats,
-        activeCodes: Math.max(0, prevStats.activeCodes - 1),
-      }));
+      setStats((prevStats) =>
+        prevStats
+          ? {
+              ...prevStats,
+              activeCodes: Math.max(0, prevStats.activeCodes - 1),
+            }
+          : prevStats
+      );
     } catch (err) {
       console.error('禁用失败:', err);
       toast.error(err.message || '禁用失败');
@@ -192,10 +233,14 @@ export function InvitationList() {
       );
 
       // 局部更新统计数据：活跃数加1
-      setStats((prevStats) => ({
-        ...prevStats,
-        activeCodes: prevStats.activeCodes + 1,
-      }));
+      setStats((prevStats) =>
+        prevStats
+          ? {
+              ...prevStats,
+              activeCodes: prevStats.activeCodes + 1,
+            }
+          : prevStats
+      );
     } catch (err) {
       console.error('恢复失败:', err);
       toast.error(err.message || '恢复失败');
@@ -314,12 +359,15 @@ export function InvitationList() {
             key: 'creator',
             label: '生成者',
             width: 'w-[150px]',
-            render: (value) => (
-              <div className="flex items-center gap-2">
-                <UserAvatar url={value.avatar} name={value.name || value.username} size="xs" />
-                <span className="text-sm">{value.username}</span>
-              </div>
-            ),
+            render: (value) =>
+              value?.username ? (
+                <div className="flex items-center gap-2">
+                  <UserAvatar url={value.avatar} name={value.name || value.username} size="xs" />
+                  <span className="text-sm">{value.username}</span>
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground">-</span>
+              ),
           },
           {
             key: 'status',
@@ -444,70 +492,73 @@ export function InvitationList() {
           limit,
           onPageChange: setPage,
         }}
-        actions={
-          <Button onClick={() => setShowGenerateDialog(true)}>
-            <Plus className="h-4 w-4" />
-            生成邀请码
-          </Button>
-        }
         emptyMessage="暂无邀请码"
       />
 
       {/* 生成邀请码对话框 */}
       <FormDialog
-          open={showGenerateDialog}
-          onOpenChange={setShowGenerateDialog}
-          title="生成邀请码"
-          description="手动生成一个新的邀请码（管理员不受每日限制）"
-          submitText="生成"
-          onSubmit={handleGenerate}
-          loading={submitting}
+        open={showGenerateDialog}
+        onOpenChange={setShowGenerateDialog}
+        title="生成邀请码"
+        description="支持单条或批量生成邀请码，有效期留空表示永不过期"
+        submitText="生成"
+        onSubmit={handleGenerate}
+        loading={submitting}
       >
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="note">备注（可选）</Label>
-              <Input
-                id="note"
-                placeholder="例如：给特定用户的邀请码"
-                value={generateForm.note}
-                onChange={(e) =>
-                  setGenerateForm({ ...generateForm, note: e.target.value })
-                }
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="maxUses">最大使用次数</Label>
-              <Input
-                id="maxUses"
-                type="number"
-                min="1"
-                value={generateForm.maxUses}
-                onChange={(e) =>
-                  setGenerateForm({
-                    ...generateForm,
-                    maxUses: parseInt(e.target.value) || 1,
-                  })
-                }
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="expireDays">有效期（天）</Label>
-              <Input
-                id="expireDays"
-                type="number"
-                min="1"
-                value={generateForm.expireDays}
-                onChange={(e) =>
-                  setGenerateForm({
-                    ...generateForm,
-                    expireDays: parseInt(e.target.value) || 30,
-                  })
-                }
-              />
-            </div>
+        <div className="space-y-4 py-4">
+          <div className="space-y-2">
+            <Label htmlFor="count">生成数量（1 - 100）</Label>
+            <Input
+              id="count"
+              type="number"
+              min="1"
+              max="100"
+              value={generateForm.count}
+              onChange={(e) =>
+                setGenerateForm({ ...generateForm, count: e.target.value })
+              }
+            />
           </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="maxUses">单个最大使用次数</Label>
+            <Input
+              id="maxUses"
+              type="number"
+              min="1"
+              value={generateForm.maxUses}
+              onChange={(e) =>
+                setGenerateForm({ ...generateForm, maxUses: e.target.value })
+              }
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="expireDays">有效期（天，留空表示永不过期）</Label>
+            <Input
+              id="expireDays"
+              type="number"
+              min="1"
+              placeholder="留空则永不过期"
+              value={generateForm.expireDays}
+              onChange={(e) =>
+                setGenerateForm({ ...generateForm, expireDays: e.target.value })
+              }
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="note">备注（可选）</Label>
+            <Input
+              id="note"
+              placeholder="例如：给特定用户的邀请码"
+              value={generateForm.note}
+              onChange={(e) =>
+                setGenerateForm({ ...generateForm, note: e.target.value })
+              }
+            />
+          </div>
+        </div>
       </FormDialog>
     </div>
   );
