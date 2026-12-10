@@ -64,7 +64,14 @@ export class LocalStorageProvider extends BaseStorageProvider {
     const filepath = this._safePath(key);
     const dir = path.dirname(filepath);
     await fs.promises.mkdir(dir, { recursive: true });
-    await fs.promises.rename(tmpPath, filepath);
+    try {
+      await fs.promises.rename(tmpPath, filepath);
+    } catch (error) {
+      if (error.code !== 'EXDEV') throw error;
+      // 临时目录与 uploads 目录跨挂载卷/分区时（常见于 Docker /tmp），回退为复制并清理源文件
+      await fs.promises.copyFile(tmpPath, filepath);
+      await fs.promises.unlink(tmpPath).catch(() => {});
+    }
     return {
       url: `${this.baseUrl}/${key}`,
       key,
