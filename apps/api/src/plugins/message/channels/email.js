@@ -99,6 +99,28 @@ export class EmailChannel extends BaseChannel {
   }
 
   /**
+   * 读取邮件模板所需的站点上下文（名称与访问地址），读取失败时静默回退默认值
+   * @returns {Promise<{ siteName: string, siteUrl: string }>}
+   */
+  async getSiteContext() {
+    let siteName = 'NodeBBS';
+    let siteUrl = '';
+    if (this.fastify.settings) {
+      try {
+        const [nameVal, urlVal] = await Promise.all([
+          this.fastify.settings.get('site_name', 'NodeBBS'),
+          this.fastify.settings.get('site_url', ''),
+        ]);
+        if (nameVal) siteName = String(nameVal);
+        if (urlVal) siteUrl = String(urlVal);
+      } catch {
+        // 读取站点设置失败时静默回退默认值，不阻塞邮件发送
+      }
+    }
+    return { siteName, siteUrl };
+  }
+
+  /**
    * 发送邮件
    * @param {object} options - 发送选项
    * @param {string} options.to - 收件人邮箱
@@ -119,7 +141,12 @@ export class EmailChannel extends BaseChannel {
     let finalText = text;
 
     if (template) {
-      const templateData = { identifier: to, ...(data || {}) };
+      const siteContext = await this.getSiteContext();
+      const templateData = {
+        identifier: to,
+        ...siteContext,
+        ...(data || {}),
+      };
       const rendered = getEmailTemplate(template, templateData);
       finalSubject = finalSubject || rendered.subject;
       finalHtml = finalHtml || rendered.html;

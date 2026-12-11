@@ -4,6 +4,15 @@
  */
 import welcomeTemplate from './welcome.js';
 import verificationCodeTemplate from './verification-code.js';
+export {
+  MONO_FONT_STACK,
+  buildSiteLink,
+  escapeHtml,
+  normalizeBrandName,
+  renderEmailButton,
+  renderEmailLayout,
+  sanitizeHttpUrl,
+} from './layout.js';
 
 const templates = {
   welcome: welcomeTemplate,
