@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useCallback, useRef, useEffect, useId } from 'react';
-import { ZoomIn } from 'lucide-react';
+import { ImageOff, ZoomIn } from 'lucide-react';
 import { useImagePreview } from '@/components/common/ImagePreview/ImagePreviewContext';
 import { getImageUrl, isLocalImage } from '@/utils/image';
+import { cn } from '@/lib/utils';
 
 /**
  * 内容图片组件 - 支持缩略图和点击放大
@@ -11,8 +12,9 @@ import { getImageUrl, isLocalImage } from '@/utils/image';
  */
 const THUMBNAIL_MAX_SIZE = 1024;
 const MIN_ZOOM_THRESHOLD = 120;
-export function ContentImage({ src, alt, ...props }) {
-  const [imageError, setImageError] = useState(false);
+export function ContentImage({ src, alt, className, style, ...props }) {
+  const [thumbnailFailed, setThumbnailFailed] = useState(false);
+  const [originalFailed, setOriginalFailed] = useState(false);
   const [isZoomable, setIsZoomable] = useState(false);
   const imgRef = useRef(null);
   const spanRef = useRef(null);
@@ -30,6 +32,16 @@ export function ContentImage({ src, alt, ...props }) {
   // 原图 URL
   const originalUrl = src;
 
+  // 缩略图加载失败时回退原图
+  const displayUrl = thumbnailFailed ? originalUrl : thumbnailUrl;
+
+  // src 变更时重置错误与放大状态
+  useEffect(() => {
+    setThumbnailFailed(false);
+    setOriginalFailed(false);
+    setIsZoomable(false);
+  }, [src]);
+
   const handleImageClick = useCallback((e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -37,8 +49,13 @@ export function ContentImage({ src, alt, ...props }) {
   }, [openPreview, id]);
 
   const handleImageError = useCallback(() => {
-    setImageError(true);
-  }, []);
+    if (isLocal && !thumbnailFailed) {
+      setThumbnailFailed(true);
+    } else {
+      setOriginalFailed(true);
+      setIsZoomable(false);
+    }
+  }, [isLocal, thumbnailFailed]);
 
   const checkZoomable = useCallback((img) => {
     const { naturalWidth, naturalHeight } = img;
@@ -51,12 +68,16 @@ export function ContentImage({ src, alt, ...props }) {
     checkZoomable(e.currentTarget);
   }, [checkZoomable]);
 
-  // 处理缓存图片的情况
+  // 处理缓存图片与 SSR 水合前已加载失败（complete && naturalWidth === 0）的情况
   useEffect(() => {
-    if (imgRef.current && imgRef.current.complete) {
-      checkZoomable(imgRef.current);
+    const img = imgRef.current;
+    if (!img || !img.complete) return;
+    if (img.naturalWidth > 0) {
+      checkZoomable(img);
+    } else {
+      handleImageError();
     }
-  }, [checkZoomable]);
+  }, [checkZoomable, handleImageError, displayUrl]);
 
   // 注册/注销图片到 Context
   useEffect(() => {
@@ -72,8 +93,14 @@ export function ContentImage({ src, alt, ...props }) {
     return null;
   }
 
-  // 图片加载失败时显示原图
-  const displayUrl = imageError ? originalUrl : thumbnailUrl;
+  if (originalFailed) {
+    return (
+      <span className="not-prose inline-flex items-center gap-2 px-3 py-2 my-1 rounded-lg border border-dashed border-border bg-muted/40 text-xs text-muted-foreground">
+        <ImageOff className="w-4 h-4 shrink-0 opacity-70" />
+        <span className="wrap-break-word">{alt ? `图片加载失败：${alt}` : '图片加载失败'}</span>
+      </span>
+    );
+  }
 
   const handleKeyDown = (e) => {
     if (!isZoomable) return;
@@ -89,7 +116,10 @@ export function ContentImage({ src, alt, ...props }) {
       role={isZoomable ? 'button' : undefined}
       tabIndex={isZoomable ? 0 : undefined}
       aria-label={isZoomable ? `放大查看图片${alt ? `：${alt}` : ''}` : undefined}
-      className={`inline-block relative ${isZoomable ? 'cursor-zoom-in group/image focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded' : ''} not-prose`}
+      className={cn(
+        'not-prose inline-block relative my-1 align-middle',
+        isZoomable && 'cursor-zoom-in group/image focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg',
+      )}
       onClick={isZoomable ? handleImageClick : undefined}
       onKeyDown={isZoomable ? handleKeyDown : undefined}
       style={{
@@ -104,15 +134,19 @@ export function ContentImage({ src, alt, ...props }) {
         loading="lazy"
         onLoad={handleImageLoad}
         onError={handleImageError}
-        className="max-w-full h-auto rounded ring-1 ring-black/10 dark:ring-white/10"
-        style={{
-          maxHeight: `${THUMBNAIL_MAX_SIZE}px`,
-        }}
         {...props}
+        className={cn(
+          'block max-w-full h-auto rounded-lg border border-border/60 bg-muted/20',
+          className,
+        )}
+        style={{
+          maxHeight: 'min(70vh, 720px)',
+          ...style,
+        }}
       />
       {/* 放大图标提示 */}
       {isZoomable && (
-        <span className="absolute bottom-2 right-2 flex items-center justify-center w-7 h-7 rounded-full bg-black/40 opacity-0 group-hover/image:opacity-100 transition-opacity duration-200">
+        <span className="absolute bottom-2 right-2 flex items-center justify-center w-7 h-7 rounded-full bg-black/50 backdrop-blur-xs opacity-0 group-hover/image:opacity-100 transition-opacity duration-200 pointer-events-none">
           <ZoomIn className="w-3.5 h-3.5 text-white" />
         </span>
       )}

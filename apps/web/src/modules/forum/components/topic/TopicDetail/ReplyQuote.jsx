@@ -80,7 +80,7 @@ export default function ReplyQuote({
                 </button>
               </div>
             ) : (
-              <div className="max-h-50 overflow-y-auto prose prose-stone dark:prose-invert prose-sm max-w-none wrap-break-word">
+              <div className="max-h-50 overflow-y-auto prose prose-sm max-w-none markdown-body wrap-break-word">
                 <MarkdownRender content={quoteContent} />
               </div>
             )}

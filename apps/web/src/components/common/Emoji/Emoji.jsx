@@ -29,17 +29,24 @@ export const Emoji = ({ code, size, className, ...props }) => {
 
   // 加载中占位符
   if (loading) {
-    return <span className="inline-block align-text-bottom opacity-50" style={sizeStyle}>...</span>;
+    return (
+      <span
+        aria-hidden="true"
+        className={cn('not-prose inline-block align-middle rounded bg-muted animate-pulse', className)}
+        style={sizeStyle}
+      />
+    );
   }
 
   // 渲染表情图片
   if (emoji) {
     return (
+      // eslint-disable-next-line @next/next/no-img-element
       <img
         src={emoji.url}
         alt={`:emoji[${code}]`}
         title={`:emoji[${code}]`}
-        className={cn("inline-block align-text-bottom select-none not-prose", className)}
+        className={cn('not-prose inline-block align-middle select-none', className)}
         style={sizeStyle}
         draggable={false}
         {...props}

@@ -158,7 +158,7 @@ export default function ReplyBody({
       >
         <div
           ref={contentInnerRef}
-          className="max-w-none prose prose-stone dark:prose-invert prose-sm sm:prose-base wrap-break-word"
+          className="prose prose-sm sm:prose-base max-w-none markdown-body wrap-break-word"
         >
           <MarkdownRender content={content} />
         </div>

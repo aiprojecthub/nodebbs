@@ -422,7 +422,7 @@ export default function MarkdownEditor({
           <article
             className={cn(
               DEFAULT_EDITOR_HEIGHT_CLASS,
-              'overflow-y-auto p-4 border rounded-lg max-w-none prose prose-stone dark:prose-invert wrap-break-word',
+              'overflow-y-auto p-4 border rounded-lg prose max-w-none markdown-body wrap-break-word',
               showToolbar && 'rounded-tl-none rounded-tr-none',
               editorClassName,
             )}
@@ -532,7 +532,7 @@ export default function MarkdownEditor({
                 className={cn(
                   'hidden md:block',
                   DEFAULT_EDITOR_HEIGHT_CLASS,
-                  'overflow-y-auto p-4 border rounded-br-lg bg-muted/15 max-w-none prose prose-stone dark:prose-invert wrap-break-word',
+                  'overflow-y-auto p-4 border rounded-br-lg bg-muted/15 prose max-w-none markdown-body wrap-break-word',
                   editorClassName,
                 )}
               >

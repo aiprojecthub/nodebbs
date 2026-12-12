@@ -108,6 +108,13 @@ export default function TopicContent() {
           </div>
           <p className="text-sm text-foreground/90 line-clamp-3 leading-relaxed wrap-break-word">
             {String(topic.acceptedPost.content || '')
+              .replace(/:::protected-hidden(?:\{[^}]*\})?[\s\S]*?:::/g, '[隐藏内容]')
+              .replace(/:::(?:video|audio)(?:\[[^\]]*\])?(?:\{[^}]*\})?[\s\S]*?:::/g, '')
+              .replace(/:{1,2}(?:poll|lottery|attachment|video|audio)(?:\[[^\]]*\])?(?:\{[^}]*\})?/g, '')
+              .replace(/:::protected(?:\{[^}]*\})?|:::/g, '')
+              .replace(/:(?:emoji|sticker)\[([^\]]+)\](?:\{[^}]*\})?/g, '[$1]')
+              .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt) => (alt ? `[图片:${alt}]` : '[图片]'))
+              .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
               .replace(/[#>*_`~]+/g, '')
               .replace(/\s+/g, ' ')
               .trim()}

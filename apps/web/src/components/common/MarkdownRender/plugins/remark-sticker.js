@@ -69,9 +69,9 @@ export default function remarkSticker() {
         // 提取表情名用于 alt 和 title
         const stickerName = stickerPath.split('/').pop().replace(/\.[^.]+$/, '');
 
-        // 设置 HAST 属性
+        // 设置 HAST 属性（使用独立 sticker 标签，避免被 ContentImage 拦截为可放大正文图片）
         node.data = node.data || {};
-        node.data.hName = 'img';
+        node.data.hName = 'sticker';
         node.data.hProperties = {
           src: `/stickers/${filePath}`,
           alt: `[${stickerName}]`,

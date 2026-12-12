@@ -56,22 +56,33 @@ const REMARK_PLUGINS = [
 // 自定义组件映射（模块级常量，所有组件函数均为纯函数，不捕获外部变量）
 const COMPONENTS = {
   a: ({ node, href, ...props }) => {
-    const isExternal = typeof href === 'string' && /^https?:\/\//i.test(href);
-    return (
-      <Link
-        href={href || '#'}
-        {...props}
-        {...(isExternal ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
-      />
-    );
+    const safeHref = href || '#';
+    // magnet/thunder/ed2k/mailto 等非 http(s) 且非站内路径走原生 <a>，避免 NextLink 客户端路由处理
+    const isSpecialProtocol =
+      typeof safeHref === 'string' &&
+      /^(?:magnet:|thunder:|ed2k:|mailto:)/i.test(safeHref);
+    if (isSpecialProtocol) {
+      return <a href={safeHref} {...props} />;
+    }
+    const isExternal = typeof safeHref === 'string' && /^https?:\/\//i.test(safeHref);
+    return <Link href={safeHref} external={isExternal} {...props} />;
   },
   table: ({ node, children, ...props }) => (
-    <div className="my-4 w-full overflow-x-auto">
+    <div className="my-4 w-full overflow-x-auto rounded-lg border border-border">
       <table {...props}>{children}</table>
     </div>
   ),
-  img: ({ node, src, alt, ...props }) => (
-    <ContentImage src={src} alt={alt} {...props} />
+  img: ({ node, src, alt, className, ...props }) => (
+    <ContentImage src={src} alt={alt} className={className} {...props} />
+  ),
+  sticker: ({ node, src, alt, className, ...props }) => (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt={alt || ''}
+      className={cn('not-prose inline-sticker', className)}
+      {...props}
+    />
   ),
   audio: ({ node, src, ...props }) => (
     <AudioPlayer src={src} {...props} />
@@ -84,7 +95,10 @@ const COMPONENTS = {
     return (
       <code
         {...rest}
-        className={cn('not-prose font-mono text-[0.875em] font-medium bg-muted px-1.5 py-0.5 rounded-sm', className)}
+        className={cn(
+          'not-prose font-mono text-[0.85em] font-medium bg-muted/80 text-foreground border border-border/60 px-1.5 py-0.5 rounded-sm wrap-break-word',
+          className,
+        )}
       >
         {children}
       </code>
@@ -95,18 +109,23 @@ const COMPONENTS = {
 
     if (codeNode && codeNode.tagName === 'code') {
       const className = codeNode.properties?.className || [];
-      const match = /language-(\w+)/.exec((Array.isArray(className) ? className.join(' ') : className) || '');
-      const language = match ? match[1] : 'text';
+      const rawClass = Array.isArray(className) ? className.join(' ') : String(className || '');
+      const match = /language-([a-zA-Z0-9_+#.-]+)/.exec(rawClass);
+      const language = match ? match[1].toLowerCase() : 'text';
       const code = codeNode.children[0]?.value || '';
 
-      return (
-        <div className="not-prose w-full">
-          <CodeBlock language={language} code={code} />
-        </div>
-      );
+      return <CodeBlock language={language} code={code} />;
     }
 
-    return <pre {...props} />;
+    return (
+      <pre
+        {...props}
+        className={cn(
+          'not-prose my-4 overflow-x-auto rounded-lg border border-border bg-muted/60 p-4 font-mono text-sm leading-relaxed text-foreground',
+          props.className,
+        )}
+      />
+    );
   },
   // 投票组件
   poll({ node, ...props }) {
@@ -143,7 +162,7 @@ const COMPONENTS = {
         href={`/users/${encodeURIComponent(username)}`}
         prefetch={false}
         rel="nofollow"
-        className="not-prose font-medium text-primary bg-primary/10 hover:bg-primary/15 px-1 py-px rounded-sm transition-colors"
+        className="not-prose inline-block mx-0.5 font-medium text-primary bg-primary/10 hover:bg-primary/15 px-1.5 py-px rounded-sm no-underline transition-colors"
       >
         @{username}
       </Link>

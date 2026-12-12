@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
+import { cn } from '@/lib/utils';
 
 function VotersDialog({ pollId, optionId, optionText, open, onOpenChange }) {
   const [data, setData] = useState(null);
@@ -128,18 +129,18 @@ export default function PollWidget({ pollId }) {
 
   if (loading) {
     return (
-      <div className="not-prose my-5 relative rounded-2xl px-5 py-5 bg-linear-to-br from-sky-400/10 via-sky-400/3 to-transparent animate-pulse">
+      <div className="not-prose my-4 relative rounded-lg border border-sky-500/20 dark:border-sky-400/20 px-4 sm:px-5 py-4 bg-linear-to-br from-sky-500/[0.06] via-sky-500/[0.02] to-transparent animate-pulse">
         <div className="flex items-start gap-3">
-          <div className="h-11 w-11 rounded-full bg-sky-400/15"></div>
-          <div className="flex-1 space-y-2">
-            <div className="h-4 bg-muted rounded w-1/2"></div>
-            <div className="h-3 bg-muted rounded w-1/3"></div>
+          <div className="h-10 w-10 rounded-full bg-sky-500/15 shrink-0" />
+          <div className="flex-1 space-y-2 pt-0.5">
+            <div className="h-4 bg-muted rounded w-1/2" />
+            <div className="h-3 bg-muted rounded w-1/3" />
           </div>
         </div>
-        <div className="mt-5 space-y-2">
-          <div className="h-10 bg-muted rounded-lg"></div>
-          <div className="h-10 bg-muted rounded-lg"></div>
-          <div className="h-10 bg-muted rounded-lg"></div>
+        <div className="mt-4 space-y-2">
+          <div className="h-10 bg-muted rounded-md" />
+          <div className="h-10 bg-muted rounded-md" />
+          <div className="h-10 bg-muted rounded-md" />
         </div>
       </div>
     );
@@ -147,8 +148,8 @@ export default function PollWidget({ pollId }) {
 
   if (notFound) {
     return (
-      <div className="not-prose my-5 px-4 py-3 rounded-2xl bg-muted/40 text-muted-foreground text-sm flex items-center gap-2">
-        <BarChart3 className="h-4 w-4" />
+      <div className="not-prose my-4 px-4 py-3 rounded-lg border border-border/60 bg-muted/40 text-muted-foreground text-sm flex items-center gap-2">
+        <BarChart3 className="h-4 w-4 shrink-0" />
         该投票已被删除
       </div>
     );
@@ -156,7 +157,7 @@ export default function PollWidget({ pollId }) {
 
   if (error) {
     return (
-      <div className="not-prose my-5 px-4 py-3 rounded-2xl bg-destructive/5 text-destructive text-sm">
+      <div className="not-prose my-4 px-4 py-3 rounded-lg border border-destructive/20 bg-destructive/5 text-destructive text-sm">
         投票加载失败：{error}
       </div>
     );
@@ -206,33 +207,35 @@ export default function PollWidget({ pollId }) {
   };
 
   return (
-    <div className="not-prose my-5 relative rounded-2xl px-5 py-5 bg-linear-to-br from-sky-400/10 via-sky-400/5 to-sky-400/10">
+    <div className="not-prose my-4 relative rounded-lg border border-sky-500/20 dark:border-sky-400/20 px-4 sm:px-5 py-4 bg-linear-to-br from-sky-500/[0.06] via-sky-500/[0.02] to-transparent">
       {/* 头部：徽章 + 标题 + 状态 */}
-      <div className="flex items-center gap-3">
-        <div className="shrink-0 h-11 w-11 rounded-full bg-sky-400/15 flex items-center justify-center ring-1 ring-sky-400/20">
+      <div className="flex items-start gap-3">
+        <div className="shrink-0 h-10 w-10 rounded-full bg-sky-500/15 flex items-center justify-center ring-1 ring-sky-500/20">
           <BarChart3 className="h-5 w-5 text-sky-600 dark:text-sky-400" />
         </div>
-        <div className="flex-1 min-w-0 flex items-center justify-between gap-3">
-          <h3 className="text-base font-semibold text-foreground leading-tight truncate">
+        <div className="flex-1 min-w-0 flex items-start justify-between gap-2 sm:gap-3 pt-0.5">
+          <h3 className="text-sm sm:text-base font-semibold text-foreground leading-snug wrap-break-word">
             {poll.question}
           </h3>
-          <div className="shrink-0 flex items-center gap-2 text-xs text-muted-foreground">
-            {poll.isAnonymous && (
-              <span className="inline-flex items-center gap-1">
-                <Lock className="h-3 w-3" /> 匿名
-              </span>
-            )}
-            {isClosed && (
-              <span className="inline-flex items-center gap-1">
-                <Lock className="h-3 w-3" /> 已结束
-              </span>
-            )}
-          </div>
+          {(poll.isAnonymous || isClosed) && (
+            <div className="shrink-0 flex items-center gap-2 text-xs text-muted-foreground pt-0.5">
+              {poll.isAnonymous && (
+                <span className="inline-flex items-center gap-1">
+                  <Lock className="h-3 w-3" /> 匿名
+                </span>
+              )}
+              {isClosed && (
+                <span className="inline-flex items-center gap-1">
+                  <Lock className="h-3 w-3" /> 已结束
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
       {/* 分隔渐变线 */}
-      <div className="h-px my-4 bg-linear-to-r from-sky-400/30 via-sky-400/10 to-transparent" />
+      <div className="h-px my-3.5 bg-linear-to-r from-sky-500/25 via-sky-500/10 to-transparent" />
 
       {/* 选项区 */}
       <div className="space-y-2 mb-3">
@@ -248,26 +251,33 @@ export default function PollWidget({ pollId }) {
 
           if (showResults) {
             return (
-              <div key={opt.id} className="relative rounded-lg p-3 overflow-hidden bg-muted/30">
+              <div key={opt.id} className="relative rounded-md px-3 py-2.5 overflow-hidden bg-muted/35 border border-border/40">
                 <div
                   className="absolute inset-y-0 left-0 transition-all opacity-20"
                   style={{ width: `${barWidth}%`, backgroundColor: chartColor }}
                 />
-                <div className="relative flex items-center justify-between text-sm">
-                  <span className="flex items-center gap-2">
+                <div className="relative flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-1 text-sm">
+                  <span className="flex items-center gap-2 min-w-0 flex-1">
                     <span
                       className="h-2.5 w-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: chartColor }}
                     />
-                    {myVoted && <CheckCircle2 className="h-4 w-4 text-sky-600 dark:text-sky-400" />}
-                    <span className={myVoted ? 'font-medium' : ''}>{opt.text}</span>
+                    {myVoted && <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />}
+                    <span
+                      className={cn(
+                        'leading-snug wrap-break-word',
+                        myVoted ? 'font-medium text-foreground' : 'text-foreground/90',
+                      )}
+                    >
+                      {opt.text}
+                    </span>
                   </span>
-                  <span className="flex items-center gap-3 text-muted-foreground tabular-nums">
+                  <span className="flex items-center gap-2.5 shrink-0 text-xs sm:text-sm text-muted-foreground tabular-nums ml-auto">
                     <span>{opt.voteCount} 票 · {percent}%</span>
                     {!poll.isAnonymous && opt.voteCount > 0 && (
                       <button
                         type="button"
-                        className="relative z-10 text-xs underline-offset-2 hover:underline hover:text-foreground"
+                        className="relative z-10 text-xs underline-offset-2 hover:underline hover:text-foreground cursor-pointer"
                         onClick={() => setVotersDialog({ optionId: opt.id, optionText: opt.text })}
                       >
                         查看 {opt.voteCount} 人
@@ -282,11 +292,13 @@ export default function PollWidget({ pollId }) {
           return (
             <label
               key={opt.id}
-              className={`flex items-center gap-3 p-3 rounded-lg cursor-pointer transition-colors ${
+              className={cn(
+                'flex items-center gap-2.5 px-3 py-2.5 rounded-md border text-sm transition-colors',
                 checked
-                  ? 'bg-sky-400/10 ring-1 ring-sky-400/30'
-                  : 'bg-muted/30 hover:bg-muted/60'
-              } ${!isLoggedIn ? 'cursor-not-allowed opacity-70' : ''}`}
+                  ? 'bg-sky-500/10 border-sky-500/35'
+                  : 'bg-muted/30 border-border/40 hover:bg-muted/60',
+                isLoggedIn ? 'cursor-pointer' : 'cursor-not-allowed opacity-70',
+              )}
             >
               <input
                 type={poll.selectionType === 'single' ? 'radio' : 'checkbox'}
@@ -294,13 +306,13 @@ export default function PollWidget({ pollId }) {
                 disabled={!isLoggedIn || submitting}
                 checked={checked}
                 onChange={() => toggleOption(opt.id)}
-                className="h-4 w-4"
+                className="h-4 w-4 shrink-0 accent-sky-600 dark:accent-sky-400"
               />
               <span
                 className="h-2.5 w-2.5 rounded-full shrink-0"
                 style={{ backgroundColor: chartColor }}
               />
-              <span className="flex-1">{opt.text}</span>
+              <span className="flex-1 min-w-0 leading-snug wrap-break-word">{opt.text}</span>
             </label>
           );
         })}

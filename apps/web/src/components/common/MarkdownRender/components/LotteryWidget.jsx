@@ -19,7 +19,20 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 
 const WRAPPER =
-  'not-prose my-5 relative rounded-2xl px-5 py-5 bg-gradient-to-br from-amber-500/7 via-amber-500/2 to-amber-500/5 dark:from-amber-400/[0.09] dark:via-amber-400/[0.03]';
+  'not-prose my-4 relative rounded-lg border border-amber-500/25 dark:border-amber-400/20 px-4 sm:px-5 py-4 bg-linear-to-br from-amber-500/[0.07] via-amber-500/[0.02] to-transparent dark:from-amber-400/[0.09] dark:via-amber-400/[0.03]';
+
+const PARTICIPANTS_PREVIEW_LIMIT = 18;
+
+function formatDrawTime(targetIso) {
+  const d = new Date(targetIso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const pad = (n) => String(n).padStart(2, '0');
+  const now = new Date();
+  const datePart = d.getFullYear() === now.getFullYear()
+    ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${datePart} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 function formatRemaining(targetIso) {
   const diff = new Date(targetIso).getTime() - Date.now();
@@ -42,6 +55,7 @@ export default function LotteryWidget({ lotteryId }) {
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [drawing, setDrawing] = useState(false);
+  const [showAllParticipants, setShowAllParticipants] = useState(false);
 
   const load = () => {
     if (!lotteryId) return;
@@ -81,17 +95,17 @@ export default function LotteryWidget({ lotteryId }) {
     return (
       <div className={`${WRAPPER} animate-pulse`}>
         <div className="flex items-start gap-3">
-          <div className="h-11 w-11 rounded-full bg-amber-500/20"></div>
-          <div className="flex-1 space-y-2">
-            <div className="h-4 bg-muted rounded w-1/2"></div>
-            <div className="h-3 bg-muted rounded w-3/4"></div>
+          <div className="h-10 w-10 rounded-full bg-amber-500/20 shrink-0" />
+          <div className="flex-1 space-y-2 pt-0.5">
+            <div className="h-4 bg-muted rounded w-1/2" />
+            <div className="h-3 bg-muted rounded w-3/4" />
           </div>
         </div>
-        <div className="mt-5 grid grid-cols-4 gap-2">
-          <div className="h-10 bg-muted rounded"></div>
-          <div className="h-10 bg-muted rounded"></div>
-          <div className="h-10 bg-muted rounded"></div>
-          <div className="h-10 bg-muted rounded"></div>
+        <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="h-10 bg-muted rounded-md" />
+          <div className="h-10 bg-muted rounded-md" />
+          <div className="h-10 bg-muted rounded-md" />
+          <div className="h-10 bg-muted rounded-md" />
         </div>
       </div>
     );
@@ -99,8 +113,8 @@ export default function LotteryWidget({ lotteryId }) {
 
   if (notFound) {
     return (
-      <div className="not-prose my-5 px-4 py-3 rounded-2xl bg-muted/40 text-muted-foreground text-sm flex items-center gap-2">
-        <Gift className="h-4 w-4" />
+      <div className="not-prose my-4 px-4 py-3 rounded-lg border border-border/60 bg-muted/40 text-muted-foreground text-sm flex items-center gap-2">
+        <Gift className="h-4 w-4 shrink-0" />
         该抽奖已被删除
       </div>
     );
@@ -108,7 +122,7 @@ export default function LotteryWidget({ lotteryId }) {
 
   if (error) {
     return (
-      <div className="not-prose my-5 px-4 py-3 rounded-2xl bg-destructive/5 text-destructive text-sm">
+      <div className="not-prose my-4 px-4 py-3 rounded-lg border border-destructive/20 bg-destructive/5 text-destructive text-sm">
         抽奖加载失败：{error}
       </div>
     );
@@ -175,15 +189,15 @@ export default function LotteryWidget({ lotteryId }) {
   return (
     <div className={WRAPPER}>
       {/* 头部：徽章 + 标题 + 状态 */}
-      <div className="flex items-center gap-3">
-        <div className="shrink-0 h-11 w-11 rounded-full bg-amber-500/15 dark:bg-amber-400/20 flex items-center justify-center ring-1 ring-amber-500/20 dark:ring-amber-400/30">
+      <div className="flex items-start gap-3">
+        <div className="shrink-0 h-10 w-10 rounded-full bg-amber-500/15 dark:bg-amber-400/20 flex items-center justify-center ring-1 ring-amber-500/20 dark:ring-amber-400/30">
           <Gift className="h-5 w-5 text-amber-600 dark:text-amber-400" />
         </div>
-        <div className="flex-1 min-w-0 flex items-center justify-between gap-3">
-          <h3 className="text-base font-semibold text-foreground leading-tight truncate">
+        <div className="flex-1 min-w-0 flex items-start justify-between gap-2 sm:gap-3 pt-0.5">
+          <h3 className="text-sm sm:text-base font-semibold text-foreground leading-snug wrap-break-word">
             {data.title}
           </h3>
-          <div className="shrink-0 text-xs text-muted-foreground">
+          <div className="shrink-0 text-xs text-muted-foreground pt-0.5">
             {isPending && !isExpired && (
               <span className="inline-flex items-center gap-1">
                 <Hourglass className="h-3 w-3" /> {remaining}
@@ -208,13 +222,13 @@ export default function LotteryWidget({ lotteryId }) {
         </div>
       </div>
       {data.description && (
-        <p className="mt-3 text-sm text-muted-foreground whitespace-pre-line">
+        <p className="mt-2.5 text-sm text-muted-foreground whitespace-pre-line wrap-break-word">
           {data.description}
         </p>
       )}
 
       {/* 分隔渐变线 */}
-      <div className="h-px my-4 bg-gradient-to-r from-amber-500/30 via-amber-500/10 to-transparent" />
+      <div className="h-px my-3.5 bg-linear-to-r from-amber-500/25 via-amber-500/10 to-transparent" />
 
       {/* 信息行 */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
@@ -238,8 +252,11 @@ export default function LotteryWidget({ lotteryId }) {
           <div className="text-xs text-muted-foreground">已参与</div>
         </div>
         <div>
-          <div className="text-sm font-semibold text-foreground tabular-nums">
-            {new Date(data.drawAt).toLocaleString('zh-CN', { hour12: false })}
+          <div
+            className="text-sm font-semibold text-foreground tabular-nums whitespace-nowrap"
+            title={new Date(data.drawAt).toLocaleString('zh-CN', { hour12: false })}
+          >
+            {formatDrawTime(data.drawAt)}
           </div>
           <div className="text-xs text-muted-foreground">开奖时间</div>
         </div>
@@ -261,30 +278,55 @@ export default function LotteryWidget({ lotteryId }) {
         </div>
       )}
 
-      {/* 参与者头像 */}
-      {data.participants?.length > 0 && (
-        <div className="mb-4">
-          <div className="text-xs text-muted-foreground mb-1.5">
-            已参与（{data.participants.length}）
+      {/* 参与者头像（超出阈值时折叠，避免长头像墙拉爆正文） */}
+      {data.participants?.length > 0 && (() => {
+        const total = data.participants.length;
+        const hasMore = total > PARTICIPANTS_PREVIEW_LIMIT;
+        const visibleParticipants = showAllParticipants
+          ? data.participants
+          : data.participants.slice(0, PARTICIPANTS_PREVIEW_LIMIT);
+        return (
+          <div className="mb-4">
+            <div className="flex items-center justify-between text-xs text-muted-foreground mb-1.5">
+              <span>已参与（{total}）</span>
+              {hasMore && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllParticipants((prev) => !prev)}
+                  className="text-xs text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  {showAllParticipants ? '收起' : `查看全部 ${total} 人`}
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visibleParticipants.map((p) => (
+                <Link
+                  key={p.userId}
+                  href={`/users/${p.username}`}
+                  title={p.name || p.username}
+                  className="shrink-0 transition-opacity hover:opacity-75 no-underline"
+                >
+                  <UserAvatar url={p.avatar} name={p.name || p.username} size="sm" />
+                </Link>
+              ))}
+              {hasMore && !showAllParticipants && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllParticipants(true)}
+                  className="h-8 px-2.5 rounded-full bg-amber-500/12 hover:bg-amber-500/20 text-xs font-medium text-amber-700 dark:text-amber-300 tabular-nums transition-colors cursor-pointer"
+                >
+                  +{total - PARTICIPANTS_PREVIEW_LIMIT}
+                </button>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {data.participants.map((p) => (
-              <Link
-                key={p.userId}
-                href={`/users/${p.username}`}
-                title={p.name || p.username}
-                className="shrink-0 transition-opacity hover:opacity-70 no-underline"
-              >
-                <UserAvatar url={p.avatar} name={p.name || p.username} size="sm" />
-              </Link>
-            ))}
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* 中奖名单（无边框，柔和琥珀色背景） */}
       {isDrawn && (
-        <div className="mb-4 p-4 rounded-xl bg-amber-500/[0.08] dark:bg-amber-400/[0.08]">
+        <div className="mb-4 p-4 rounded-md bg-amber-500/[0.08] dark:bg-amber-400/[0.08]">
           <div className="text-sm font-medium mb-2 flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
             <Trophy className="h-4 w-4" />
             中奖名单（{data.winners?.length ?? 0} / {data.winnersCount}）

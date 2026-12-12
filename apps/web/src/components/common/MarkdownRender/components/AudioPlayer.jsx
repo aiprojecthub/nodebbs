@@ -8,9 +8,11 @@ export default function AudioPlayer({ src, ...props }) {
   const neteaseMatch = src?.match(/music\.163\.com\/.*[?&]id=(\d+)/);
   if (neteaseMatch) {
     return (
-      <div className="my-2" style={{ width: props.width || '100%' }}>
+      <div
+        className="not-prose my-4 rounded-lg overflow-hidden border border-border/60 bg-muted/30"
+        style={{ width: props.width || '100%', maxWidth: '100%' }}
+      >
         <iframe
-          border="0"
           width="100%"
           height="86"
           src={`https://music.163.com/outchain/player?type=2&id=${neteaseMatch[1]}&auto=0&height=66`}
@@ -18,6 +20,7 @@ export default function AudioPlayer({ src, ...props }) {
           sandbox="allow-scripts allow-same-origin allow-top-navigation-by-user-activation allow-popups"
           referrerPolicy="no-referrer"
           loading="lazy"
+          className="block w-full border-0"
         />
       </div>
     );
@@ -27,7 +30,7 @@ export default function AudioPlayer({ src, ...props }) {
   return (
     <audio
       controls
-      className="w-full my-2"
+      className="not-prose block w-full my-4"
       src={src}
       {...props}
     >

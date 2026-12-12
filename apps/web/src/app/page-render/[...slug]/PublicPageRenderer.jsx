@@ -8,7 +8,7 @@ export default function PublicPageRenderer({ type, content }) {
   }
 
   return (
-    <article className='max-w-none prose prose-stone dark:prose-invert break-all'>
+    <article className="prose max-w-none markdown-body wrap-break-word">
       <MarkdownRender content={content} />
     </article>
   );
