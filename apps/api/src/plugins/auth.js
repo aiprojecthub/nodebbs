@@ -21,23 +21,37 @@ async function authPlugin(fastify) {
     parseOptions: {} 
   });
 
-  // 设置 Auth Cookie 的辅助函数
-  fastify.decorateReply('setAuthCookie', function(token) {
-    const expiresIn = env.security.jwtExpiresIn;
-    
-    this.setCookie('auth_token', token, {
+  // 构造统一的安全 Cookie 选项（供 auth_token 与扫码登录等辅助 Cookie 复用）
+  function buildAuthCookieOptions(request, maxAge) {
+    const options = {
       path: '/',
       httpOnly: true,
       // 开发环境：
       // - Secure: 自动检测 (HTTPS时为true，HTTP时为false)
       // - SameSite: Lax (localhost 不同端口视为同站，允许发送)
-      secure: env.security.cookieSecure !== undefined 
-        ? env.security.cookieSecure
-        : this.request.protocol === 'https',
+      secure:
+        env.security.cookieSecure !== undefined
+          ? env.security.cookieSecure
+          : request.protocol === 'https',
       sameSite: env.security.cookieSameSite,
       domain: env.security.cookieDomain, // 生产环境如果是子域名部署，需要设置主域名 (如 .example.com)
-      maxAge: ms(expiresIn) / 1000,
-    });
+    };
+    if (maxAge !== undefined) {
+      options.maxAge = maxAge;
+    }
+    return options;
+  }
+
+  fastify.decorate('getAuthCookieOptions', buildAuthCookieOptions);
+
+  // 设置 Auth Cookie 的辅助函数
+  fastify.decorateReply('setAuthCookie', function (token) {
+    const expiresIn = env.security.jwtExpiresIn;
+    this.setCookie(
+      'auth_token',
+      token,
+      buildAuthCookieOptions(this.request, ms(expiresIn) / 1000)
+    );
   });
 
   // 生成 Token 并设置 Cookie

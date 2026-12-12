@@ -40,12 +40,13 @@ export function SettingsProvider({ children, initialSettings = null }) {
   // 更新单个设置
   const updateSetting = async (key, value) => {
     try {
-      await settingsApi.update(key, value);
+      const updated = await settingsApi.update(key, value);
+      const savedValue = updated?.value !== undefined ? updated.value : value;
       setSettings(prev => ({
         ...prev,
-        [key]: { ...prev[key], value }
+        [key]: { ...prev[key], value: savedValue }
       }));
-      return { success: true };
+      return { success: true, value: savedValue };
     } catch (err) {
       console.error('Failed to update setting:', err);
       return { success: false, error: err.message };

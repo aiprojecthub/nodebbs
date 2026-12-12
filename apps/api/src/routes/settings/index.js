@@ -87,15 +87,23 @@ export default async function settingsRoutes(fastify) {
           })
           .from(systemSettings);
 
-        // 转换值类型
-        const formattedSettings = settings.reduce((acc, setting) => {
-          acc[setting.key] = {
+        // 以 SETTING_KEYS 默认值为基底，再用数据库记录覆盖（确保新增配置项无需手动 seed 即可展示）
+        const formattedSettings = Object.values(SETTING_KEYS).reduce((acc, config) => {
+          acc[config.key] = {
+            value: parseSettingValue(config.defaultValue, config.valueType),
+            valueType: config.valueType,
+            description: config.description,
+          };
+          return acc;
+        }, {});
+
+        for (const setting of settings) {
+          formattedSettings[setting.key] = {
             value: parseSettingValue(setting.value, setting.valueType),
             valueType: setting.valueType,
             description: setting.description,
           };
-          return acc;
-        }, {});
+        }
 
         // 根据用户角色过滤设置
         const userRole = request.user?.role || null;
@@ -152,7 +160,12 @@ export default async function settingsRoutes(fastify) {
           .limit(1);
 
         if (!setting) {
-          return reply.code(404).send({ error: '配置项不存在' });
+          return {
+            key: settingConfig.key,
+            value: parseSettingValue(settingConfig.defaultValue, settingConfig.valueType),
+            valueType: settingConfig.valueType,
+            description: settingConfig.description,
+          };
         }
 
         const value = parseSettingValue(setting.value, setting.valueType);
@@ -208,30 +221,28 @@ export default async function settingsRoutes(fastify) {
           return reply.code(404).send({ error: '配置项不存在或不允许修改' });
         }
 
-        // 获取现有配置
+        // 获取现有配置（若数据库尚未 seed 该新增配置项，则按 SETTING_KEYS 定义插入）
         const [existing] = await db
           .select()
           .from(systemSettings)
           .where(eq(systemSettings.key, key))
           .limit(1);
 
-        if (!existing) {
-          return reply.code(404).send({ error: '配置项不存在' });
-        }
+        const valueType = existing ? existing.valueType : settingConfig.valueType;
 
         // 验证值类型
         let stringValue;
-        if (existing.valueType === 'boolean') {
+        if (valueType === 'boolean') {
           if (typeof value !== 'boolean') {
             return reply.code(400).send({ error: '值类型必须为 boolean' });
           }
           stringValue = value.toString();
-        } else if (existing.valueType === 'number') {
+        } else if (valueType === 'number') {
           if (typeof value !== 'number' || isNaN(value)) {
             return reply.code(400).send({ error: '值类型必须为 number' });
           }
           stringValue = value.toString();
-        } else if (existing.valueType === 'json') {
+        } else if (valueType === 'json') {
           if (typeof value !== 'object' && !Array.isArray(value)) {
             return reply.code(400).send({ error: '值类型必须为 json (object or array)' });
           }
@@ -250,22 +261,54 @@ export default async function settingsRoutes(fastify) {
           });
         }
 
-        // 更新配置
-        const [updated] = await db
-          .update(systemSettings)
-          .set({
-            value: stringValue,
-            updatedBy: request.user.id,
-          })
-          .where(eq(systemSettings.key, key))
-          .returning();
+        // 执行配置项自定义校验（如 URL 前缀格式检查）
+        let finalValue = value;
+        if (typeof settingConfig.validate === 'function') {
+          const validation = settingConfig.validate(value);
+          if (!validation.valid) {
+            return reply.code(400).send({
+              error: validation.error || '配置值格式无效',
+            });
+          }
+          if (validation.value !== undefined) {
+            finalValue = validation.value;
+            stringValue =
+              valueType === 'json'
+                ? JSON.stringify(validation.value)
+                : String(validation.value);
+          }
+        }
+
+        // 更新或插入配置
+        let updated;
+        if (existing) {
+          [updated] = await db
+            .update(systemSettings)
+            .set({
+              value: stringValue,
+              updatedBy: request.user.id,
+            })
+            .where(eq(systemSettings.key, key))
+            .returning();
+        } else {
+          [updated] = await db
+            .insert(systemSettings)
+            .values({
+              key,
+              value: stringValue,
+              valueType: settingConfig.valueType,
+              description: settingConfig.description,
+              updatedBy: request.user.id,
+            })
+            .returning();
+        }
 
         // 清除缓存
         fastify.settings.clearCache();
 
         return {
           key: updated.key,
-          value,
+          value: finalValue,
           valueType: updated.valueType,
           description: updated.description,
           updatedAt: updated.updatedAt,

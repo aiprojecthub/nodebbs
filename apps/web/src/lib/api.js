@@ -79,10 +79,12 @@ class ApiClient {
   }
 
   // GET 请求
-  async get(endpoint, params) {
+  async get(endpoint, params, options = {}) {
     const queryString = this.buildQueryString(params);
     return this.request(endpoint + queryString, {
       method: 'GET',
+      ...options,
+      headers: { ...options.headers },
     });
   }
 
@@ -201,9 +203,17 @@ export const authApi = {
     return apiClient.post('/auth/qr-login/generate');
   },
 
-  // 查询扫码登录状态
-  async getQRLoginStatus(requestId) {
-    return apiClient.get(`/auth/qr-login/status/${requestId}`);
+  // 查询扫码登录状态（传入 pollToken 时通过 Header 校验发起端，避免多标签页 Cookie 互踩）
+  async getQRLoginStatus(requestId, pollToken) {
+    const options = pollToken
+      ? { headers: { 'X-QR-Poll-Token': pollToken } }
+      : undefined;
+    return apiClient.get(`/auth/qr-login/status/${requestId}`, undefined, options);
+  },
+
+  // App端标记已扫码
+  async scanQRLogin(requestId) {
+    return apiClient.post('/auth/qr-login/scan', { requestId });
   },
 
   // App端确认扫码登录

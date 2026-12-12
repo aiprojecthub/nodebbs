@@ -452,11 +452,11 @@ export const qrLoginRequests = pgTable(
   {
     ...$defaults,
     requestId: varchar('request_id', { length: 64 }).notNull().unique(), // 唯一请求ID
-    status: varchar('status', { length: 20 }).notNull().default('pending'), // 'pending', 'confirmed', 'expired', 'cancelled'
+    status: varchar('status', { length: 20 }).notNull().default('pending'), // 'pending', 'scanned', 'confirmed', 'used', 'expired', 'cancelled'
     userId: integer('user_id').references(() => users.id, {
       onDelete: 'set null',
-    }), // 确认登录的用户ID（确认后填充）
-    token: text('token'), // 生成的JWT token（确认后填充）
+    }), // 扫码/确认登录的用户ID
+    token: text('token'), // 生成的JWT token（确认后填充，Web端取走后清空）
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     ipAddress: varchar('ip_address', { length: 45 }), // 发起请求的IP
     userAgent: text('user_agent'), // 发起请求的User-Agent

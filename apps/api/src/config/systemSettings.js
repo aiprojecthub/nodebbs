@@ -4,6 +4,10 @@
  */
 
 import { DEFAULT_RESERVED_USERNAMES_TEXT } from '../utils/validateUsername.js';
+import {
+  DEFAULT_QR_LOGIN_URL_PREFIX,
+  validateQrLoginUrlPrefix,
+} from '../utils/qrLoginUrl.js';
 
 /**
  * 设置访问级别
@@ -161,6 +165,15 @@ export const SETTING_KEYS = {
     description: '二维码登录请求的有效期（秒），默认5分钟',
     category: 'features',
     accessLevel: ACCESS_LEVEL.PUBLIC,
+  },
+  QR_LOGIN_URL_PREFIX: {
+    key: 'qr_login_url_prefix',
+    defaultValue: DEFAULT_QR_LOGIN_URL_PREFIX,
+    valueType: 'string',
+    description: '扫码登录二维码链接前缀（支持自定义 Scheme 如 nodebbs://qr-login 或 Universal Link 如 https://example.com/qr-login）',
+    category: 'features',
+    accessLevel: ACCESS_LEVEL.PUBLIC,
+    validate: validateQrLoginUrlPrefix,
   },
   PHONE_LOGIN_ENABLED: {
     key: 'phone_login_enabled',

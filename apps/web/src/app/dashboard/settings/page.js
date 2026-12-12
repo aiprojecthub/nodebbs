@@ -110,25 +110,28 @@ function SystemSettingsContent() {
       const result = await updateSetting(key, value);
       if (result.success) {
         toast.success('配置已保存');
+        return true;
       } else {
-        toast.error('保存配置失败');
+        toast.error(result.error || '保存配置失败');
+        return false;
       }
     } catch (error) {
       console.error('Failed to save setting:', error);
-      toast.error('保存配置失败');
+      toast.error(error?.message || '保存配置失败');
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
-  const handleChange = (key, rawValue) => {
+  const handleChange = async (key, rawValue) => {
     const setting = settings[key];
-    if (!setting) return;
+    if (!setting) return true;
 
     let value = rawValue;
     if (setting.valueType === 'number') {
       value = parseFloat(rawValue);
-      if (isNaN(value)) return;
+      if (isNaN(value)) return false;
     } else if (setting.valueType === 'boolean') {
       value = Boolean(rawValue);
     } else {
@@ -136,22 +139,27 @@ function SystemSettingsContent() {
     }
 
     if (setting.value !== value) {
-      handleSave(key, value);
+      return await handleSave(key, value);
     }
+    return true;
   };
 
-  // 通用 onBlur 处理：数字输入空值恢复，其余直接保存
-  const handleInputBlur = (key, e) => {
-    const raw = e.target.value.trim();
+  // 通用 onBlur 处理：数字输入空值恢复，其余保存失败时自动回滚到当前生效值
+  const handleInputBlur = async (key, e) => {
+    const inputEl = e.target;
+    const raw = inputEl.value.trim();
     const setting = settings[key];
     if (!setting) return;
 
     if (setting.valueType === 'number' && raw === '') {
-      e.target.value = setting.value ?? '';
+      inputEl.value = setting.value ?? '';
       return;
     }
 
-    handleChange(key, raw);
+    const saved = await handleChange(key, raw);
+    if (!saved) {
+      inputEl.value = setting.value ?? '';
+    }
   };
 
   if (loading) {
@@ -179,7 +187,7 @@ function SystemSettingsContent() {
       case 'captcha':
         return <CaptchaSettings />;
       case 'authentication':
-        return <AuthenticationSettings settings={settings} handleChange={handleChange} saving={saving} />;
+        return <AuthenticationSettings settings={settings} handleChange={handleChange} handleInputBlur={handleInputBlur} saving={saving} />;
       case 'oauth':
         return <OAuthSettings />;
       case 'message':
