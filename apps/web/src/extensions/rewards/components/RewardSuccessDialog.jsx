@@ -1,173 +1,280 @@
 'use client';
 
+import { useEffect } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
+import confetti from 'canvas-confetti';
+import { Coins, Heart } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { motion } from 'framer-motion';
-import confetti from 'canvas-confetti';
-import { useEffect } from 'react';
-import { Heart } from 'lucide-react';
-import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
+import {
+  useDefaultCurrencyName,
+  useLedger,
+} from '@/extensions/ledger/contexts/LedgerContext';
+import { formatCredits } from '@/extensions/ledger/utils/formatters';
 
 /**
- * 打赏成功动画对话框
+ * 根据打赏金额分级触发彩带动画，尊重 prefers-reduced-motion 并返回清理函数
+ * @param {number} amount
+ * @returns {Function} cleanup
+ */
+function launchRewardConfetti(amount) {
+  if (typeof window === 'undefined') return () => {};
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+    return () => {};
+  }
+
+  let secondaryTimer = null;
+  let rafId = null;
+  let cancelled = false;
+
+  const defaults = {
+    origin: { y: 0.68 },
+    zIndex: 9999,
+  };
+
+  function fire(particleRatio, opts) {
+    if (cancelled) return;
+    confetti({
+      ...defaults,
+      ...opts,
+      particleCount: Math.floor(180 * particleRatio),
+    });
+  }
+
+  // Level 1: 小额 (< 10)
+  if (amount < 10) {
+    fire(0.45, {
+      spread: 45,
+      startVelocity: 42,
+      scalar: 0.85,
+      colors: ['#F59E0B', '#FBBF24', '#FB7185'],
+    });
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  // Level 2: 中额 (10 - 99)
+  if (amount < 100) {
+    const colors = ['#F59E0B', '#FBBF24', '#FB7185', '#F43F5E'];
+    fire(0.25, { spread: 28, startVelocity: 52, colors });
+    fire(0.2, { spread: 60, colors });
+    fire(0.3, { spread: 95, decay: 0.91, scalar: 0.85, colors });
+    fire(0.1, { spread: 120, startVelocity: 26, decay: 0.92, scalar: 1.15, colors });
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  // Level 3: 大额 (100 - 499)
+  if (amount < 500) {
+    const colors = ['#F59E0B', '#FBBF24', '#FB7185', '#F43F5E', '#EA580C'];
+    fire(0.3, { spread: 60, startVelocity: 58, colors });
+    fire(0.3, { spread: 100, decay: 0.9, scalar: 1.0, colors });
+    fire(0.2, { spread: 135, startVelocity: 30, decay: 0.9, scalar: 1.15, colors });
+    secondaryTimer = setTimeout(() => {
+      fire(0.2, { spread: 115, startVelocity: 45, colors });
+    }, 200);
+    return () => {
+      cancelled = true;
+      if (secondaryTimer) clearTimeout(secondaryTimer);
+    };
+  }
+
+  // Level 4: 超大额 (500+)
+  const end = Date.now() + 900;
+  const colors = ['#F59E0B', '#FBBF24', '#FB7185', '#F43F5E', '#FDE68A'];
+
+  const frame = () => {
+    if (cancelled) return;
+    confetti({
+      particleCount: 3,
+      angle: 60,
+      spread: 55,
+      origin: { x: 0 },
+      colors,
+      zIndex: 9999,
+    });
+    confetti({
+      particleCount: 3,
+      angle: 120,
+      spread: 55,
+      origin: { x: 1 },
+      colors,
+      zIndex: 9999,
+    });
+
+    if (Date.now() < end) {
+      rafId = requestAnimationFrame(frame);
+    }
+  };
+  frame();
+
+  return () => {
+    cancelled = true;
+    if (rafId) cancelAnimationFrame(rafId);
+  };
+}
+
+/**
+ * 打赏成功内容视图（可在同一 Dialog 内与表单平滑切换，也可由 RewardSuccessDialog 独立包裹）
+ * 遵循全站 5 套主题（浅/深模式）语义配色
+ * @param {Object} props
+ * @param {boolean} props.active - 是否处于激活展示态（用于触发彩带）
+ * @param {number} props.amount - 打赏金额
+ * @param {string} [props.recipientName] - 受赏人名称
+ * @param {Function} props.onClose - 关闭回调
+ * @param {Function} [props.onViewHistory] - 查看打赏记录回调
+ */
+export function RewardSuccessView({
+  active = true,
+  amount,
+  recipientName,
+  onClose,
+  onViewHistory,
+}) {
+  const currencyName = useDefaultCurrencyName();
+  const { defaultCurrency } = useLedger();
+  const prefersReducedMotion = useReducedMotion();
+  const currencySymbol = defaultCurrency?.symbol;
+
+  useEffect(() => {
+    if (!active) return undefined;
+
+    let cleanupConfetti = () => {};
+    const timer = setTimeout(() => {
+      cleanupConfetti = launchRewardConfetti(amount);
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+      cleanupConfetti();
+    };
+  }, [active, amount]);
+
+  return (
+    <div className="relative flex flex-col items-center text-center px-6 pt-10 pb-6 overflow-hidden">
+      {/* 顶部柔和氛围光：适配 5 套主题的浅/深模式 */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-linear-to-b from-amber-500/12 via-amber-500/4 to-transparent dark:from-amber-400/14 dark:via-amber-400/4"
+      />
+
+      {/* 心意徽章 */}
+      <motion.div
+        initial={prefersReducedMotion ? false : { scale: 0.72, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        transition={
+          prefersReducedMotion
+            ? { duration: 0 }
+            : { type: 'spring', stiffness: 360, damping: 24 }
+        }
+        className="relative z-10 mb-5 flex size-16 items-center justify-center rounded-full bg-amber-500/12 ring-1 ring-amber-500/25 dark:bg-amber-400/15 dark:ring-amber-400/30"
+      >
+        <Heart className="size-8 text-rose-500 fill-rose-500 dark:text-rose-400 dark:fill-rose-400" />
+      </motion.div>
+
+      {/* 标题与金额 */}
+      <motion.div
+        initial={prefersReducedMotion ? false : { opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={
+          prefersReducedMotion
+            ? { duration: 0 }
+            : { delay: 0.08, duration: 0.22, ease: [0.2, 0, 0, 1] }
+        }
+        className="relative z-10 flex flex-col items-center w-full"
+      >
+        <DialogTitle className="text-xl font-semibold tracking-tight text-foreground text-balance">
+          打赏成功
+        </DialogTitle>
+
+        <div className="mt-4 inline-flex items-baseline gap-1.5 rounded-full bg-amber-500/10 px-4 py-1.5 ring-1 ring-amber-500/20 dark:bg-amber-400/12 dark:ring-amber-400/25">
+          {currencySymbol ? (
+            <span className="text-base leading-none">{currencySymbol}</span>
+          ) : (
+            <Coins className="size-4 self-center shrink-0 text-amber-600 dark:text-amber-400" />
+          )}
+          <span className="text-2xl font-bold tabular-nums tracking-tight text-amber-700 dark:text-amber-300">
+            {formatCredits(amount)}
+          </span>
+          <span className="text-sm font-medium text-amber-700/80 dark:text-amber-300/80">
+            {currencyName}
+          </span>
+        </div>
+
+        <DialogDescription className="mt-3 max-w-xs text-sm leading-relaxed text-muted-foreground text-pretty">
+          {recipientName
+            ? `已送达给 ${recipientName}，您的支持是创作者最大的动力`
+            : '您的支持是创作者最大的动力'}
+        </DialogDescription>
+      </motion.div>
+
+      {/* 操作区 */}
+      <motion.div
+        initial={prefersReducedMotion ? false : { opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={
+          prefersReducedMotion
+            ? { duration: 0 }
+            : { delay: 0.16, duration: 0.2, ease: [0.2, 0, 0, 1] }
+        }
+        className="relative z-10 mt-7 flex w-full flex-col gap-2"
+      >
+        <Button
+          type="button"
+          className="w-full active:scale-[0.98]"
+          onClick={onClose}
+        >
+          完成
+        </Button>
+        {onViewHistory && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="w-full text-muted-foreground hover:text-foreground"
+            onClick={onViewHistory}
+          >
+            查看打赏记录
+          </Button>
+        )}
+      </motion.div>
+    </div>
+  );
+}
+
+/**
+ * 独立打赏成功对话框（向后兼容外部直接调用）
  * @param {Object} props
  * @param {boolean} props.open
  * @param {Function} props.onOpenChange
  * @param {number} props.amount - 打赏金额
+ * @param {string} [props.recipientName] - 受赏人名称
+ * @param {Function} [props.onViewHistory] - 查看打赏记录回调
  */
-export function RewardSuccessDialog({ open, onOpenChange, amount }) {
-  const currencyName = useDefaultCurrencyName();
-
-  useEffect(() => {
-    if (open) {
-      const timer = setTimeout(() => {
-        fireConfetti();
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-  }, [open]);
-
-  const fireConfetti = () => {
-    const defaults = {
-      origin: { y: 0.7 },
-      zIndex: 9999,
-    };
-
-    function fire(particleRatio, opts) {
-      confetti({
-        ...defaults,
-        ...opts,
-        particleCount: Math.floor(200 * particleRatio),
-      });
-    }
-
-    // Level 1: Small (< 10) - Simple burst
-    if (amount < 10) {
-      fire(0.5, {
-        spread: 40,
-        startVelocity: 45,
-        scalar: 0.8,
-        colors: ['#FFD700', '#FFA500']
-      });
-      return;
-    }
-
-    // Level 2: Medium (10 - 99) - Standard celebration
-    if (amount < 100) {
-      fire(0.25, { spread: 26, startVelocity: 55, colors: ['#FFD700', '#FFA500', '#FF6347'] });
-      fire(0.2, { spread: 60, colors: ['#FFD700', '#FFA500', '#FF6347'] });
-      fire(0.35, { spread: 100, decay: 0.91, scalar: 0.8, colors: ['#FFD700', '#FFA500', '#FF6347'] });
-      fire(0.1, { spread: 120, startVelocity: 25, decay: 0.92, scalar: 1.2, colors: ['#FFD700', '#FFA500', '#FF6347'] });
-      fire(0.1, { spread: 120, startVelocity: 45, colors: ['#FFD700', '#FFA500', '#FF6347'] });
-      return;
-    }
-
-    // Level 3: Large (100 - 499) - Big explosion with more colors
-    if (amount < 500) {
-      const colors = ['#FFD700', '#FFA500', '#FF6347', '#FF4500', '#DC143C'];
-      fire(0.3, { spread: 60, startVelocity: 60, colors });
-      fire(0.3, { spread: 100, decay: 0.90, scalar: 1.0, colors });
-      fire(0.2, { spread: 140, startVelocity: 30, decay: 0.90, scalar: 1.2, colors });
-      
-      // Secondary burst
-      setTimeout(() => {
-        fire(0.2, { spread: 120, startVelocity: 45, colors });
-      }, 200);
-      return;
-    }
-
-    // Level 4: Huge (500+) - Fireworks style
-    const end = Date.now() + 1000;
-    const colors = ['#FFD700', '#FFA500', '#FF4500', '#FF0000', '#FFFFFF'];
-
-    (function frame() {
-      confetti({
-        particleCount: 3,
-        angle: 60,
-        spread: 55,
-        origin: { x: 0 },
-        colors: colors,
-        zIndex: 9999,
-      });
-      confetti({
-        particleCount: 3,
-        angle: 120,
-        spread: 55,
-        origin: { x: 1 },
-        colors: colors,
-        zIndex: 9999,
-      });
-
-      if (Date.now() < end) {
-        requestAnimationFrame(frame);
-      }
-    }());
-  };
-
+export function RewardSuccessDialog({
+  open,
+  onOpenChange,
+  amount,
+  recipientName,
+  onViewHistory,
+}) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md border-0 bg-transparent shadow-none" showCloseButton={false}>
-        <div className="relative flex flex-col items-center justify-center p-6 bg-zinc-950/40 backdrop-blur-2xl border border-white/10 rounded-3xl overflow-hidden shadow-2xl ring-1 ring-white/5">
-          
-          {/* 现代感背景流光 */}
-          <div className="absolute inset-0 bg-linear-to-tr from-rose-500/10 via-transparent to-orange-500/10 pointer-events-none" />
-          <div className="absolute -top-20 -right-20 w-60 h-60 bg-rose-500/20 rounded-full blur-[80px] pointer-events-none" />
-          <div className="absolute -bottom-20 -left-20 w-60 h-60 bg-orange-500/20 rounded-full blur-[80px] pointer-events-none" />
-
-          {/* 爱心动画 */}
-          <motion.div
-            initial={{ scale: 0, rotate: -180 }}
-            animate={{ scale: 1, rotate: 0 }}
-            transition={{
-              type: "spring",
-              stiffness: 200,
-              damping: 15,
-              duration: 0.6
-            }}
-            className="relative w-32 h-32 mb-6 flex items-center justify-center"
-          >
-             {/* 中心发光 */}
-             <div className="absolute inset-0 bg-linear-to-br from-rose-500 to-orange-500 blur-2xl opacity-40 rounded-full" />
-             <Heart size={80} className="text-white fill-rose-500 drop-shadow-lg z-10" />
-          </motion.div>
-
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.2 }}
-            className="text-center space-y-1 z-10"
-          >
-            <h2 className="text-3xl font-black bg-linear-to-br from-white to-white/70 bg-clip-text text-transparent tracking-tight">
-              打赏成功
-            </h2>
-            <div className="h-1" />
-            <h3 className="text-lg font-medium text-rose-200/90 flex items-center justify-center gap-2">
-              <span className="text-2xl font-bold text-white">{amount}</span> {currencyName}已送达
-            </h3>
-            <p className="text-sm text-zinc-400 mt-2 max-w-50 mx-auto leading-relaxed">
-              您的支持是创作者最大的动力
-            </p>
-          </motion.div>
-
-          {/* 操作按钮 */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.6 }}
-            className="mt-8 z-10"
-          >
-             <Button 
-               className="bg-linear-to-r from-red-500 to-pink-600 hover:from-red-400 hover:to-pink-500 text-white font-semibold border-0 shadow-[0_0_20px_rgba(239,68,68,0.4)] hover:shadow-[0_0_30px_rgba(239,68,68,0.6)]"
-               onClick={() => onOpenChange(false)}
-             >
-               关闭
-             </Button>
-          </motion.div>
-        
-        </div>
+      <DialogContent className="sm:max-w-[400px] p-0 gap-0 overflow-hidden">
+        <RewardSuccessView
+          active={open}
+          amount={amount}
+          recipientName={recipientName}
+          onClose={() => onOpenChange(false)}
+          onViewHistory={onViewHistory}
+        />
       </DialogContent>
     </Dialog>
   );
