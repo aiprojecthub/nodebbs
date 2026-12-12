@@ -9,7 +9,11 @@ import { users, accounts, oauthProviders } from '../db/schema.js';
 import { eq, and, count } from 'drizzle-orm';
 import crypto from 'crypto';
 import { normalizeEmail } from '../utils/normalization.js';
-import { generateAutoUsername, generateUniqueUsername } from './user/index.js';
+import {
+  generateAutoUsername,
+  generateUniqueUsername,
+  checkAutoRegistrationAllowed,
+} from './user/index.js';
 import { getSetting } from './settingsService.js';
 
 /**
@@ -88,11 +92,10 @@ export async function handleOAuthLogin(
 
     // 3. 创建新用户（需要检查注册模式）
     if (!user) {
-      // 检查注册模式
-      const registrationMode = await getSetting('registration_mode', 'open');
-
-      if (registrationMode === 'closed') {
-        throw new Error('系统当前已关闭用户注册，无法通过 OAuth 创建新账号');
+      // 检查注册模式（仅开放注册模式允许 OAuth 自动建号）
+      const autoReg = await checkAutoRegistrationAllowed('oauth');
+      if (!autoReg.allowed) {
+        throw new Error(autoReg.error);
       }
 
       user = await createOAuthUser(profile, provider, { ip, permission: fastify.permission });

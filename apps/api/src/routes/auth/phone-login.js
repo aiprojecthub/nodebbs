@@ -1,4 +1,8 @@
-import { userEnricher, generateAutoUsername } from '../../services/user/index.js';
+import {
+  userEnricher,
+  generateAutoUsername,
+  checkAutoRegistrationAllowed,
+} from '../../services/user/index.js';
 import db from '../../db/index.js';
 import { users } from '../../db/schema.js';
 import { eq } from 'drizzle-orm';
@@ -61,6 +65,13 @@ export default async function phoneLoginRoute(fastify) {
 
         needSetPassword = !user.passwordHash;
       } else {
+        // 检查注册模式（仅开放注册模式允许手机号登录自动建号）
+        const autoReg = await checkAutoRegistrationAllowed('phone');
+        if (!autoReg.allowed) {
+          await deleteVerificationCode(phone, 'phone_login');
+          return reply.code(403).send({ error: autoReg.error });
+        }
+
         // 用户不存在，自动注册
         isNewUser = true;
         needSetPassword = true;

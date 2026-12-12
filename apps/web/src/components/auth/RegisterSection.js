@@ -7,7 +7,9 @@ import { OAuthSection } from '@/components/auth/LoginDialog/OAuthSection';
 
 export function RegisterSection({ initialInvitationCode = '', onSuccess }) {
   const registerForm = useRegisterForm({ initialInvitationCode, onSuccess });
-  const { oauthProviders } = useOAuthProviders();
+  const canUseOAuthRegister =
+    !registerForm.settingsLoading && registerForm.registrationMode === 'open';
+  const { oauthProviders } = useOAuthProviders({ enabled: canUseOAuthRegister });
 
   if (registerForm.registrationMode === 'closed') {
     return (
@@ -30,13 +32,15 @@ export function RegisterSection({ initialInvitationCode = '', onSuccess }) {
         onInvitationCodeBlur={() => registerForm.validateInvitationCode()}
         onCaptchaVerify={registerForm.setCaptchaToken}
       />
-      <OAuthSection
-        providers={oauthProviders}
-        isLogin={false}
-        isLoading={registerForm.isLoading}
-        setIsLoading={() => {}}
-        setError={registerForm.setError}
-      />
+      {canUseOAuthRegister && (
+        <OAuthSection
+          providers={oauthProviders}
+          isLogin={false}
+          isLoading={registerForm.isLoading}
+          setIsLoading={() => {}}
+          setError={registerForm.setError}
+        />
+      )}
     </>
   );
 }

@@ -18,7 +18,7 @@ const initialFormData = {
 
 export function useRegisterForm({ initialInvitationCode = '', onSuccess } = {}) {
   const { register } = useAuth();
-  const { settings } = useSettings();
+  const { settings, loading: settingsLoading } = useSettings();
 
   const registrationMode = settings?.registration_mode?.value || 'open';
 
@@ -150,6 +150,7 @@ export function useRegisterForm({ initialInvitationCode = '', onSuccess } = {}) 
     invitationCodeStatus,
     captchaToken,
     registrationMode,
+    settingsLoading,
     handleChange,
     handleSubmit,
     validateInvitationCode,

@@ -14,6 +14,7 @@ import {
   getVerificationCodeConfig,
   isValidVerificationCodeType,
 } from '../config/verificationCode.js';
+import { checkAutoRegistrationAllowed } from '../../../services/user/registration.js';
 
 
 /**
@@ -60,7 +61,15 @@ export async function validateVerificationRequest(identifier, type, currentUser 
 
   // 4. 用户状态校验
   let user = null;
-  const userValidation = config.userValidation;
+  let userValidation = config.userValidation;
+
+  // 非开放注册模式下，手机号登录不允许自动建号，要求手机号已存在（复用 shouldFakeSuccess 避免枚举且不浪费短信）
+  if (type === VerificationCodeType.PHONE_LOGIN) {
+    const autoReg = await checkAutoRegistrationAllowed('phone');
+    if (!autoReg.allowed) {
+      userValidation = UserValidation.MUST_EXIST;
+    }
+  }
 
   if (userValidation === UserValidation.MUST_EXIST) {
     // 场景：登录、密码重置、更换账号
