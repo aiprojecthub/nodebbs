@@ -123,7 +123,7 @@ export default function ReplyForm({
         {/* 回复输入区域 */}
         <div className='p-3 sm:p-4'>
           <MarkdownEditor
-            editorClassName='min-h-[150px] text-base sm:text-sm'
+            editorClassName="min-h-35 max-h-[45dvh] lg:max-h-100 text-base sm:text-sm"
             placeholder={isDeleted ? '已删除的话题不能回复' : '发表你的评论...'}
             value={replyContent}
             onChange={setReplyContent}

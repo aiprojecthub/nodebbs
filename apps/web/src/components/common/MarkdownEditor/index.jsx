@@ -29,6 +29,9 @@ import { ToolRegistry, InsertMenu } from '@/components/common/MarkdownEditor/too
 import { useImageUpload } from '@/components/common/MarkdownEditor/tools/image/useImageUpload';
 import { getTriggerMenuPosition } from '@/components/common/MarkdownEditor/utils/getCaretCoordinates';
 
+// 编辑 / 分屏 / 纯预览三态共享默认高度（统一 dvh，短视口下避免 min-h 压过 max-h）
+const DEFAULT_EDITOR_HEIGHT_CLASS = 'min-h-48 max-h-[40dvh] lg:max-h-90';
+
 // 默认工具栏配置（低频插入项收纳在「+ 插入」菜单中）
 const DEFAULT_TOOLBAR = [
   'heading', '|',
@@ -418,9 +421,10 @@ export default function MarkdownEditor({
         {isPreviewOnly ? (
           <article
             className={cn(
-              'min-h-75 lg:max-h-[calc(100vh-430px)] overflow-y-auto p-4 border rounded-lg max-w-none prose prose-stone dark:prose-invert wrap-break-word',
+              DEFAULT_EDITOR_HEIGHT_CLASS,
+              'overflow-y-auto p-4 border rounded-lg max-w-none prose prose-stone dark:prose-invert wrap-break-word',
               showToolbar && 'rounded-tl-none rounded-tr-none',
-              editorClassName
+              editorClassName,
             )}
           >
             {value?.trim() ? (
@@ -431,7 +435,7 @@ export default function MarkdownEditor({
           </article>
         ) : (
           <div className={cn(isSplit && 'grid grid-cols-1 md:grid-cols-2')}>
-            <div className="relative">
+            <div className={cn('relative', isSplit && 'h-full')}>
               <Textarea
                 ref={textareaRef}
                 {...props}
@@ -444,10 +448,11 @@ export default function MarkdownEditor({
                 onPaste={handlePaste}
                 onDrop={handleDrop}
                 className={cn(
-                  'min-h-75 max-h-[50vh] lg:max-h-[calc(100vh-430px)] resize-y overflow-y-auto field-sizing-fixed sm:field-sizing-content wrap-break-word',
+                  DEFAULT_EDITOR_HEIGHT_CLASS,
+                  'resize-y overflow-y-auto field-sizing-fixed sm:field-sizing-content wrap-break-word',
                   showToolbar ? 'rounded-tl-none rounded-tr-none' : 'rounded-lg',
-                  isSplit && 'md:rounded-br-none md:border-r-0',
-                  editorClassName
+                  isSplit && 'md:h-full md:rounded-br-none md:border-r-0',
+                  editorClassName,
                 )}
               />
 
@@ -525,8 +530,10 @@ export default function MarkdownEditor({
             {isSplit && (
               <article
                 className={cn(
-                  'hidden md:block min-h-75 max-h-[50vh] lg:max-h-[calc(100vh-430px)] overflow-y-auto p-4 border rounded-br-lg bg-muted/15 max-w-none prose prose-stone dark:prose-invert wrap-break-word',
-                  editorClassName
+                  'hidden md:block',
+                  DEFAULT_EDITOR_HEIGHT_CLASS,
+                  'overflow-y-auto p-4 border rounded-br-lg bg-muted/15 max-w-none prose prose-stone dark:prose-invert wrap-break-word',
+                  editorClassName,
                 )}
               >
                 {value?.trim() ? (

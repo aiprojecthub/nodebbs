@@ -173,6 +173,11 @@ export default function TopicForm({
               onChange={(value) => updateField('content', value)}
               placeholder="详细描述你的话题内容，支持 Markdown、@提及成员、行首 / 快捷命令..."
               className={errors.content ? 'border-destructive' : ''}
+              editorClassName={
+                isEditMode
+                  ? 'min-h-60 max-h-[55dvh] lg:min-h-[clamp(280px,calc(100dvh-340px),420px)] lg:max-h-[clamp(420px,calc(100dvh-340px),75dvh)]'
+                  : 'min-h-60 max-h-[55dvh] lg:min-h-[clamp(280px,calc(100dvh-520px),420px)] lg:max-h-[max(420px,calc(100dvh-520px))]'
+              }
               toolbar={TOPIC_TOOLBAR}
               uploadType="topics"
               topicId={isEditMode ? initialData?.id : undefined}

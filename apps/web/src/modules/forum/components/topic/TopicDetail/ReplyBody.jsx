@@ -33,7 +33,7 @@ export default function ReplyBody({
           <span className="hidden sm:inline">Ctrl/Cmd + Enter 保存 · Esc 取消</span>
         </div>
         <MarkdownEditor
-          editorClassName="min-h-30"
+          editorClassName="min-h-30 max-h-[45dvh] lg:max-h-95"
           placeholder="编辑回复内容..."
           value={editContent}
           onChange={onEditChange}

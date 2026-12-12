@@ -38,7 +38,7 @@ export default function ReplyInlineForm({
           </span>
         </div>
         <MarkdownEditor
-          editorClassName='min-h-30'
+          editorClassName="min-h-28 max-h-[35dvh] lg:max-h-70"
           placeholder='写下你的回复...'
           value={replyContent}
           onChange={onReplyChange}
