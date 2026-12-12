@@ -1,4 +1,4 @@
-import { eq, sql, desc, and, or, like, inArray, not, count, lt, gt } from 'drizzle-orm';
+import { eq, sql, desc, and, or, ilike, inArray, not, count, lt, gt } from 'drizzle-orm';
 import { generateSlug } from '#core/utils/slug.js';
 import { nanoid } from 'nanoid';
 
@@ -12,19 +12,29 @@ import {
   tags,
   subscriptions,
   likes,
+  topicUserReads,
 } from '#modules/forum/db/schema.js';
-import { users, notifications, blockedUsers, userItems, shopItems } from '#core/db/schema.js';
+import { users, blockedUsers } from '#core/db/schema.js';
 import { createPaginator } from '#core/utils/pagination.js';
 import { userEnricher } from '#core/services/user/index.js';
 import { shouldHideUserInfo } from '#core/utils/visibility.js';
 import { bindPollsToTopic } from '../../services/pollService.js';
-import { bindLotteriesToTopic } from '../../services/lotteryService.js';
+import { bindLotteriesToTopic, refundPendingLotteriesByTopicIds } from '../../services/lotteryService.js';
 import { bindAttachmentsToTopic, deleteAttachmentsByTopicIds } from '../../services/attachmentService.js';
-
-// :::protected{attrs}\n...\n::: 块（行首 ::: 结束）
-// 捕获组：1=attrs，2=content（由详情处理器消费；列表摘要处理仅使用整体匹配）
-const PROTECTED_BLOCK_PATTERN = String.raw`:::protected\{([^}]*)\}\n([\s\S]*?)^:::\s*$`;
-const PROTECTED_RE = new RegExp(PROTECTED_BLOCK_PATTERN, 'gm');
+import {
+  checkCategoryAccess,
+  checkTopicVisibility,
+  escapeLike,
+  getCategoryWithDescendants,
+  getReadableCategoryIds,
+  loadCategoryHierarchy,
+  redactProtectedContent,
+  stripProtectedBlocks,
+} from '../../services/visibilityService.js';
+import { dispatchMentionNotifications } from '../../services/mentionService.js';
+import { recordPostRevision } from '../../services/revisionService.js';
+import { getReactionsByPostIds } from '../../services/reactionService.js';
+import { publishTopicEvent, subscribeTopicStream } from '../../services/topicStreamService.js';
 
 // markdown 图片：![alt](url) 或 ![alt](url "title")
 // 已知限制（摘要场景可接受）：
@@ -40,24 +50,14 @@ const LEAF_DIRECTIVE_LINE_RE = /^[ \t]*::[a-zA-Z][\w-]*\{[^}]*\}[ \t]*$/gm;
 
 /**
  * 分析首帖原文，为列表页生成安全的摘要与图片列表。
- * - 先按 sourceMax 截断（在 JS 层做，避免对 SQL SUBSTRING/LEFT 的依赖；
- *   某些历史数据中 raw_content 含非法 UTF-8 字节，server 端按字符遍历会
- *   抛 22021 invalid byte sequence for encoding "UTF8"）
- * - 再剥除 :::protected{...}:::  块（无论权限，列表内容始终不含受限内容）
- * - 再从剩余文本提取 markdown 图片（最多 imagesMax 张）
- * - 最后去除图片 markdown 语法与行级组件指令、折叠空白并截断到 snippetMax 长度
- *
- * 本函数内置对截断造成的未闭合 :::protected 残余的保护。
  */
 function analyzeFirstPostContent(text, { snippetMax = 300, imagesMax = 9, sourceMax = 2000 } = {}) {
   if (!text) return { snippet: null, images: [] };
   let s = String(text);
   // 先在 JS 层截断源文本，限制后续 regex 处理开销
   if (s.length > sourceMax) s = s.substring(0, sourceMax);
-  // 剥除闭合的受限块（new 一份 regex 避免 /g 的 lastIndex 跨用污染）
-  s = s.replace(new RegExp(PROTECTED_BLOCK_PATTERN, 'gm'), '');
-  // 剥除截断导致的未闭合残余：从开标记到字符串末尾
-  s = s.replace(/:::protected\{[^}]*\}[\s\S]*$/m, '');
+  // 剥除受限块（无论权限，列表内容始终不含受限内容）
+  s = stripProtectedBlocks(s);
 
   // 提取图片 URL
   const images = [];
@@ -97,6 +97,7 @@ async function getTopicPermissions({ permission, user, topic }) {
       canEdit: false,
       canDelete: false,
       canPin: false,
+      canPinGlobal: false,
       canClose: false,
     };
   }
@@ -111,11 +112,13 @@ async function getTopicPermissions({ permission, user, topic }) {
   );
 
   if (hasDashboard) {
-    // 有后台管理权限，可以执行所有操作
+    // 无分类限制的全局管理者可设置全站置顶；仅受限于部分版块的版主仅可版块置顶
+    const managedCategories = await permission.getAllowedCategoryIds(user.id, 'dashboard.topics');
     return {
       canEdit: true,
       canDelete: true,
       canPin: true,
+      canPinGlobal: managedCategories === null,
       canClose: true,
     };
   }
@@ -129,6 +132,7 @@ async function getTopicPermissions({ permission, user, topic }) {
       canEdit: false,
       canDelete: false,
       canPin: false,
+      canPinGlobal: false,
       canClose: false,
     };
   }
@@ -148,26 +152,41 @@ async function getTopicPermissions({ permission, user, topic }) {
   };
 }
 
-// 辅助函数：获取分类及其所有子孙分类的 ID
-async function getCategoryWithDescendants(categoryId) {
-  const categoryIds = [categoryId];
-  
-  // 获取所有子分类
-  const subcategories = await db
-    .select({ id: categories.id })
-    .from(categories)
-    .where(eq(categories.parentId, categoryId));
-  
-  // 递归获取子分类的子分类
-  for (const sub of subcategories) {
-    const descendants = await getCategoryWithDescendants(sub.id);
-    categoryIds.push(...descendants);
-  }
-  
-  return categoryIds;
-}
-
 export default async function topicRoutes(fastify, options) {
+  // 浏览量聚合缓冲：避免热帖每次 GET 直接 UPDATE 触发行锁争用与 MVCC 膨胀
+  const viewCountBuffer = new Map();
+  let flushingViews = false;
+
+  const flushViewCounts = async () => {
+    if (flushingViews || viewCountBuffer.size === 0) return;
+    flushingViews = true;
+    const batch = Array.from(viewCountBuffer.entries());
+    viewCountBuffer.clear();
+    try {
+      for (const [topicId, delta] of batch) {
+        if (delta <= 0) continue;
+        await db
+          .update(topics)
+          .set({
+            viewCount: sql`${topics.viewCount} + ${delta}`,
+            updatedAt: sql`${topics.updatedAt}`,
+          })
+          .where(eq(topics.id, topicId));
+      }
+    } catch (error) {
+      fastify.log.error(error, '批量刷新话题浏览量失败');
+    } finally {
+      flushingViews = false;
+    }
+  };
+
+  const viewFlushTimer = setInterval(flushViewCounts, 15000);
+  viewFlushTimer.unref?.();
+  fastify.addHook('onClose', async () => {
+    clearInterval(viewFlushTimer);
+    await flushViewCounts();
+  });
+
   // 获取话题列表
   fastify.get(
     '/',
@@ -270,13 +289,18 @@ export default async function topicRoutes(fastify, options) {
         }
       }
 
-      // 添加搜索条件
+      // 添加搜索条件（转义通配符，不区分大小写）
       if (search && search.trim()) {
-        conditions.push(like(topics.title, `%${search.trim()}%`));
+        conditions.push(ilike(topics.title, `%${escapeLike(search.trim())}%`));
       }
 
       // 检查是否有管理分类和话题的全集权限通过穿透审核
       const canManageTopics = await fastify.permission.can(request, 'dashboard.topics', { categoryId: categoryId });
+
+      // 非管理者不允许通过 isDeleted 查询已软删话题
+      if (!canManageTopics && isDeleted === true) {
+        return reply.code(403).send({ error: '无权限查看已删除的话题' });
+      }
 
       // 是否处于后台管理上下文
       const isDashboard = dashboard && canManageTopics;
@@ -360,22 +384,19 @@ export default async function topicRoutes(fastify, options) {
         conditions.push(gt(topics.id, sinceId));
       }
 
-      // 过滤私有分类（只有管理员和版主可以看到）
-      if (!canManageTopics) {
-        conditions.push(eq(categories.isPrivate, false));
-      }
+      // 统一经 visibilityService 计算当前用户可读分类（含祖先私有继承、allowedRoleIds 角色授权、管理者与 RBAC）
+      const hierarchy = await loadCategoryHierarchy();
+      const readableCategoryIds = await getReadableCategoryIds({
+        request,
+        permission: fastify.permission,
+        includePrivateForManager: true,
+        hierarchy,
+      });
 
-      // 获取用户允许访问的分类（基于 RBAC 权限）
-      const allowedCategoryIds = await fastify.permission.getAllowedCategories(request);
-
-      // 如果有分类限制
-      if (allowedCategoryIds !== null) {
-        if (allowedCategoryIds.length === 0) {
-          // 无权访问任何分类
-          return { items: [], page: paginator.page, limit: paginator.limit, total: 0 };
-        }
-        conditions.push(inArray(topics.categoryId, allowedCategoryIds));
+      if (readableCategoryIds.length === 0) {
+        return { items: [], page: paginator.page, limit: paginator.limit, total: 0 };
       }
+      conditions.push(inArray(topics.categoryId, readableCategoryIds));
 
       // 处理标签过滤：先获取 tagRecord，后面构建 query 时使用
       let tagRecord = null;
@@ -411,9 +432,13 @@ export default async function topicRoutes(fastify, options) {
           firstPostLikeCount: sql`COALESCE(${posts.likeCount}, 0)`.mapWith(Number).as('firstPostLikeCount'),
           snippet: posts.rawContent,
           isPinned: topics.isPinned,
+          pinScope: topics.pinScope,
           isClosed: topics.isClosed,
           isDeleted: topics.isDeleted,
           approvalStatus: topics.approvalStatus,
+          acceptedPostId: topics.acceptedPostId,
+          solvedAt: topics.solvedAt,
+          slowModeSeconds: topics.slowModeSeconds,
           lastPostAt: topics.lastPostAt,
           createdAt: topics.createdAt,
           updatedAt: topics.updatedAt,
@@ -436,6 +461,12 @@ export default async function topicRoutes(fastify, options) {
         conditions.push(eq(topicTags.tagId, tagRecord.id));
       }
 
+      // 区分全局置顶与版块级置顶：首页/全局流仅置顶 pinScope='global'，版块页同时置顶版块置顶帖
+      const isGlobalFeed = !categoryId && !isDashboard;
+      const effectivePinnedExpr = isGlobalFeed
+        ? sql`(${topics.isPinned} AND ${topics.pinScope} = 'global')`
+        : topics.isPinned;
+
       // 处理 Cursor 模式下的分页 WHERE 条件
       // 游标条件独立存放，避免污染 conditions（conditions 还用于 count 查询）
       let cursorCondition = null;
@@ -443,26 +474,26 @@ export default async function topicRoutes(fastify, options) {
         const cData = paginator.cursorData;
         if (sort === 'latest' && cData.id !== undefined && cData.isPinned !== undefined && cData.lastPostAt) {
            cursorCondition = or(
-              lt(topics.isPinned, cData.isPinned),
+              lt(effectivePinnedExpr, cData.isPinned),
               and(
-                 eq(topics.isPinned, cData.isPinned),
+                 eq(effectivePinnedExpr, cData.isPinned),
                  lt(topics.lastPostAt, new Date(cData.lastPostAt))
               ),
               and(
-                 eq(topics.isPinned, cData.isPinned),
+                 eq(effectivePinnedExpr, cData.isPinned),
                  eq(topics.lastPostAt, new Date(cData.lastPostAt)),
                  lt(topics.id, cData.id)
               )
            );
         } else if (sort === 'newest' && cData.id !== undefined && cData.isPinned !== undefined && cData.createdAt) {
            cursorCondition = or(
-              lt(topics.isPinned, cData.isPinned),
+              lt(effectivePinnedExpr, cData.isPinned),
               and(
-                 eq(topics.isPinned, cData.isPinned),
+                 eq(effectivePinnedExpr, cData.isPinned),
                  lt(topics.createdAt, new Date(cData.createdAt))
               ),
               and(
-                 eq(topics.isPinned, cData.isPinned),
+                 eq(effectivePinnedExpr, cData.isPinned),
                  eq(topics.createdAt, new Date(cData.createdAt)),
                  lt(topics.id, cData.id)
               )
@@ -478,15 +509,15 @@ export default async function topicRoutes(fastify, options) {
 
       // 应用排序
       if (sort === 'latest') {
-        query = query.orderBy(desc(topics.isPinned), desc(topics.lastPostAt), desc(topics.id));
+        query = query.orderBy(desc(effectivePinnedExpr), desc(topics.lastPostAt), desc(topics.id));
       } else if (sort === 'newest') {
-        query = query.orderBy(desc(topics.isPinned), desc(topics.createdAt), desc(topics.id));
+        query = query.orderBy(desc(effectivePinnedExpr), desc(topics.createdAt), desc(topics.id));
       } else if (sort === 'popular') {
         // 受欢迎排序：综合浏览量和回复数，不考虑时间衰减
         // 人气分数 = 浏览量 * 0.3 + 回复数 * 5
         // 回复数权重更高，因为回复代表更深度的互动
         query = query.orderBy(
-          desc(topics.isPinned),
+          desc(effectivePinnedExpr),
           desc(sql`(${topics.viewCount} * 0.3 + ${topics.postCount} * 5)`)
         );
       } else if (sort === 'trending') {
@@ -494,7 +525,7 @@ export default async function topicRoutes(fastify, options) {
         // 热度分数 = (浏览量 * 0.1 + 回复数 * 2) / (天数 + 2)^1.5
         // 这样可以让新话题有更高的权重，同时考虑互动程度
         query = query.orderBy(
-          desc(topics.isPinned),
+          desc(effectivePinnedExpr),
           desc(sql`(
             (${topics.viewCount} * 0.1 + ${topics.postCount} * 2) / 
             POWER(EXTRACT(EPOCH FROM (NOW() - ${topics.createdAt})) / 86400 + 2, 1.5)
@@ -555,27 +586,61 @@ export default async function topicRoutes(fastify, options) {
         });
       }
 
-      // 批量获取当前用户对首帖的点赞状态
+      // 批量获取当前用户对首帖的点赞状态、话题阅读进度与标签
       let likedFirstPostIds = new Set();
-      if (request.user && finalResults.length > 0) {
-        const firstPostIds = finalResults
-          .map(t => t.firstPostId)
-          .filter(Boolean);
-        if (firstPostIds.length > 0) {
-          const likedRows = await db
-            .select({ postId: likes.postId })
-            .from(likes)
-            .where(
-              and(
-                eq(likes.userId, request.user.id),
-                inArray(likes.postId, firstPostIds)
-              )
-            );
-          likedFirstPostIds = new Set(likedRows.map(l => l.postId));
+      let readProgressMap = new Map();
+      let topicTagsMap = new Map();
+      if (finalResults.length > 0) {
+        const topicIds = finalResults.map((t) => t.id);
+        const firstPostIds = finalResults.map((t) => t.firstPostId).filter(Boolean);
+
+        const [likedRows, readRows, tagRows] = await Promise.all([
+          request.user && firstPostIds.length > 0
+            ? db
+                .select({ postId: likes.postId })
+                .from(likes)
+                .where(and(eq(likes.userId, request.user.id), inArray(likes.postId, firstPostIds)))
+            : Promise.resolve([]),
+          request.user
+            ? db
+                .select({
+                  topicId: topicUserReads.topicId,
+                  lastReadPostNumber: topicUserReads.lastReadPostNumber,
+                })
+                .from(topicUserReads)
+                .where(
+                  and(eq(topicUserReads.userId, request.user.id), inArray(topicUserReads.topicId, topicIds))
+                )
+            : Promise.resolve([]),
+          db
+            .select({
+              topicId: topicTags.topicId,
+              id: tags.id,
+              name: tags.name,
+              slug: tags.slug,
+            })
+            .from(topicTags)
+            .innerJoin(tags, eq(topicTags.tagId, tags.id))
+            .where(inArray(topicTags.topicId, topicIds)),
+        ]);
+
+        likedFirstPostIds = new Set(likedRows.map((l) => l.postId));
+        readProgressMap = new Map(readRows.map((r) => [r.topicId, r.lastReadPostNumber]));
+        for (const row of tagRows) {
+          if (!topicTagsMap.has(row.topicId)) topicTagsMap.set(row.topicId, []);
+          topicTagsMap.get(row.topicId).push({ id: row.id, name: row.name, slug: row.slug });
         }
       }
-      finalResults.forEach(t => {
+      finalResults.forEach((t) => {
+        if (isGlobalFeed) {
+          t.isPinned = Boolean(t.isPinned && t.pinScope === 'global');
+        }
+        t.categoryIsPrivate = hierarchy.isEffectivelyPrivate(t.categoryId);
         t.isFirstPostLiked = t.firstPostId ? likedFirstPostIds.has(t.firstPostId) : false;
+        const lastRead = readProgressMap.get(t.id) ?? null;
+        t.lastReadPostNumber = lastRead;
+        t.unreadCount = lastRead != null ? Math.max(0, (t.postCount || 1) - lastRead) : 0;
+        t.tags = topicTagsMap.get(t.id) || [];
         const { snippet, images } = analyzeFirstPostContent(t.snippet);
         t.snippet = snippet;
         t.images = images;
@@ -662,9 +727,13 @@ export default async function topicRoutes(fastify, options) {
           // 注意：likeCount 已从 topics 表移除，通过 firstPostLikeCount 获取
           postCount: topics.postCount,
           isPinned: topics.isPinned,
+          pinScope: topics.pinScope,
           isClosed: topics.isClosed,
           isDeleted: topics.isDeleted,
           approvalStatus: topics.approvalStatus,
+          acceptedPostId: topics.acceptedPostId,
+          solvedAt: topics.solvedAt,
+          slowModeSeconds: topics.slowModeSeconds,
           lastPostAt: topics.lastPostAt,
           createdAt: topics.createdAt,
           updatedAt: topics.updatedAt,
@@ -681,34 +750,31 @@ export default async function topicRoutes(fastify, options) {
 
       const isAuthor = request.user && request.user.id === topic.userId;
 
-      // 检查私有分类访问权限（版主也可以穿透私有分类查询）
-      // 在获取到 topic 包含的 categoryId 后如果需要的话重新验证一次管理分类的特权
+      // 统一经 visibilityService 校验分类访问权（含祖先私有继承、allowedRoleIds 角色授权、管理者与 RBAC topic.read）
+      const categoryAccess = await checkCategoryAccess({
+        categoryId: topic.categoryId,
+        user: request.user ?? null,
+        permission: fastify.permission,
+      });
+
       if (!canManageTopics) {
-        canManageTopics = await fastify.permission.can(request, 'dashboard.topics', { categoryId: topic.categoryId });
+        canManageTopics = categoryAccess.canManageTopics;
       }
 
-      if (topic.categoryIsPrivate && !canManageTopics) {
+      if (!categoryAccess.allowed) {
         return reply.code(404).send({ error: '话题不存在' });
       }
 
-      // 检查用户是否有权限查看该分类的话题（基于 RBAC）
-      if (!await fastify.permission.can(request, 'topic.read', { categoryId: topic.categoryId })) {
-        return reply.code(404).send({ error: '话题不存在' });
-      }
+      // 同步有效私有状态（包含祖先私有继承），供前端面包屑/徽章展示锁标识
+      topic.categoryIsPrivate = categoryAccess.effectiveIsPrivate;
 
       // 检查访问权限：待审核或已拒绝的话题只有版主或作者本人可以访问
       if (topic.approvalStatus !== 'approved' && !canManageTopics && !isAuthor) {
         return reply.code(404).send({ error: '话题不存在' });
       }
 
-      // 异步增加浏览量（不阻塞响应）
-      db.update(topics)
-        .set({ 
-          viewCount: sql`${topics.viewCount} + 1`,
-          updatedAt: sql`${topics.updatedAt}`
-        })
-        .where(eq(topics.id, id))
-        .catch(error => fastify.log.error(error, '更新浏览量失败'));
+      // 缓冲累加浏览量（每 15 秒批量落库，避免热帖行锁争用）
+      viewCountBuffer.set(id, (viewCountBuffer.get(id) || 0) + 1);
 
       // 并行获取首贴和最后回复
       const [firstPostResult, lastPostResult] = await Promise.all([
@@ -808,60 +874,59 @@ export default async function topicRoutes(fastify, options) {
 
       const isFirstPostLiked = likeResult.length > 0;
       const isBookmarked = bookmarkResult.length > 0;
-      const isSubscribed = subscriptionResult.length > 0;
+      const subscriptionRow = subscriptionResult[0] || null;
+      const subscriptionLevel = subscriptionRow?.level || 'normal';
+      const isSubscribed = subscriptionLevel === 'watching' || subscriptionLevel === 'tracking';
       const isBlockedUser = blockResult.length > 0;
 
-      // 受保护内容处理（:::protected{type="reply"} 等）
-      let topicContent = firstPost?.content || '';
-      const hasProtectedContent = PROTECTED_RE.test(topicContent);
-      PROTECTED_RE.lastIndex = 0;
-      let hasReplied = false;
+      // 并行补充：首帖表情反应、当前用户阅读进度、已采纳最佳答案摘要
+      const [reactionsMap, readRows, acceptedRows] = await Promise.all([
+        firstPost ? getReactionsByPostIds([firstPost.id], request.user?.id ?? null) : Promise.resolve(new Map()),
+        request.user
+          ? db
+              .select({ lastReadPostNumber: topicUserReads.lastReadPostNumber })
+              .from(topicUserReads)
+              .where(and(eq(topicUserReads.topicId, id), eq(topicUserReads.userId, request.user.id)))
+              .limit(1)
+          : Promise.resolve([]),
+        topic.acceptedPostId
+          ? db
+              .select({
+                id: posts.id,
+                postNumber: posts.postNumber,
+                content: posts.content,
+                createdAt: posts.createdAt,
+                userId: posts.userId,
+                username: users.username,
+                userName: users.name,
+                userAvatar: users.avatar,
+              })
+              .from(posts)
+              .innerJoin(users, eq(posts.userId, users.id))
+              .where(and(eq(posts.id, topic.acceptedPostId), eq(posts.isDeleted, false)))
+              .limit(1)
+          : Promise.resolve([]),
+      ]);
 
-      if (hasProtectedContent) {
-        // 预查询：当前用户是否在该话题下回复过（供 type="reply" 使用）
-        if (!isAuthor && !canManageTopics && request.user) {
-          const replyResult = await db.select({ id: posts.id })
-            .from(posts)
-            .where(
-              and(
-                eq(posts.topicId, id),
-                eq(posts.userId, request.user.id),
-                gt(posts.postNumber, 1),
-                eq(posts.isDeleted, false),
-                eq(posts.approvalStatus, 'approved')
-              )
-            )
-            .limit(1);
-          hasReplied = replyResult.length > 0;
-        } else if (isAuthor || canManageTopics) {
-          hasReplied = true;
-        }
+      const firstPostReactions = firstPost ? reactionsMap.get(firstPost.id) || [] : [];
+      const lastReadPostNumber = readRows[0]?.lastReadPostNumber ?? null;
+      const acceptedPost = acceptedRows[0] || null;
 
-        // 逐块判断是否有权查看，无权则替换为隐藏占位
-        topicContent = topicContent.replace(PROTECTED_RE, (match, attrsStr) => {
-          // 作者和管理员始终可见
-          if (isAuthor || canManageTopics) return match;
+      // 受保护内容处理（:::protected{type="reply"} 等），复用统一权威脱敏服务
+      const {
+        content: topicContent,
+        hasProtectedContent,
+        hasReplied,
+      } = await redactProtectedContent({
+        content: firstPost?.content || '',
+        topicId: id,
+        userId: request.user?.id ?? null,
+        isAuthor,
+        canManage: canManageTopics,
+      });
 
-          const typeMatch = attrsStr.match(/type="([^"]*)"/);
-          const type = typeMatch ? typeMatch[1] : '';
-
-          switch (type) {
-            case 'reply':
-              if (hasReplied) return match;
-              break;
-            // 未来扩展: case 'login': / case 'level': / case 'points':
-            default:
-              break;
-          }
-
-          // 未授权：替换为隐藏占位，仅保留已解析的属性
-          return `:::protected-hidden{type="${type}"}\n:::`;
-        });
-        PROTECTED_RE.lastIndex = 0;
-      }
-
-      // 排除内部字段，避免泄露给客户端
-      const { categoryIsPrivate, userIsBanned, ...safeTopicData } = topic;
+      // 排除内部字段 userIsBanned，保留 categoryIsPrivate 供前台面包屑展示私有版块锁标识
+      const { userIsBanned, ...safeTopicData } = topic;
 
       return {
         ...safeTopicData,
@@ -870,6 +935,7 @@ export default async function topicRoutes(fastify, options) {
         hasReplied,
         firstPostId: firstPost?.id,
         firstPostLikeCount: firstPost?.likeCount || 0,
+        firstPostReactions,
         // 如果被封禁则覆盖头像
         userAvatar: shouldHideUserInfo({ isBanned: userIsBanned }, canManageTopics) ? null : safeTopicData.userAvatar,
 
@@ -877,9 +943,12 @@ export default async function topicRoutes(fastify, options) {
         editCount: firstPost?.editCount || 0,
         editedAt: firstPost?.editedAt,
         lastPostNumber: lastPost?.postNumber || 1,
+        lastReadPostNumber,
+        acceptedPost,
         tags: topicTagsList,
         isBookmarked,
         isSubscribed,
+        subscriptionLevel,
         userAvatarFrame: authorInfo.avatarFrame || null,
         userBadges: authorInfo.badges || [],
         userDisplayRole: authorInfo.displayRole || null,
@@ -909,7 +978,7 @@ export default async function topicRoutes(fastify, options) {
           properties: {
             title: { type: 'string', minLength: 3, maxLength: 255 },
             categoryId: { type: 'number' },
-            content: { type: 'string', minLength: 1 },
+            content: { type: 'string', minLength: 1, maxLength: 50000 },
             tags: { type: 'array', items: { type: 'string' }, maxItems: 5 },
           },
         },
@@ -928,18 +997,20 @@ export default async function topicRoutes(fastify, options) {
         return reply.code(404).send({ error: '分类不存在' });
       }
 
+      // 检查私有分类访问权限（含祖先私有继承、allowedRoleIds 角色授权与管理者）
+      const categoryAccess = await checkCategoryAccess({
+        categoryId: category.id,
+        user: request.user ?? null,
+        permission: fastify.permission,
+      });
+      if (!categoryAccess.allowed) {
+        return reply.code(403).send({ error: '没有权限在该私有分类中发帖' });
+      }
+
       // 检查创建话题权限（带分类上下文）
       await fastify.permission.check(request, 'topic.create', {
         categoryId: category.id,
       });
-
-      // 检查私有分类权限
-      if (category.isPrivate) {
-        const canAccessPrivate = await fastify.permission.can(request, 'dashboard.topics', { categoryId: category.id });
-        if (!canAccessPrivate) {
-          return reply.code(403).send({ error: '没有权限在私有分类中发帖' });
-        }
-      }
 
       // 生成 slug，使用 5 位随机字符作为后缀，并限制总长度不超过 100
       const slug = generateSlug(title, { suffix: nanoid(5).toLowerCase(), maxLength: 100 });
@@ -974,15 +1045,16 @@ export default async function topicRoutes(fastify, options) {
         })
         .returning();
 
-      // 处理标签
+      // 处理标签（去重防止同话题重复绑定触发 23505）
       if (tagNames && tagNames.length > 0) {
         const canUseTags = await fastify.permission.can(request, 'tag.read');
         if (canUseTags) {
           const canCreateTags = await fastify.permission.can(request, 'tag.create');
-          for (const tagName of tagNames) {
-            const tagSlug = generateSlug(tagName);
+          const uniqueTagNames = [...new Set(tagNames.map((t) => String(t).trim()).filter(Boolean))];
+          const boundTagIds = new Set();
+          for (const tagName of uniqueTagNames) {
+            const tagSlug = generateSlug(tagName, { maxLength: 50 });
 
-            // 获取或创建标签（同时匹配 slug 和 name，兼容旧 slug）
             let [tag] = await db
               .select()
               .from(tags)
@@ -990,7 +1062,7 @@ export default async function topicRoutes(fastify, options) {
               .limit(1);
 
             if (!tag) {
-              if (!canCreateTags) continue; // 无创建权限，跳过不存在的标签
+              if (!canCreateTags) continue;
               [tag] = await db
                 .insert(tags)
                 .values({
@@ -999,7 +1071,7 @@ export default async function topicRoutes(fastify, options) {
                   topicCount: 1,
                 })
                 .returning();
-            } else {
+            } else if (!boundTagIds.has(tag.id)) {
               await db
                 .update(tags)
                 .set({
@@ -1009,11 +1081,13 @@ export default async function topicRoutes(fastify, options) {
                 .where(eq(tags.id, tag.id));
             }
 
-            // 关联标签与话题
-            await db.insert(topicTags).values({
-              topicId: newTopic.id,
-              tagId: tag.id,
-            });
+            if (!boundTagIds.has(tag.id)) {
+              boundTagIds.add(tag.id);
+              await db.insert(topicTags).values({
+                topicId: newTopic.id,
+                tagId: tag.id,
+              }).onConflictDoNothing();
+            }
           }
         }
       }
@@ -1032,6 +1106,21 @@ export default async function topicRoutes(fastify, options) {
       // 同步返回对象的状态，避免响应体状态陈旧
       newTopic.approvalStatus = moderation.status;
       firstPost.approvalStatus = moderation.status;
+
+      // 异步解析主帖 @mention 提及通知（仅已审核通过时发送，且校验私密分类可读权防标题泄露）
+      if (moderation.status === 'approved') {
+        dispatchMentionNotifications({
+          notification: fastify.notification,
+          content: cleanContent,
+          authorId: request.user.id,
+          authorUsername: request.user.username,
+          topicId: newTopic.id,
+          topicTitle: newTopic.title,
+          categoryId: newTopic.categoryId,
+          permission: fastify.permission,
+          postId: firstPost.id,
+        }).catch((err) => fastify.log.error(err, '发送话题 @mention 通知失败'));
+      }
 
       const requiresApproval = moderation.status === 'pending';
       const message = requiresApproval
@@ -1067,11 +1156,14 @@ export default async function topicRoutes(fastify, options) {
           type: 'object',
           properties: {
             title: { type: 'string', minLength: 3, maxLength: 255 },
-            content: { type: 'string', minLength: 1 },
+            content: { type: 'string', minLength: 1, maxLength: 50000 },
             categoryId: { type: 'number' },
             tags: { type: 'array', items: { type: 'string' }, maxItems: 5 },
             isPinned: { type: 'boolean' },
+            pinScope: { type: 'string', enum: ['global', 'category'] },
             isClosed: { type: 'boolean' },
+            slowModeSeconds: { type: 'integer', minimum: 0, maximum: 86400 },
+            editReason: { type: 'string', maxLength: 255 },
           },
         },
       },
@@ -1095,6 +1187,10 @@ export default async function topicRoutes(fastify, options) {
       });
       const isOwner = request.user.id === topic.userId;
 
+      if (topic.isDeleted && !hasDashboardAccess) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+
       if (!hasDashboardAccess && !isOwner) {
         return reply.code(403).send({ error: '没有权限编辑此话题' });
       }
@@ -1106,25 +1202,68 @@ export default async function topicRoutes(fastify, options) {
         });
       }
 
-      // 置顶话题需要 dashboard.topics 权限（版主/管理员）
-      if (request.body.isPinned !== undefined) {
+      // 变更分类时校验目标分类存在、非私有（或具管理权）且具备目标分类发帖权限
+      if (request.body.categoryId !== undefined && request.body.categoryId !== topic.categoryId) {
+        const [targetCategory] = await db
+          .select()
+          .from(categories)
+          .where(eq(categories.id, request.body.categoryId))
+          .limit(1);
+        if (!targetCategory) {
+          return reply.code(404).send({ error: '目标分类不存在' });
+        }
+        const targetAccess = await checkCategoryAccess({
+          categoryId: targetCategory.id,
+          user: request.user ?? null,
+          permission: fastify.permission,
+        });
+        if (!targetAccess.allowed) {
+          return reply.code(403).send({ error: '没有权限将话题移动到该私有分类' });
+        }
+        if (!targetAccess.isManager) {
+          await fastify.permission.check(request, 'topic.create', {
+            categoryId: targetCategory.id,
+          });
+        }
+      }
+
+      // 置顶/置顶范围/慢速模式均需要 dashboard.topics 权限（版主/管理员）
+      if (
+        request.body.isPinned !== undefined ||
+        request.body.pinScope !== undefined ||
+        request.body.slowModeSeconds !== undefined
+      ) {
         await fastify.permission.check(request, 'dashboard.topics', {
           categoryId: topic.categoryId,
         });
+
+        if (request.body.isPinned !== undefined || request.body.pinScope !== undefined) {
+          const managedCategories = await fastify.permission.getAllowedCategories(request, 'dashboard.topics');
+          const canPinGlobal = managedCategories === null;
+          if (request.body.pinScope === 'global' && !canPinGlobal) {
+            return reply.code(403).send({ error: '仅全站管理者可设置全站置顶，请选择版块置顶' });
+          }
+          if (request.body.isPinned === true && request.body.pinScope === undefined && !canPinGlobal) {
+            request.body.pinScope = 'category';
+          }
+        }
       }
 
-      // 关闭话题：版主可关闭，或作者可关闭自己的话题
-      if (request.body.isClosed !== undefined) {
-        if (!hasDashboardAccess && !isOwner) {
+      // 关闭话题：版主可关闭，或作者具备 topic.close 权限
+      if (request.body.isClosed !== undefined && !hasDashboardAccess) {
+        if (!isOwner) {
           return reply.code(403).send({ error: '没有权限关闭此话题' });
         }
+        await fastify.permission.check(request, 'topic.close', {
+          categoryId: topic.categoryId,
+        });
       }
 
       // 检查是否开启内容审核（统一读 moderation_config，含 topic 分类型开关）
       const contentModerationEnabled = await fastify.moderation.isEnabled('topic');
 
-      // 准备话题更新（排除内容和标签，它们需要特殊处理）
-      const { content, tags: tagNames, ...topicUpdates } = request.body;
+      // 准备话题更新（排除内容、标签和编辑原因，它们需要特殊处理）
+      const { content, tags: tagNames, editReason, ...topicUpdates } = request.body;
       const updates = { ...topicUpdates };
 
       // 如果标题变更，更新 slug，并限制总长度不超过 100
@@ -1137,8 +1276,8 @@ export default async function topicRoutes(fastify, options) {
       let needsReapproval = false; // 区分是已批准内容的编辑还是被拒绝内容的重新提交
       const previousStatus = topic.approvalStatus;
 
-      // 如果内容审核开启，且编辑者是普通用户（非管理员）
-      if (contentModerationEnabled && isOwner && !request.user.isAdmin) {
+      // 如果内容审核开启，且编辑者不具备该分类的 dashboard.topics 管理权限
+      if (contentModerationEnabled && isOwner && !hasDashboardAccess) {
         // 编辑标题或内容时，需要重新审核
         if (request.body.title || content !== undefined) {
           // 已批准的内容编辑后需要重新审核
@@ -1178,6 +1317,18 @@ export default async function topicRoutes(fastify, options) {
           const afterPolls = await bindPollsToTopic(id, content, topic.userId);
           const afterLotteries = await bindLotteriesToTopic(id, afterPolls, topic.userId);
           const cleanContent = await bindAttachmentsToTopic(id, afterLotteries, topic.userId);
+
+          // 记录首帖编辑历史快照（含标题与正文变更）
+          await recordPostRevision({
+            postId: firstPost.id,
+            topicId: id,
+            editorId: request.user.id,
+            previousTitle: topic.title,
+            newTitle: request.body.title || topic.title,
+            previousContent: firstPost.content,
+            newContent: cleanContent,
+            reason: editReason || null,
+          }).catch((revErr) => fastify.log.error(revErr, '记录话题编辑历史失败'));
 
           const postUpdates = {
             content: cleanContent,
@@ -1252,16 +1403,18 @@ export default async function topicRoutes(fastify, options) {
             for (const tagId of currentTagIds) {
               await db
                 .update(tags)
-                .set({ topicCount: sql`${tags.topicCount} - 1` })
+                .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
                 .where(eq(tags.id, tagId));
             }
           }
 
-          // 添加新标签
+          // 添加新标签（去重防止 23505）
           if (tagNames.length > 0) {
             const canCreateTags = await fastify.permission.can(request, 'tag.create');
-            for (const tagName of tagNames) {
-              const tagSlug = generateSlug(tagName);
+            const uniqueTagNames = [...new Set(tagNames.map((t) => String(t).trim()).filter(Boolean))];
+            const boundTagIds = new Set();
+            for (const tagName of uniqueTagNames) {
+              const tagSlug = generateSlug(tagName, { maxLength: 50 });
 
               // 获取或创建标签（同时匹配 slug 和 name，兼容旧 slug）
               let [tag] = await db
@@ -1280,7 +1433,7 @@ export default async function topicRoutes(fastify, options) {
                     topicCount: 1,
                   })
                   .returning();
-              } else {
+              } else if (!boundTagIds.has(tag.id)) {
                 await db
                   .update(tags)
                   .set({
@@ -1290,11 +1443,13 @@ export default async function topicRoutes(fastify, options) {
                   .where(eq(tags.id, tag.id));
               }
 
-              // 关联标签与话题
-              await db.insert(topicTags).values({
-                topicId: id,
-                tagId: tag.id,
-              });
+              if (!boundTagIds.has(tag.id)) {
+                boundTagIds.add(tag.id);
+                await db.insert(topicTags).values({
+                  topicId: id,
+                  tagId: tag.id,
+                }).onConflictDoNothing();
+              }
             }
           }
         }
@@ -1351,42 +1506,54 @@ export default async function topicRoutes(fastify, options) {
         return reply.code(403).send({ error: '没有彻底删除的权限' });
       }
 
-      // 查询所有待删除的话题
+      // 查询所有待删除的话题（含 categoryId 与 isDeleted 用于作用域校验与标签计数修正）
       const topicList = await db
-        .select({ id: topics.id })
+        .select({ id: topics.id, categoryId: topics.categoryId, isDeleted: topics.isDeleted })
         .from(topics)
         .where(inArray(topics.id, ids));
 
-      const existingIds = topicList.map((t) => t.id);
-
-      if (existingIds.length === 0) {
+      if (topicList.length === 0) {
         return reply.code(404).send({ error: '未找到任何话题' });
       }
 
+      // 校验分类作用域：版块级版主不可越权删除其他版块话题
+      const allowedCategoryIds = await fastify.permission.getAllowedCategories(request, 'dashboard.topics');
+      if (allowedCategoryIds !== null) {
+        const allowedSet = new Set(allowedCategoryIds);
+        const unauthorized = topicList.some((t) => !allowedSet.has(t.categoryId));
+        if (unauthorized) {
+          return reply.code(403).send({ error: '包含您无权管理的分类下的话题' });
+        }
+      }
+
+      const existingIds = topicList.map((t) => t.id);
+      const activeIds = topicList.filter((t) => !t.isDeleted).map((t) => t.id);
+
       if (permanent) {
-        // 附件必须在删话题之前清：topic_attachments.topic_id 是 CASCADE，
-        // 话题一没组行就跟着没了，files 行与存储对象再也无从反查。
-        // 存储删除本就无法纳入事务，故放在事务外先行。
+        // 先退还待开奖抽奖的冻结积分并清理附件文件
+        await refundPendingLotteriesByTopicIds(existingIds, fastify.ledger);
         await deleteAttachmentsByTopicIds(existingIds, fastify.storage);
 
         // 彻底删除（事务保护）
         await db.transaction(async (tx) => {
-          // 1. 获取并减少标签计数
-          const relatedTags = await tx
-            .select({ tagId: topicTags.tagId })
-            .from(topicTags)
-            .where(inArray(topicTags.topicId, existingIds));
+          // 1. 仅对尚未软删的话题减少标签计数（已软删的话题在软删时已扣减）
+          if (activeIds.length > 0) {
+            const relatedTags = await tx
+              .select({ tagId: topicTags.tagId })
+              .from(topicTags)
+              .where(inArray(topicTags.topicId, activeIds));
 
-          if (relatedTags.length > 0) {
-            const tagCountMap = {};
-            for (const t of relatedTags) {
-              tagCountMap[t.tagId] = (tagCountMap[t.tagId] || 0) + 1;
-            }
-            for (const [tagId, tagCount] of Object.entries(tagCountMap)) {
-              await tx
-                .update(tags)
-                .set({ topicCount: sql`${tags.topicCount} - ${tagCount}` })
-                .where(eq(tags.id, Number(tagId)));
+            if (relatedTags.length > 0) {
+              const tagCountMap = {};
+              for (const t of relatedTags) {
+                tagCountMap[t.tagId] = (tagCountMap[t.tagId] || 0) + 1;
+              }
+              for (const [tagId, tagCount] of Object.entries(tagCountMap)) {
+                await tx
+                  .update(tags)
+                  .set({ topicCount: sql`GREATEST(${tags.topicCount} - ${tagCount}, 0)` })
+                  .where(eq(tags.id, Number(tagId)));
+              }
             }
           }
 
@@ -1400,17 +1567,101 @@ export default async function topicRoutes(fastify, options) {
           await tx.delete(topics).where(inArray(topics.id, existingIds));
         });
       } else {
-        // 逻辑删除
-        await db
-          .update(topics)
-          .set({ isDeleted: true })
-          .where(inArray(topics.id, existingIds));
+        // 逻辑删除并同步扣减标签计数
+        await db.transaction(async (tx) => {
+          if (activeIds.length > 0) {
+            await tx
+              .update(topics)
+              .set({ isDeleted: true })
+              .where(inArray(topics.id, activeIds));
+
+            const relatedTags = await tx
+              .select({ tagId: topicTags.tagId })
+              .from(topicTags)
+              .where(inArray(topicTags.topicId, activeIds));
+
+            const tagCountMap = {};
+            for (const t of relatedTags) {
+              tagCountMap[t.tagId] = (tagCountMap[t.tagId] || 0) + 1;
+            }
+            for (const [tagId, tagCount] of Object.entries(tagCountMap)) {
+              await tx
+                .update(tags)
+                .set({ topicCount: sql`GREATEST(${tags.topicCount} - ${tagCount}, 0)` })
+                .where(eq(tags.id, Number(tagId)));
+            }
+          }
+        });
       }
 
       return {
         message: permanent ? '话题已批量彻底删除' : '话题已批量删除',
         count: existingIds.length,
       };
+    }
+  );
+
+  // 恢复已软删除的话题（仅具备 dashboard.topics 权限）
+  fastify.post(
+    '/:id/restore',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        tags: ['topics'],
+        description: '恢复已软删除的话题（需要 dashboard.topics 权限）',
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'number' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+      const [topic] = await db
+        .select({ id: topics.id, categoryId: topics.categoryId, isDeleted: topics.isDeleted })
+        .from(topics)
+        .where(eq(topics.id, id))
+        .limit(1);
+
+      if (!topic) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+
+      await fastify.permission.check(request, 'dashboard.topics', {
+        categoryId: topic.categoryId,
+      });
+
+      if (!topic.isDeleted) {
+        return { message: '话题未处于删除状态' };
+      }
+
+      await db.transaction(async (tx) => {
+        const restored = await tx
+          .update(topics)
+          .set({ isDeleted: false })
+          .where(and(eq(topics.id, id), eq(topics.isDeleted, true)))
+          .returning({ id: topics.id });
+
+        if (restored.length > 0) {
+          const relatedTags = await tx
+            .select({ tagId: topicTags.tagId })
+            .from(topicTags)
+            .where(eq(topicTags.topicId, id));
+
+          for (const t of relatedTags) {
+            await tx
+              .update(tags)
+              .set({ topicCount: sql`${tags.topicCount} + 1` })
+              .where(eq(tags.id, t.tagId));
+          }
+        }
+      });
+
+      return { message: '话题已恢复' };
     }
   );
 
@@ -1484,43 +1735,56 @@ export default async function topicRoutes(fastify, options) {
       }
 
       if (permanent) {
-        // 彻底删除 - 从数据库中移除
-
-        // 0. 先清附件：topic_attachments.topic_id 是 CASCADE，话题一删组行就没了，
-        //    files 行与存储对象再也无从反查，只会变成永久孤儿
+        // 彻底删除：先退还待开奖抽奖冻结积分、清理附件存储对象，再在事务内删除 DB 数据
+        await refundPendingLotteriesByTopicIds(id, fastify.ledger);
         await deleteAttachmentsByTopicIds(id, fastify.storage);
 
-        // 1. 获取关联的标签并减少话题计数
-        const currentTags = await db
-          .select({ tagId: topicTags.tagId })
-          .from(topicTags)
-          .where(eq(topicTags.topicId, id));
-          
-        if (currentTags.length > 0) {
-           for (const t of currentTags) {
-             await db
-               .update(tags)
-               .set({ topicCount: sql`${tags.topicCount} - 1` })
-               .where(eq(tags.id, t.tagId));
-           }
-        }
+        await db.transaction(async (tx) => {
+          if (!topic.isDeleted) {
+            const currentTags = await tx
+              .select({ tagId: topicTags.tagId })
+              .from(topicTags)
+              .where(eq(topicTags.topicId, id));
 
-        // 2. 删除相关数据
-        await db.delete(topicTags).where(eq(topicTags.topicId, id));
-        await db.delete(bookmarks).where(eq(bookmarks.topicId, id));
-        await db.delete(subscriptions).where(eq(subscriptions.topicId, id));
-        await db.delete(posts).where(eq(posts.topicId, id));
+            for (const t of currentTags) {
+              await tx
+                .update(tags)
+                .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
+                .where(eq(tags.id, t.tagId));
+            }
+          }
 
-        // 然后删除话题
-        await db.delete(topics).where(eq(topics.id, id));
+          await tx.delete(topicTags).where(eq(topicTags.topicId, id));
+          await tx.delete(bookmarks).where(eq(bookmarks.topicId, id));
+          await tx.delete(subscriptions).where(eq(subscriptions.topicId, id));
+          await tx.delete(posts).where(eq(posts.topicId, id));
+          await tx.delete(topics).where(eq(topics.id, id));
+        });
 
         return { message: '话题已彻底删除' };
       } else {
-        // 逻辑删除
-        await db
-          .update(topics)
-          .set({ isDeleted: true })
-          .where(eq(topics.id, id));
+        // 逻辑删除（同步扣减标签计数，防重复扣减）
+        await db.transaction(async (tx) => {
+          const updated = await tx
+            .update(topics)
+            .set({ isDeleted: true })
+            .where(and(eq(topics.id, id), eq(topics.isDeleted, false)))
+            .returning({ id: topics.id });
+
+          if (updated.length > 0) {
+            const currentTags = await tx
+              .select({ tagId: topicTags.tagId })
+              .from(topicTags)
+              .where(eq(topicTags.topicId, id));
+
+            for (const t of currentTags) {
+              await tx
+                .update(tags)
+                .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
+                .where(eq(tags.id, t.tagId));
+            }
+          }
+        });
 
         return { message: '话题删除成功' };
       }
@@ -1548,33 +1812,26 @@ export default async function topicRoutes(fastify, options) {
     async (request, reply) => {
       const { id } = request.params;
 
-      const [topic] = await db
-        .select()
-        .from(topics)
-        .where(eq(topics.id, id))
-        .limit(1);
-
-      if (!topic) {
+      const { visible } = await checkTopicVisibility({
+        topicId: id,
+        user: request.user,
+        permission: fastify.permission,
+      });
+      if (!visible) {
         return reply.code(404).send({ error: '话题不存在' });
       }
 
-      // 检查是否已收藏
-      const [existing] = await db
-        .select()
-        .from(bookmarks)
-        .where(
-          and(eq(bookmarks.userId, request.user.id), eq(bookmarks.topicId, id))
-        )
-        .limit(1);
-
-      if (existing) {
-        return reply.code(400).send({ error: '话题已收藏' });
+      try {
+        await db.insert(bookmarks).values({
+          userId: request.user.id,
+          topicId: id,
+        });
+      } catch (err) {
+        if (err.code === '23505' || err.cause?.code === '23505') {
+          return reply.code(400).send({ error: '话题已收藏' });
+        }
+        throw err;
       }
-
-      await db.insert(bookmarks).values({
-        userId: request.user.id,
-        topicId: id,
-      });
 
       return { message: '收藏成功' };
     }
@@ -1632,38 +1889,26 @@ export default async function topicRoutes(fastify, options) {
     async (request, reply) => {
       const { id } = request.params;
 
-      const [topic] = await db
-        .select()
-        .from(topics)
-        .where(eq(topics.id, id))
-        .limit(1);
-
-      if (!topic) {
+      const { visible } = await checkTopicVisibility({
+        topicId: id,
+        user: request.user,
+        permission: fastify.permission,
+      });
+      if (!visible) {
         return reply.code(404).send({ error: '话题不存在' });
       }
 
-      // 检查是否已订阅
-      const [existing] = await db
-        .select()
-        .from(subscriptions)
-        .where(
-          and(
-            eq(subscriptions.userId, request.user.id),
-            eq(subscriptions.topicId, id)
-          )
-        )
-        .limit(1);
-
-      if (existing) {
-        return reply
-          .code(400)
-          .send({ error: '已订阅该话题' });
+      try {
+        await db.insert(subscriptions).values({
+          userId: request.user.id,
+          topicId: id,
+        });
+      } catch (err) {
+        if (err.code === '23505' || err.cause?.code === '23505') {
+          return reply.code(400).send({ error: '已订阅该话题' });
+        }
+        throw err;
       }
-
-      await db.insert(subscriptions).values({
-        userId: request.user.id,
-        topicId: id,
-      });
 
       return { message: '订阅成功' };
     }
@@ -1700,6 +1945,429 @@ export default async function topicRoutes(fastify, options) {
         );
 
       return { message: '取消订阅成功' };
+    }
+  );
+
+  // 设置 4 级关注状态（watching | tracking | normal | muted）
+  fastify.put(
+    '/:id/subscription',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        tags: ['topics'],
+        description: '设置话题 4 级关注状态（watching / tracking / normal / muted）',
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'number' } },
+        },
+        body: {
+          type: 'object',
+          required: ['level'],
+          properties: {
+            level: { type: 'string', enum: ['watching', 'tracking', 'normal', 'muted'] },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+      const { level } = request.body;
+
+      const { visible } = await checkTopicVisibility({
+        topicId: id,
+        user: request.user,
+        permission: fastify.permission,
+      });
+      if (!visible) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+
+      if (level === 'normal') {
+        await db
+          .delete(subscriptions)
+          .where(and(eq(subscriptions.userId, request.user.id), eq(subscriptions.topicId, id)));
+      } else {
+        await db
+          .insert(subscriptions)
+          .values({ userId: request.user.id, topicId: id, level })
+          .onConflictDoUpdate({
+            target: [subscriptions.userId, subscriptions.topicId],
+            set: { level },
+          });
+      }
+
+      return { level, isSubscribed: level === 'watching' || level === 'tracking' };
+    }
+  );
+
+  // 上报阅读进度（单调递增 lastReadPostNumber）
+  fastify.post(
+    '/:id/read',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        tags: ['topics'],
+        description: '上报用户在该话题的已读最大楼层号',
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'number' } },
+        },
+        body: {
+          type: 'object',
+          required: ['lastReadPostNumber'],
+          properties: {
+            lastReadPostNumber: { type: 'integer', minimum: 1 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+      const { lastReadPostNumber } = request.body;
+
+      const { visible } = await checkTopicVisibility({
+        topicId: id,
+        user: request.user,
+        permission: fastify.permission,
+      });
+      if (!visible) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+
+      const now = new Date();
+      await db
+        .insert(topicUserReads)
+        .values({
+          topicId: id,
+          userId: request.user.id,
+          lastReadPostNumber,
+          lastReadAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [topicUserReads.topicId, topicUserReads.userId],
+          set: {
+            lastReadPostNumber: sql`GREATEST(${topicUserReads.lastReadPostNumber}, ${lastReadPostNumber})`,
+            lastReadAt: now,
+          },
+        });
+
+      return { success: true };
+    }
+  );
+
+  // Q&A：采纳最佳答案
+  fastify.post(
+    '/:id/accept-answer',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        tags: ['topics'],
+        description: '将指定回复标记为话题最佳答案（楼主或版主/管理员）',
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'number' } },
+        },
+        body: {
+          type: 'object',
+          required: ['postId'],
+          properties: { postId: { type: 'number' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+      const { postId } = request.body;
+
+      const { visible, isAuthor, canManage } = await checkTopicVisibility({
+        topicId: id,
+        user: request.user,
+        permission: fastify.permission,
+      });
+      if (!visible) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+      if (!isAuthor && !canManage) {
+        return reply.code(403).send({ error: '仅楼主或版主可采纳最佳答案' });
+      }
+
+      const [targetPost] = await db
+        .select({
+          id: posts.id,
+          topicId: posts.topicId,
+          postNumber: posts.postNumber,
+          isDeleted: posts.isDeleted,
+          approvalStatus: posts.approvalStatus,
+        })
+        .from(posts)
+        .where(eq(posts.id, postId))
+        .limit(1);
+
+      if (
+        !targetPost ||
+        targetPost.topicId !== id ||
+        targetPost.postNumber <= 1 ||
+        targetPost.isDeleted ||
+        targetPost.approvalStatus !== 'approved'
+      ) {
+        return reply.code(400).send({ error: '该回复无法被设为最佳答案' });
+      }
+
+      const solvedAt = new Date();
+      await db
+        .update(topics)
+        .set({ acceptedPostId: postId, solvedAt })
+        .where(eq(topics.id, id));
+
+      publishTopicEvent(id, 'solution_updated', { acceptedPostId: postId, solvedAt });
+
+      return { acceptedPostId: postId, solvedAt };
+    }
+  );
+
+  // Q&A：取消最佳答案
+  fastify.delete(
+    '/:id/accept-answer',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        tags: ['topics'],
+        description: '取消话题的最佳答案标记（楼主或版主/管理员）',
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'number' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+
+      const { visible, isAuthor, canManage } = await checkTopicVisibility({
+        topicId: id,
+        user: request.user,
+        permission: fastify.permission,
+      });
+      if (!visible) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+      if (!isAuthor && !canManage) {
+        return reply.code(403).send({ error: '仅楼主或版主可取消最佳答案' });
+      }
+
+      await db
+        .update(topics)
+        .set({ acceptedPostId: null, solvedAt: null })
+        .where(eq(topics.id, id));
+
+      publishTopicEvent(id, 'solution_updated', { acceptedPostId: null, solvedAt: null });
+
+      return { acceptedPostId: null, solvedAt: null };
+    }
+  );
+
+  // 合并话题（将源话题全部回复合并到目标话题并关闭源话题，仅版主/管理员）
+  fastify.post(
+    '/:id/merge',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        tags: ['topics'],
+        description: '将当前话题的所有回复合并到目标话题（需要两个版块的 dashboard.topics 权限）',
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'number' } },
+        },
+        body: {
+          type: 'object',
+          required: ['targetTopicId'],
+          properties: { targetTopicId: { type: 'number' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const sourceId = request.params.id;
+      const { targetTopicId } = request.body;
+
+      if (sourceId === targetTopicId) {
+        return reply.code(400).send({ error: '不能将话题合并到自身' });
+      }
+
+      const [sourceTopic] = await db.select().from(topics).where(eq(topics.id, sourceId)).limit(1);
+      const [targetTopic] = await db.select().from(topics).where(eq(topics.id, targetTopicId)).limit(1);
+
+      if (!sourceTopic || sourceTopic.isDeleted || !targetTopic || targetTopic.isDeleted) {
+        return reply.code(404).send({ error: '源话题或目标话题不存在' });
+      }
+
+      await fastify.permission.check(request, 'dashboard.topics', { categoryId: sourceTopic.categoryId });
+      await fastify.permission.check(request, 'dashboard.topics', { categoryId: targetTopic.categoryId });
+
+      const movedCount = await db.transaction(async (tx) => {
+        const [lowId, highId] = sourceId < targetTopicId ? [sourceId, targetTopicId] : [targetTopicId, sourceId];
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(7001, ${lowId}::int)`);
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(7001, ${highId}::int)`);
+
+        const sourceReplies = await tx
+          .select({ id: posts.id, createdAt: posts.createdAt, userId: posts.userId })
+          .from(posts)
+          .where(and(eq(posts.topicId, sourceId), gt(posts.postNumber, 1), eq(posts.isDeleted, false)))
+          .orderBy(posts.postNumber);
+
+        const [{ maxPostNumber }] = await tx
+          .select({ maxPostNumber: sql`COALESCE(MAX(${posts.postNumber}), 1)` })
+          .from(posts)
+          .where(eq(posts.topicId, targetTopicId));
+
+        let nextNumber = Number(maxPostNumber);
+        for (const r of sourceReplies) {
+          nextNumber += 1;
+          await tx
+            .update(posts)
+            .set({ topicId: targetTopicId, postNumber: nextNumber, replyToPostId: null })
+            .where(eq(posts.id, r.id));
+        }
+
+        if (sourceReplies.length > 0) {
+          // 按目标话题现有最新活动时间对比，避免合并旧帖时导致目标帖 lastPostAt 回退
+          const [latestTargetPost] = await tx
+            .select({ createdAt: posts.createdAt, userId: posts.userId })
+            .from(posts)
+            .where(and(eq(posts.topicId, targetTopicId), eq(posts.isDeleted, false)))
+            .orderBy(desc(posts.createdAt), desc(posts.id))
+            .limit(1);
+
+          await tx
+            .update(topics)
+            .set({
+              postCount: sql`${topics.postCount} + ${sourceReplies.length}`,
+              ...(latestTargetPost
+                ? {
+                    lastPostAt: latestTargetPost.createdAt,
+                    lastPostUserId: latestTargetPost.userId,
+                  }
+                : {}),
+            })
+            .where(eq(topics.id, targetTopicId));
+        }
+
+        const [sourceFirstPost] = await tx
+          .select({ createdAt: posts.createdAt, userId: posts.userId })
+          .from(posts)
+          .where(and(eq(posts.topicId, sourceId), eq(posts.postNumber, 1)))
+          .limit(1);
+
+        await tx
+          .update(topics)
+          .set({
+            isClosed: true,
+            postCount: 1,
+            acceptedPostId: null,
+            solvedAt: null,
+            ...(sourceFirstPost
+              ? {
+                  lastPostAt: sourceFirstPost.createdAt,
+                  lastPostUserId: sourceFirstPost.userId,
+                }
+              : {}),
+          })
+          .where(eq(topics.id, sourceId));
+
+        return sourceReplies.length;
+      });
+
+      if (fastify.oplog) {
+        await fastify.oplog.add({
+          action: 'topic_merge',
+          targetType: 'topic',
+          targetId: sourceId,
+          moderatorId: request.user.id,
+          metadata: { targetTopicId, movedCount },
+          ip: request.ip,
+          targetLabel: `${sourceTopic.title} → #${targetTopicId}`,
+        }).catch(() => {});
+      }
+
+      return { message: `已将 ${movedCount} 条回复合并至话题 #${targetTopicId}`, movedCount, targetTopicId };
+    }
+  );
+
+  // 实时 SSE 事件流（新回复、最佳答案、表情反应实时推送）
+  fastify.get(
+    '/:id/stream',
+    {
+      preHandler: [fastify.optionalAuth],
+      schema: {
+        tags: ['topics'],
+        description: '订阅话题实时事件流（SSE）',
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: { id: { type: 'number' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params;
+
+      const { visible } = await checkTopicVisibility({
+        topicId: id,
+        user: request.user ?? null,
+        permission: fastify.permission,
+      });
+      if (!visible) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+
+      // reply.hijack() 会跳过 Fastify 响应钩子，需手动保留 CORS 头以支持前后端分域部署
+      const existingHeaders = reply.getHeaders();
+      const corsHeaders = {};
+      for (const key of ['access-control-allow-origin', 'access-control-allow-credentials', 'vary']) {
+        if (existingHeaders[key] !== undefined) {
+          corsHeaders[key] = existingHeaders[key];
+        }
+      }
+
+      reply.hijack();
+      const raw = reply.raw;
+      raw.writeHead(200, {
+        ...corsHeaders,
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+      raw.write(`event: connected\ndata: ${JSON.stringify({ topicId: id })}\n\n`);
+
+      const unsubscribe = subscribeTopicStream(id, ({ event, data }) => {
+        if (!raw.writableEnded) {
+          raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        }
+      });
+
+      const heartbeat = setInterval(() => {
+        if (!raw.writableEnded) {
+          raw.write(': heartbeat\n\n');
+        }
+      }, 25000);
+      heartbeat.unref?.();
+
+      const cleanup = () => {
+        clearInterval(heartbeat);
+        unsubscribe();
+        if (!raw.writableEnded) raw.end();
+      };
+
+      request.raw.on('close', cleanup);
+      request.raw.on('aborted', cleanup);
     }
   );
 }

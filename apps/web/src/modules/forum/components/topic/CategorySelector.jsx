@@ -1,72 +1,75 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
-import TreeSelect from '@/components/common/TreeSelect';
+import { useState, useEffect, useMemo, useCallback } from 'react';
+import { Check, ChevronsUpDown, Loader2, AlertCircle, RotateCw, Lock } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command';
 import { categoryApi } from '@/lib/api';
-import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
 
 /**
- * 分类选择器组件 - 支持树型展示
- * @param {Object} props
- * @param {string|number} props.value - 当前选中的分类 ID
- * @param {Function} props.onChange - 选择变化回调
- * @param {string} props.placeholder - 占位符文本
- * @param {boolean} props.disabled - 是否禁用
- * @param {number} props.excludeId - 排除的分类 ID（用于编辑时排除自己）
- * @param {boolean} props.onlyTopLevel - 只显示顶级分类
- * @param {boolean} props.featuredFirst - 精选分类优先排列（与导航侧栏一致）
- * @param {string} props.className - 自定义样式类
+ * 版块/分类可搜索树形选择器（Combobox）
+ * - 支持按版块名、父版块名、slug 与描述实时搜索
+ * - 选中子版块时展示完整「父版块 / 子版块」路径，避免同名子版块歧义
+ * - 选项内展示圆点色标与版块一句话简介，限制深层级缩进防止窄栏裁切
+ * - 支持 allowClear 控制是否显示清空项（发帖必填传 false，搜索/父分类选填传 true）
  */
 export default function CategorySelector({
   value,
   onChange,
-  placeholder = '选择分类',
+  placeholder = '选择版块',
   disabled = false,
   excludeId = null,
   onlyTopLevel = false,
   featuredFirst = false,
+  allowClear = true,
   className = '',
 }) {
+  const [open, setOpen] = useState(false);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
 
-  useEffect(() => {
-    fetchCategories();
-  }, []);
-
-  const fetchCategories = async () => {
+  const fetchCategories = useCallback(async () => {
+    setLoading(true);
+    setError(false);
     try {
       const data = await categoryApi.getAll();
-      setCategories(data || []);
+      setCategories(Array.isArray(data) ? data : []);
     } catch (err) {
-      console.error('获取分类列表失败:', err);
-      toast.error('获取分类列表失败');
+      console.error('获取版块列表失败:', err);
+      setError(true);
       setCategories([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  // 将扁平 API 数据转换为 TreeSelect 需要的嵌套结构
-  const treeData = useMemo(() => {
-    if (!categories || categories.length === 0) return [];
-    
-    // 1. 构建 ID -> Node 映射 和 ParentID -> Children 映射
+  useEffect(() => {
+    fetchCategories();
+  }, [fetchCategories]);
+
+  // 构树并展平为带层级与完整祖先路径的列表
+  const flattenedCategories = useMemo(() => {
+    if (!categories.length) return [];
+
     const categoryMap = new Map();
     const childrenMap = new Map();
 
-    // 初始化映射
-    categories.forEach(cat => {
-      // 转换为 TreeSelect 标准格式 { label, value, children, ...original }
-      const node = {
-        value: cat.id,
-        label: cat.name,
-        children: [],
-        ...cat // 保留颜色图标等原始数据
-      };
-      
-      categoryMap.set(cat.id, node);
-      
+    categories.forEach((cat) => {
+      categoryMap.set(cat.id, cat);
       const pId = cat.parentId || null;
       if (!childrenMap.has(pId)) {
         childrenMap.set(pId, []);
@@ -74,13 +77,8 @@ export default function CategorySelector({
       childrenMap.get(pId).push(cat.id);
     });
 
-    // 2. 递归构建树
-    const buildTree = (parentId) => {
-      const childIds = childrenMap.get(parentId);
-      if (!childIds) return [];
-
-      // 排序: featuredFirst ? (精选优先 → position → name) : (position → name)
-      const sortedIds = childIds.sort((aId, bId) => {
+    const sortIds = (ids) =>
+      [...ids].sort((aId, bId) => {
         const a = categoryMap.get(aId);
         const b = categoryMap.get(bId);
         if (featuredFirst) {
@@ -88,73 +86,232 @@ export default function CategorySelector({
           const bFeatured = b.isFeatured ? 0 : 1;
           if (aFeatured !== bFeatured) return aFeatured - bFeatured;
         }
-        if (a.position !== b.position) {
+        if ((a.position || 0) !== (b.position || 0)) {
           return (a.position || 0) - (b.position || 0);
         }
         return (a.name || '').localeCompare(b.name || '');
       });
 
-      return sortedIds
-        .map(id => {
-           const node = categoryMap.get(id);
-           
-           // 处理排除逻辑 (如果是被排除的节点，返回 null，最后 filter 掉)
-           if (excludeId && (node.value === excludeId || Number(node.value) === Number(excludeId))) {
-             return null;
-           }
+    const result = [];
+    const visited = new Set();
 
-           const children = buildTree(id);
-           
-           // 处理 onlyTopLevel 逻辑 (如果有子节点但 onlyTopLevel=true，则清空子节点)
-           if (onlyTopLevel) {
-             node.children = [];
-           } else {
-             node.children = children;
-           }
-           
-           return node;
-        })
-        .filter(Boolean); // 过滤掉 null
+    const traverse = (parentId, level, ancestors) => {
+      const ids = childrenMap.get(parentId);
+      if (!ids) return;
+
+      for (const id of sortIds(ids)) {
+        if (visited.has(id)) continue;
+        // 排除指定节点及其整棵子树（避免把子分类选为自己的父分类）
+        if (excludeId != null && Number(id) === Number(excludeId)) continue;
+
+        visited.add(id);
+        const cat = categoryMap.get(id);
+        const pathNames = [...ancestors, cat.name];
+        const pathLabel = pathNames.join(' / ');
+
+        result.push({
+          ...cat,
+          level,
+          ancestors,
+          pathLabel,
+          searchValue: `${cat.name} ${cat.slug || ''} ${pathLabel} ${cat.description || ''}`.toLowerCase(),
+        });
+
+        if (!onlyTopLevel) {
+          traverse(id, level + 1, pathNames);
+        }
+      }
     };
 
-    // 从根节点开始构建
-    return buildTree(null);
-
+    traverse(null, 0, []);
+    return result;
   }, [categories, excludeId, onlyTopLevel, featuredFirst]);
 
+  const selectedCategory = useMemo(() => {
+    if (value === null || value === undefined || value === '') return null;
+    return flattenedCategories.find((cat) => String(cat.id) === String(value)) || null;
+  }, [flattenedCategories, value]);
+
+  if (loading) {
+    return (
+      <div
+        className={cn(
+          'flex h-9 w-full items-center gap-2 rounded-md border border-input bg-background px-3 text-xs text-muted-foreground',
+          className
+        )}
+      >
+        <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+        <span>加载版块...</span>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div
+        className={cn(
+          'flex h-9 w-full items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 text-xs text-destructive',
+          className
+        )}
+      >
+        <span className="inline-flex items-center gap-1.5 truncate">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          版块加载失败
+        </span>
+        <button
+          type="button"
+          onClick={fetchCategories}
+          className="inline-flex items-center gap-1 font-medium hover:underline shrink-0 cursor-pointer"
+        >
+          <RotateCw className="h-3 w-3" />
+          重试
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <TreeSelect
-      items={treeData}
-      loading={loading}
-      value={value ? Number(value) : null}
-      onChange={onChange}
-      placeholder={placeholder}
-      disabled={disabled}
-      className={className}
-      // 自定义选项渲染
-      renderOption={(option) => (
-        <>
-          {option.color && (
-            <div
-              className="h-3 w-3 rounded-sm shrink-0"
-              style={{ backgroundColor: option.color }}
-            />
+    <Popover open={open} onOpenChange={setOpen} modal={true}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          disabled={disabled}
+          className={cn(
+            'w-full justify-between h-9 px-3 font-normal text-left',
+            !selectedCategory && 'text-muted-foreground',
+            className
           )}
-          <span>{option.label}</span>
-        </>
-      )}
-      // 自定义选中值渲染
-      renderSelected={(option) => (
-         <div className="flex items-center gap-2">
-           {option.color && (
-             <div
-               className="h-3 w-3 rounded-sm shrink-0"
-               style={{ backgroundColor: option.color }}
-             />
-           )}
-           <span className="truncate">{option.label}</span>
-         </div>
-      )}
-    />
+        >
+          {selectedCategory ? (
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0 bg-primary/70"
+                style={
+                  selectedCategory.color
+                    ? { backgroundColor: selectedCategory.color }
+                    : undefined
+                }
+              />
+              <span className="truncate text-sm">
+                {selectedCategory.ancestors.length > 0 && (
+                  <span className="text-muted-foreground font-normal">
+                    {selectedCategory.ancestors.join(' / ')} /{' '}
+                  </span>
+                )}
+                <span className="font-medium text-foreground">{selectedCategory.name}</span>
+              </span>
+              {(selectedCategory.isPrivate || selectedCategory.effectiveIsPrivate) && (
+                <Lock className="h-3.5 w-3.5 text-muted-foreground shrink-0" title="私有版块" />
+              )}
+            </div>
+          ) : (
+            <span className="truncate text-sm">{placeholder}</span>
+          )}
+          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+        </Button>
+      </PopoverTrigger>
+
+      <PopoverContent
+        align="start"
+        className="w-(--radix-popover-trigger-width) min-w-[260px] p-0"
+      >
+        <Command
+          filter={(itemValue, search) => {
+            const q = search.trim().toLowerCase();
+            if (!q) return 1;
+            return itemValue.toLowerCase().includes(q) ? 1 : 0;
+          }}
+        >
+          <CommandInput placeholder="搜索版块名称或描述..." />
+          <CommandList className="max-h-72">
+            <CommandEmpty>未找到匹配的版块</CommandEmpty>
+            <CommandGroup>
+              {allowClear && (
+                <CommandItem
+                  value={`__clear__ ${placeholder}`}
+                  onSelect={() => {
+                    onChange?.(null);
+                    setOpen(false);
+                  }}
+                  className="cursor-pointer py-2"
+                >
+                  <span className="text-sm text-muted-foreground flex-1 truncate">
+                    {placeholder}
+                  </span>
+                  {!selectedCategory && (
+                    <Check className="h-4 w-4 text-primary shrink-0 ml-2" />
+                  )}
+                </CommandItem>
+              )}
+
+              {flattenedCategories.map((cat) => {
+                const isSelected = selectedCategory && String(selectedCategory.id) === String(cat.id);
+                const indentPx = Math.min(cat.level, 2) * 14;
+
+                return (
+                  <CommandItem
+                    key={cat.id}
+                    value={`${cat.id} ${cat.searchValue}`}
+                    onSelect={() => {
+                      onChange?.(cat.id);
+                      setOpen(false);
+                    }}
+                    className="cursor-pointer py-2 items-start"
+                  >
+                    <div
+                      className={cn(
+                        'flex items-start gap-2 min-w-0 flex-1',
+                        cat.level > 0 && 'border-l-2 border-border/70 pl-2.5'
+                      )}
+                      style={indentPx > 0 ? { marginLeft: `${indentPx - 10}px` } : undefined}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0 mt-1.5 bg-primary/70"
+                        style={cat.color ? { backgroundColor: cat.color } : undefined}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={cn(
+                              'text-sm truncate',
+                              cat.level === 0 ? 'font-medium text-foreground' : 'text-foreground/90'
+                            )}
+                          >
+                            {cat.name}
+                          </span>
+                          {(cat.isPrivate || cat.effectiveIsPrivate) && (
+                            <span className="inline-flex items-center gap-0.5 text-xs text-muted-foreground shrink-0">
+                              <Lock className="h-3 w-3" />
+                              私有
+                            </span>
+                          )}
+                          {cat.level >= 2 && cat.ancestors.length > 0 && (
+                            <span className="text-xs text-muted-foreground truncate shrink">
+                              · {cat.ancestors.join(' / ')}
+                            </span>
+                          )}
+                        </div>
+                        {cat.description && (
+                          <p className="text-xs text-muted-foreground line-clamp-1 mt-0.5 leading-snug">
+                            {cat.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {isSelected && (
+                      <Check className="h-4 w-4 text-primary shrink-0 mt-0.5 ml-2" />
+                    )}
+                  </CommandItem>
+                );
+              })}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
   );
 }

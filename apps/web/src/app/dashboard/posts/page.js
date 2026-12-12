@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { DataTable } from '@/components/common/DataTable';
 import { ActionMenu } from '@/components/common/ActionMenu';
 import { PageHeader } from '@/components/common/PageHeader';
-import { Eye, Trash2 } from 'lucide-react';
+import { Eye, Trash2, RotateCcw } from 'lucide-react';
 import Link from '@/components/common/Link';
 import Time from '@/components/common/Time';
 import { usePermission } from '@/hooks/usePermission';
@@ -23,7 +23,12 @@ export default function AdminPostsPage() {
     total,
     limit,
     setPage,
+    selectedIds,
+    setSelectedIds,
+    batchDeleting,
     handleDeleteClick,
+    handleRestore,
+    handleBatchDelete,
   } = usePostManagement();
 
   const columns = [
@@ -137,13 +142,19 @@ export default function AdminPostsPage() {
               href: `/topic/${row.topicId}#post-${row.id}`,
               target: '_blank',
             },
-            { separator: true, hidden: !hasPermission('post.delete') },
+            { separator: true, hidden: !hasPermission('dashboard.posts') },
+            {
+              label: '恢复回复',
+              icon: RotateCcw,
+              onClick: () => handleRestore(row),
+              hidden: !row.isDeleted || !hasPermission('dashboard.posts'),
+            },
             {
               label: '删除',
               icon: Trash2,
               variant: 'warning',
               onClick: (e) => handleDeleteClick(e, row, 'soft'),
-              hidden: row.isDeleted || !hasPermission('post.delete'),
+              hidden: row.isDeleted || !hasPermission('dashboard.posts'),
             },
             {
               label: '彻底删除',
@@ -191,7 +202,20 @@ export default function AdminPostsPage() {
           limit,
           onPageChange: setPage,
         }}
-        emptyMessage='暂无回复'
+        emptyMessage="暂无回复"
+        selection={hasPermission('dashboard.posts') ? {
+          selectedIds,
+          onSelectionChange: setSelectedIds,
+        } : undefined}
+        batchActions={[
+          {
+            label: '批量删除',
+            icon: Trash2,
+            variant: 'destructive',
+            onClick: handleBatchDelete,
+            loading: batchDeleting,
+          },
+        ]}
       />
     </div>
   );

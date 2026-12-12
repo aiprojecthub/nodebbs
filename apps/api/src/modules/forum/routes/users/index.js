@@ -1,7 +1,8 @@
 import db from '#core/db/index.js';
 import { users } from '#core/db/schema.js';
 import { bookmarks, topics, categories } from '#modules/forum/db/schema.js';
-import { eq, sql, desc, and, like, count } from 'drizzle-orm';
+import { eq, sql, desc, and, ilike, count, inArray } from 'drizzle-orm';
+import { escapeLike, getReadableCategoryIds } from '../../services/visibilityService.js';
 
 /**
  * 论坛用户维度扩展路由（挂载在 /api/users 下）
@@ -24,8 +25,8 @@ export default async function forumUserRoutes(fastify) {
       querystring: {
         type: 'object',
         properties: {
-          page: { type: 'number', default: 1 },
-          limit: { type: 'number', default: 20, maximum: 100 },
+          page: { type: 'number', minimum: 1, default: 1 },
+          limit: { type: 'number', minimum: 1, default: 20, maximum: 100 },
           search: { type: 'string' },
           sort: { type: 'string' },
         },
@@ -55,13 +56,24 @@ export default async function forumUserRoutes(fastify) {
       return reply.code(403).send({ error: '无权查看该用户的收藏列表' });
     }
 
+    const readableCategoryIds = await getReadableCategoryIds({
+      request,
+      permission: fastify.permission,
+      includePrivateForManager: true,
+    });
+    if (readableCategoryIds.length === 0) {
+      return { items: [], page, limit, total: 0 };
+    }
+
     const conditions = [
       eq(bookmarks.userId, user.id),
       eq(topics.isDeleted, false),
+      eq(topics.approvalStatus, 'approved'),
+      inArray(topics.categoryId, readableCategoryIds),
     ];
 
     if (search && search.trim()) {
-      conditions.push(like(topics.title, `%${search.trim()}%`));
+      conditions.push(ilike(topics.title, `%${escapeLike(search.trim())}%`));
     }
 
     let orderBy = desc(bookmarks.createdAt);

@@ -9,7 +9,8 @@ import { getImageUrl, isLocalImage } from '@/utils/image';
  * 内容图片组件 - 支持缩略图和点击放大
  * 用于 MarkdownRender 中的图片展示
  */
-const MIN_ZOOM_SIZE = 1024;
+const THUMBNAIL_MAX_SIZE = 1024;
+const MIN_ZOOM_THRESHOLD = 120;
 export function ContentImage({ src, alt, ...props }) {
   const [imageError, setImageError] = useState(false);
   const [isZoomable, setIsZoomable] = useState(false);
@@ -23,7 +24,7 @@ export function ContentImage({ src, alt, ...props }) {
 
   // 生成缩略图 URL（仅本站图片）
   const thumbnailUrl = isLocal
-    ? getImageUrl(src, `fit_inside,f_webp,s_${MIN_ZOOM_SIZE}x${MIN_ZOOM_SIZE}`)
+    ? getImageUrl(src, `fit_inside,f_webp,s_${THUMBNAIL_MAX_SIZE}x${THUMBNAIL_MAX_SIZE}`)
     : src;
 
   // 原图 URL
@@ -41,7 +42,7 @@ export function ContentImage({ src, alt, ...props }) {
 
   const checkZoomable = useCallback((img) => {
     const { naturalWidth, naturalHeight } = img;
-    if (naturalWidth >= MIN_ZOOM_SIZE || naturalHeight >= MIN_ZOOM_SIZE) {
+    if (naturalWidth >= MIN_ZOOM_THRESHOLD || naturalHeight >= MIN_ZOOM_THRESHOLD) {
       setIsZoomable(true);
     }
   }, []);
@@ -74,13 +75,25 @@ export function ContentImage({ src, alt, ...props }) {
   // 图片加载失败时显示原图
   const displayUrl = imageError ? originalUrl : thumbnailUrl;
 
+  const handleKeyDown = (e) => {
+    if (!isZoomable) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handleImageClick(e);
+    }
+  };
+
   return (
     <span
       ref={spanRef}
-      className={`inline-block relative ${isZoomable ? 'cursor-zoom-in group/image' : ''} not-prose`}
+      role={isZoomable ? 'button' : undefined}
+      tabIndex={isZoomable ? 0 : undefined}
+      aria-label={isZoomable ? `放大查看图片${alt ? `：${alt}` : ''}` : undefined}
+      className={`inline-block relative ${isZoomable ? 'cursor-zoom-in group/image focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded' : ''} not-prose`}
       onClick={isZoomable ? handleImageClick : undefined}
+      onKeyDown={isZoomable ? handleKeyDown : undefined}
       style={{
-        maxWidth: `min(100%, ${MIN_ZOOM_SIZE}px)`,
+        maxWidth: `min(100%, ${THUMBNAIL_MAX_SIZE}px)`,
       }}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -91,9 +104,9 @@ export function ContentImage({ src, alt, ...props }) {
         loading="lazy"
         onLoad={handleImageLoad}
         onError={handleImageError}
-        className="max-w-full h-auto rounded"
+        className="max-w-full h-auto rounded ring-1 ring-black/10 dark:ring-white/10"
         style={{
-          maxHeight: `${MIN_ZOOM_SIZE}px`,
+          maxHeight: `${THUMBNAIL_MAX_SIZE}px`,
         }}
         {...props}
       />

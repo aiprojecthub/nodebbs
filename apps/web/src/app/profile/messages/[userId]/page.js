@@ -40,6 +40,7 @@ export default function MessageDetailPage() {
   };
 
   useEffect(() => {
+    isInitialLoadRef.current = true;
     if (user) {
       fetchConversation();
     }
@@ -206,7 +207,7 @@ export default function MessageDetailPage() {
         </h3>
         <p className='text-muted-foreground mb-4'>{error || '用户不存在'}</p>
         <div className='space-x-2'>
-          <Button onClick={fetchConversation}>重试</Button>
+          <Button onClick={() => fetchConversation()}>重试</Button>
           <Link href='/profile/messages'>
             <Button variant='outline'>返回消息列表</Button>
           </Link>
@@ -216,7 +217,7 @@ export default function MessageDetailPage() {
   }
 
   return (
-    <div className='flex flex-col h-[calc(100vh-12rem)]'>
+    <div className='flex flex-col h-[calc(100dvh-12rem)] min-h-96'>
       {/* 聊天容器 */}
       <div className='bg-background/50 backdrop-blur-sm border border-border/50 rounded-2xl overflow-hidden flex flex-col h-full'>
         {/* 会话对象信息头部 */}
@@ -225,6 +226,7 @@ export default function MessageDetailPage() {
             <div className='flex items-center space-x-3'>
               <Link
                 href='/profile/messages'
+                aria-label='返回站内信列表'
                 className='text-muted-foreground hover:text-foreground transition-colors p-2 -ml-2 rounded-full hover:bg-background/80'
               >
                 <ArrowLeft className='h-5 w-5' />
@@ -317,39 +319,40 @@ export default function MessageDetailPage() {
                         }`}
                       >
                          {!isSequence && !isSentByMe && (
-                            <span className="text-[10px] text-muted-foreground ml-1 mb-1">
+                            <span className="text-xs text-muted-foreground ml-1 mb-1">
                                 {msg.senderName || msg.senderUsername}
                             </span>
                          )}
 
-                        <div
-                          className={`relative px-4 py-2.5 shadow-sm text-sm break-all ${
-                            isSentByMe
-                              ? 'bg-linear-to-br from-primary to-primary/90 text-primary-foreground rounded-2xl rounded-br-sm'
-                              : 'bg-card border border-border/50 text-card-foreground rounded-2xl rounded-bl-sm'
-                          }`}
-                        >
-                          <p className="leading-relaxed whitespace-pre-wrap">
-                            {msg.content}
-                          </p>
-
-                          {/* 删除按钮 - 悬停优雅显示 */}
-                          <div className={`absolute top-0 bottom-0 ${isSentByMe ? '-left-10' : '-right-10'} flex items-center opacity-0 group-hover:opacity-100 transition-opacity`}>
-                              <Button
-                                onClick={(e) => handleDelete(e, msg.id)}
-                              disabled={deletingId === msg.id}
-                                variant='ghost'
-                                size='icon'
-                                className='h-8 w-8 text-muted-foreground hover:text-destructive rounded-full bg-background/50 backdrop-blur-sm'
-                                title='删除'
-                              >
-                                {deletingId === msg.id ? <Loader2 className='h-3.5 w-3.5 animate-spin' /> : <Trash2 className='h-4 w-4' />}
-                              </Button>
+                        <div className={`flex items-center gap-1.5 ${isSentByMe ? 'flex-row-reverse' : 'flex-row'}`}>
+                          <div
+                            className={`px-4 py-2.5 shadow-xs text-sm wrap-break-word ${
+                              isSentByMe
+                                ? 'bg-primary text-primary-foreground rounded-2xl rounded-br-sm'
+                                : 'bg-card border border-border/60 text-card-foreground rounded-2xl rounded-bl-sm'
+                            }`}
+                          >
+                            <p className="leading-relaxed whitespace-pre-wrap">
+                              {msg.content}
+                            </p>
                           </div>
+
+                          {/* 删除按钮：触屏与键盘焦点可访问，避免绝对定位在窄屏裁切 */}
+                          <Button
+                            onClick={(e) => handleDelete(e, msg.id)}
+                            disabled={deletingId === msg.id}
+                            variant='ghost'
+                            size='icon'
+                            aria-label='删除消息'
+                            className='h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive rounded-full opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-opacity'
+                            title='删除'
+                          >
+                            {deletingId === msg.id ? <Loader2 className='h-3.5 w-3.5 animate-spin' /> : <Trash2 className='h-3.5 w-3.5' />}
+                          </Button>
                         </div>
-                        
+
                         {/* 时间 & 状态 */}
-                        <div className={`text-[10px] text-muted-foreground mt-1 flex items-center gap-1 ${isSentByMe ? 'mr-1' : 'ml-1'}`}>
+                        <div className={`text-xs text-muted-foreground mt-1 flex items-center gap-1 ${isSentByMe ? 'mr-1' : 'ml-1'}`}>
                            <Time date={msg.createdAt} fromNow />
                            {isSentByMe && (
                                <span>
@@ -377,7 +380,8 @@ export default function MessageDetailPage() {
                   value={replyContent}
                   onChange={(e) => setReplyContent(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    const isTouch = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+                    if (!isTouch && e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       if (replyContent.trim() && !replying) {
                         handleReply();
@@ -390,8 +394,9 @@ export default function MessageDetailPage() {
                   onClick={handleReply}
                   disabled={replying || !replyContent.trim()}
                   size='icon'
-                  className={`h-10 w-10 shrink-0 rounded-lg transition ${
-                      replyContent.trim() ? 'bg-primary text-primary-foreground shadow-md' : 'bg-muted text-muted-foreground'
+                  aria-label='发送消息'
+                  className={`h-10 w-10 shrink-0 rounded-lg transition-colors ${
+                      replyContent.trim() ? 'bg-primary text-primary-foreground shadow-sm' : 'bg-muted text-muted-foreground'
                   }`}
                 >
                   {replying ? (
@@ -401,7 +406,7 @@ export default function MessageDetailPage() {
                   )}
                 </Button>
             </div>
-            <p className='text-[10px] text-muted-foreground text-center mt-2 opacity-50 hidden sm:block'>
+            <p className='text-xs text-muted-foreground text-center mt-2 hidden sm:block'>
                 Enter 发送，Shift + Enter 换行
             </p>
         </div>

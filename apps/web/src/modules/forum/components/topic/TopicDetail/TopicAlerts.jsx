@@ -12,9 +12,16 @@ export default function TopicAlerts() {
   const { topic } = useTopicContext();
   const { user } = useAuth();
 
+  const showDeleted = Boolean(topic.isDeleted);
+  const showRejected = topic.approvalStatus === 'rejected' && user?.id === topic.userId;
+
+  if (!showDeleted && !showRejected) {
+    return null;
+  }
+
   return (
-    <>
-      {topic.isDeleted && (
+    <div className='mb-4 space-y-2'>
+      {showDeleted && (
         <div className='bg-destructive/10 border border-destructive/30 rounded-lg p-4 flex items-start gap-3'>
           <Archive className='h-5 w-5 text-destructive shrink-0 mt-0.5' />
           <div className='flex-1'>
@@ -28,7 +35,7 @@ export default function TopicAlerts() {
         </div>
       )}
 
-      {topic.approvalStatus === 'rejected' && user?.id === topic.userId && (
+      {showRejected && (
         <div className='bg-destructive/10 border border-destructive/30 rounded-lg p-4 flex items-start gap-3'>
           <AlertCircle className='h-5 w-5 text-destructive shrink-0 mt-0.5' />
           <div className='flex-1'>
@@ -41,6 +48,6 @@ export default function TopicAlerts() {
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }

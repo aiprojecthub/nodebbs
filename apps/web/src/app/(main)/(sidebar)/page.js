@@ -1,4 +1,5 @@
 import { getTopicsData } from '@/modules/forum/server';
+import { getSiteInfo } from '@/lib/server/layout';
 import { HomeView } from '@/modules/forum/ui';
 
 // 页面标题映射
@@ -25,12 +26,21 @@ const PAGE_OPTS = {
 export async function generateMetadata({ searchParams }) {
   const resolvedParams = await searchParams;
   const sort = resolvedParams.sort || 'latest';
-  const { title } = PAGE_OPTS[sort] || PAGE_OPTS.latest;
+  const { title, description } = PAGE_OPTS[sort] || PAGE_OPTS.latest;
+  const { siteName, siteUrl, siteLogo } = await getSiteInfo();
+
+  const ogImageUrl = siteUrl && !siteLogo.startsWith('http') ? `${siteUrl}${siteLogo}` : siteLogo;
 
   return {
+    alternates: {
+      canonical: '/',
+    },
     openGraph: {
       title,
+      description,
+      siteName,
       type: 'website',
+      ...(siteUrl && { url: siteUrl, images: [{ url: ogImageUrl, alt: siteName }] }),
     },
   };
 }
@@ -38,7 +48,7 @@ export async function generateMetadata({ searchParams }) {
 // 主页面组件（服务端组件）
 export default async function HomePage({ searchParams }) {
   const resolvedParams = await searchParams;
-  const page = parseInt(resolvedParams.p) || 1;
+  const page = Math.max(1, parseInt(resolvedParams.p, 10) || 1);
   const sort = resolvedParams.sort || 'latest';
   const LIMIT = 50;
 

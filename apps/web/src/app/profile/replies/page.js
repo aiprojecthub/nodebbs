@@ -14,87 +14,97 @@ import { Loading } from '@/components/common/Loading';
 import { Pager } from '@/components/common/Pagination';
 import Time from '@/components/common/Time';
 
-// 单个回复卡片组件
+function stripMarkdownPreview(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/:::protected\{[^}]*\}[\s\S]*?:::/g, '[受保护内容]')
+    .replace(/::[a-zA-Z][\w-]*\{[^}]*\}/g, '')
+    .replace(/```[\s\S]*?```/g, '[代码块]')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '[图片]')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*_`~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function ReplyCard({ reply }) {
   const [expanded, setExpanded] = useState(false);
-  const contentLength = reply.content?.length || 0;
-  const shouldTruncate = contentLength > 200;
+  const plainText = stripMarkdownPreview(reply.content);
+  const shouldTruncate = plainText.length > 200;
 
   const displayContent = shouldTruncate && !expanded
-    ? reply.content.slice(0, 200) + '...'
-    : reply.content;
+    ? `${plainText.slice(0, 200)}...`
+    : plainText;
 
   return (
-    <div className='bg-card border border-border rounded-lg overflow-hidden transition duration-200 hover:border-primary/30 hover:shadow-sm'>
+    <div className="card-base overflow-hidden transition-colors hover:border-border/80">
       {/* 话题信息头部 */}
       <Link
         href={`/topic/${reply.topicId}#post-${reply.id}`}
-        className='block px-3 py-2 md:px-4 md:py-2.5 bg-muted/50 border-b border-border hover:bg-muted transition-colors group'
+        className="block px-3.5 py-2.5 sm:px-4 bg-muted/40 border-b border-border hover:bg-muted/70 transition-colors group"
       >
-        <div className='flex items-center justify-between gap-2'>
-          <div className='flex items-center gap-2 min-w-0 flex-1'>
-            <span className='text-xs text-muted-foreground shrink-0'>回复于</span>
-            <span className='text-sm font-medium text-card-foreground truncate group-hover:text-primary transition-colors'>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="text-xs text-muted-foreground shrink-0">回复于</span>
+            <span className="text-sm font-medium text-card-foreground truncate group-hover:text-primary transition-colors">
               {reply.topicTitle}
             </span>
           </div>
-          <ExternalLink className='h-3.5 w-3.5 text-muted-foreground shrink-0 opacity-0 group-hover:opacity-100 transition-opacity' />
+          <ExternalLink className="h-3.5 w-3.5 text-muted-foreground shrink-0 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity" />
         </div>
       </Link>
 
       {/* 回复内容 */}
-      <div className='p-3 md:p-4'>
-        <div className='flex gap-3'>
+      <div className="p-3.5 sm:p-4">
+        <div className="flex gap-3">
           <UserAvatar
             url={reply.userAvatar}
             name={reply.userName || reply.username}
-            size='sm'
-            className='shrink-0'
+            size="sm"
+            className="shrink-0"
+            frameMetadata={reply.userAvatarFrame?.itemMetadata}
           />
 
-          <div className='flex-1 min-w-0'>
-            {/* 用户信息和元数据 */}
-            <div className='flex flex-wrap items-center gap-x-2 gap-y-1 mb-2'>
-              <span className='text-sm font-medium text-card-foreground'>
+          <div className="flex-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2 tabular-nums">
+              <span className="text-sm font-medium text-card-foreground">
                 {reply.userName || reply.username}
               </span>
-              <span className='text-xs text-muted-foreground'>
+              <span className="text-xs text-muted-foreground">
                 <Time date={reply.createdAt} fromNow />
               </span>
               {reply.likeCount > 0 && (
-                <Badge variant='secondary' className='text-xs h-5 px-1.5 gap-0.5'>
-                  <ThumbsUp className='h-3 w-3' />
+                <Badge variant="secondary" className="text-xs h-5 px-1.5 gap-0.5">
+                  <ThumbsUp className="h-3 w-3" />
                   {reply.likeCount}
                 </Badge>
               )}
               {reply.editCount > 0 && (
-                <span className='text-xs text-muted-foreground'>
+                <span className="text-xs text-muted-foreground">
                   · 编辑 {reply.editCount} 次
                 </span>
               )}
             </div>
 
-            {/* 回复正文 */}
-            <div className='text-sm text-card-foreground leading-relaxed break-words whitespace-pre-wrap'>
-              {displayContent}
+            <div className="text-sm text-card-foreground leading-relaxed wrap-break-word">
+              {displayContent || '（无文本内容）'}
             </div>
 
-            {/* 展开/收起按钮 */}
             {shouldTruncate && (
               <Button
-                variant='ghost'
-                size='sm'
-                className='h-7 px-2 mt-2 text-xs text-muted-foreground hover:text-primary'
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 mt-2 text-xs text-muted-foreground hover:text-primary"
                 onClick={() => setExpanded(!expanded)}
               >
                 {expanded ? (
                   <>
-                    <ChevronUp className='h-3.5 w-3.5 mr-1' />
+                    <ChevronUp className="h-3.5 w-3.5 mr-1" />
                     收起
                   </>
                 ) : (
                   <>
-                    <ChevronDown className='h-3.5 w-3.5 mr-1' />
+                    <ChevronDown className="h-3.5 w-3.5 mr-1" />
                     展开全部
                   </>
                 )}
@@ -120,6 +130,7 @@ export default function RepliesPage() {
     if (user) {
       fetchReplies();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, page]);
 
   const fetchReplies = async () => {
@@ -146,37 +157,30 @@ export default function RepliesPage() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // 错误状态
-  if (error && !loading) {
-    return (
-      <div className='bg-card border border-border rounded-lg p-12 text-center'>
-        <MessageCircle className='h-12 w-12 text-destructive mx-auto mb-4' />
-        <h3 className='text-lg font-medium text-card-foreground mb-2'>
-          加载失败
-        </h3>
-        <p className='text-muted-foreground mb-4'>{error}</p>
-        <Button onClick={fetchReplies}>重试</Button>
-      </div>
-    );
-  }
-
   return (
-    <div className='space-y-4'>
+    <div>
       <PageHeader
-        title='我的回复'
-        description='你参与讨论的所有回复'
+        title="我的回复"
+        description="你参与讨论的所有回复"
       />
 
-      {/* 回复列表 */}
       {loading ? (
-        <Loading text='加载中...' className='py-12' />
+        <Loading text="加载中..." className="py-12" />
+      ) : error ? (
+        <div className="card-base p-12 text-center">
+          <MessageCircle className="h-12 w-12 text-destructive mx-auto mb-3" />
+          <h3 className="text-base font-semibold text-card-foreground mb-1">
+            加载失败
+          </h3>
+          <p className="text-sm text-muted-foreground mb-4">{error}</p>
+          <Button variant="outline" size="sm" onClick={fetchReplies}>重试</Button>
+        </div>
       ) : replies.length > 0 ? (
-        <div className='space-y-3'>
+        <div className="space-y-3">
           {replies.map((reply) => (
             <ReplyCard key={reply.id} reply={reply} />
           ))}
 
-          {/* 分页 */}
           {total > limit && (
             <Pager
               total={total}
@@ -187,16 +191,16 @@ export default function RepliesPage() {
           )}
         </div>
       ) : (
-        <div className='bg-card border border-border rounded-lg p-12 text-center'>
-          <MessageCircle className='h-12 w-12 text-muted-foreground mx-auto mb-4 opacity-50' />
-          <h3 className='text-lg font-medium text-card-foreground mb-2'>
+        <div className="card-base p-12 text-center">
+          <MessageCircle className="h-12 w-12 text-muted-foreground/40 mx-auto mb-3" />
+          <h3 className="text-base font-semibold text-card-foreground mb-1">
             还没有回复
           </h3>
-          <p className='text-muted-foreground mb-4'>
+          <p className="text-sm text-muted-foreground mb-4">
             参与讨论，分享你的观点和见解
           </p>
-          <Link href='/'>
-            <Button variant='outline'>去参与讨论</Button>
+          <Link href="/">
+            <Button variant="outline" size="sm">去参与讨论</Button>
           </Link>
         </div>
       )}

@@ -47,23 +47,37 @@ export function useTopicManagement() {
     setSelectedIds(new Set());
   }, [debouncedSearch, filters.statusFilter]);
 
-  // ===== 置顶 =====
-  const handleTogglePin = useCallback(
-    async (topicId, isPinned) => {
+  // ===== 置顶（支持版块置顶 / 全站置顶 / 取消置顶） =====
+  const handleSetPin = useCallback(
+    async (topicId, isPinned, pinScope = 'category') => {
       try {
-        await topicApi.update(topicId, { isPinned: !isPinned });
-        toast.success(isPinned ? '已取消置顶' : '已置顶');
+        await topicApi.update(topicId, {
+          isPinned,
+          ...(isPinned ? { pinScope } : {}),
+        });
+        toast.success(
+          isPinned
+            ? pinScope === 'global'
+              ? '已设为全站置顶'
+              : '已设为版块置顶'
+            : '已取消置顶'
+        );
 
-        if (filters.statusFilter === 'pinned' && isPinned) {
+        if (filters.statusFilter === 'pinned' && !isPinned) {
           removeItem(topicId);
         } else {
-          updateItem(topicId, { isPinned: !isPinned });
+          updateItem(topicId, { isPinned, ...(isPinned ? { pinScope } : {}) });
         }
       } catch (err) {
         toast.error(err.message || '操作失败');
       }
     },
     [filters, removeItem, updateItem]
+  );
+
+  const handleTogglePin = useCallback(
+    (topicId, isPinned) => handleSetPin(topicId, !isPinned, 'category'),
+    [handleSetPin]
   );
 
   // ===== 关闭/开启 =====
@@ -149,14 +163,35 @@ export function useTopicManagement() {
     [refreshList]
   );
 
+  // ===== 恢复已软删除的话题 =====
+  const handleRestore = useCallback(
+    async (topic) => {
+      try {
+        await topicApi.restore(topic.id);
+        toast.success('话题已恢复');
+        if (filters.statusFilter === 'deleted') {
+          removeItem(topic.id);
+        } else {
+          updateItem(topic.id, { isDeleted: false });
+        }
+      } catch (err) {
+        console.error('恢复失败:', err);
+        toast.error(err.message || '恢复失败');
+      }
+    },
+    [filters, removeItem, updateItem]
+  );
+
   return {
     ...list,
     selectedIds,
     setSelectedIds,
     batchDeleting,
+    handleSetPin,
     handleTogglePin,
     handleToggleClosed,
     handleDeleteClick,
     handleBatchDelete,
+    handleRestore,
   };
 }

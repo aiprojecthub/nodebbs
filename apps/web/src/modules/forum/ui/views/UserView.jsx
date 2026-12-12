@@ -33,6 +33,9 @@ export default function UserView({
   const activityTabs = (
     <UserActivityTabs
       userId={user.id}
+      username={user.username}
+      userTopicCount={user.topicCount}
+      userPostCount={user.postCount}
       initialTab={initialTab}
       initialTopics={initialTopics}
       initialPosts={initialPosts}
@@ -68,7 +71,7 @@ export default function UserView({
   };
 
   return (
-    <div>
+    <div className="w-full min-w-0">
       <UserProfileHeader user={user} />
       {renderContent()}
     </div>

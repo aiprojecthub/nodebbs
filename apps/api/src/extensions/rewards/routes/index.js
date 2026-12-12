@@ -2,6 +2,7 @@ import {
   getTargetRewards,
   getBatchTargetRewardStats,
   getCreditRanking,
+  getUserCreditRank,
 } from '../services/rewardService.js';
 import { DEFAULT_CURRENCY_CODE } from '../../ledger/constants.js';
 import { postRewards } from '../schema.js';
@@ -277,16 +278,20 @@ export default async function rewardsRoutes(fastify) {
     return await getBatchTargetRewardStats('post', postIds);
   });
 
-  // 获取积分排行榜
+  // 获取积分排行榜（已登录时附带本人当前排名）
   fastify.get('/rank', {
+    preHandler: [fastify.optionalAuth],
     schema: {
       tags: ['rewards'],
       description: '获取积分排行榜',
     },
   }, async (request) => {
     const { limit = 50, type = 'balance' } = request.query;
-    const items = await getCreditRanking({ limit, type });
-    return { items };
+    const [items, myRank] = await Promise.all([
+      getCreditRanking({ limit, type }),
+      request.user?.id ? getUserCreditRank(request.user.id, type) : null,
+    ]);
+    return { items, myRank };
   });
 
   // ============ 管理员接口 ============

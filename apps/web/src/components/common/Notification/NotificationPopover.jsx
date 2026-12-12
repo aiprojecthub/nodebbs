@@ -119,19 +119,19 @@ export default function NotificationPopover() {
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
-        <Button variant='ghost' size='icon' className='relative'>
+        <Button variant='ghost' size='icon' aria-label='通知' className='relative h-9 w-9'>
           <Bell className='h-4 w-4' />
           {unreadCount > 0 && (
             <Badge
               variant='destructive'
-              className='absolute -top-1 -right-1 h-5 w-5 flex items-center justify-center p-0 text-xs'
+              className='absolute -top-1 -right-1 h-5 min-w-5 flex items-center justify-center px-1 text-xs tabular-nums'
             >
               {unreadCount > 99 ? '99+' : unreadCount}
             </Badge>
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className='w-96 p-0' align='end'>
+      <PopoverContent className='w-96 max-w-[calc(100vw-1rem)] p-0' align='end'>
         {/* 标题栏 */}
         <div className='flex items-center justify-between px-4 py-3 border-b border-border'>
           <h3 className='font-semibold text-base'>通知</h3>
@@ -245,10 +245,10 @@ export default function NotificationPopover() {
                     }}
                   >
                     <div className='flex items-start gap-3'>
-                      {/* 未读指示器 */}
-                      <div className='shrink-0 pt-1.5'>
+                      {/* 未读指示器（固定占位，保证已读/未读头像纵向对齐） */}
+                      <div className='w-2 shrink-0 pt-2 flex justify-center'>
                         {!notification.isRead && (
-                          <div className='w-2 h-2 bg-green-500 rounded-full ring-2 ring-green-500/20' />
+                          <div className='w-2 h-2 bg-primary rounded-full ring-2 ring-primary/20' />
                         )}
                       </div>
 
@@ -282,7 +282,7 @@ export default function NotificationPopover() {
                           {!notification.isRead && (
                             <Badge
                               variant='secondary'
-                              className='h-4 px-1.5 text-xs font-bold text-green-600'
+                              className='h-4 px-1.5 text-xs font-semibold text-primary'
                             >
                               新
                             </Badge>

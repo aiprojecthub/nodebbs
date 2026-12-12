@@ -56,7 +56,7 @@ export default function FloatingBall({ children, onClick, className }) {
     const safeAreaRight = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sar') || '0');
 
     return {
-      top: Math.max(safeAreaTop, 56 + 16), // Header 高度 + 间距
+      top: Math.max(safeAreaTop, 64 + 16), // Header 高度(64px) + 间距
       bottom: Math.max(safeAreaBottom, 16),
       left: Math.max(safeAreaLeft, EDGE_MARGIN),
       right: Math.max(safeAreaRight, EDGE_MARGIN),
@@ -250,18 +250,29 @@ export default function FloatingBall({ children, onClick, className }) {
   // 未初始化或未挂载时不渲染
   if (!isInitialized || !mounted) return null;
   
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onClick?.();
+    }
+  };
+
   const ballElement = (
     <div
       ref={ballRef}
+      role="button"
+      tabIndex={0}
+      aria-label="打开导航抽屉"
       className={cn(
         'fixed z-50 flex items-center justify-center',
         'w-12 h-12 rounded-full',
-        'bg-primary text-primary-foreground',
-        'shadow-[0_4px_14px_rgba(0,0,0,0.25),0_0_0_3px_rgba(var(--primary)/0.15)]',
+        'bg-primary text-primary-foreground ring-4 ring-primary/15',
+        'shadow-[0_4px_14px_rgba(0,0,0,0.25)]',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
         'touch-none select-none cursor-grab',
         'active:scale-95',
-        isDragging 
-          ? 'scale-110 shadow-[0_8px_25px_rgba(0,0,0,0.3)] cursor-grabbing' 
+        isDragging
+          ? 'scale-110 shadow-[0_8px_25px_rgba(0,0,0,0.3)] cursor-grabbing'
           : 'transition-all duration-300 ease-out hover:scale-105 hover:shadow-[0_6px_20px_rgba(0,0,0,0.3)]',
         className
       )}
@@ -270,6 +281,7 @@ export default function FloatingBall({ children, onClick, className }) {
         top: `${position.y}px`,
       }}
       onMouseDown={handleMouseDown}
+      onKeyDown={handleKeyDown}
     >
       {children}
     </div>

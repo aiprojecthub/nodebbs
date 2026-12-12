@@ -1,7 +1,8 @@
 import db from '#core/db/index.js';
 import { tags, topicTags, topics } from '#modules/forum/db/schema.js';
-import { eq, sql, desc, like, count } from 'drizzle-orm';
+import { eq, desc, ilike, count, and, inArray } from 'drizzle-orm';
 import { generateSlug } from '#core/utils/slug.js';
+import { escapeLike, getReadableCategoryIds } from '../../services/visibilityService.js';
 
 export default async function tagRoutes(fastify, options) {
   // 获取所有标签
@@ -13,8 +14,8 @@ export default async function tagRoutes(fastify, options) {
         type: 'object',
         properties: {
           search: { type: 'string' },
-          page: { type: 'number', default: 1 },
-          limit: { type: 'number', default: 50, maximum: 500 }
+          page: { type: 'number', minimum: 1, default: 1 },
+          limit: { type: 'number', minimum: 1, default: 50, maximum: 500 }
         }
       }
     }
@@ -25,8 +26,8 @@ export default async function tagRoutes(fastify, options) {
     let query = db.select().from(tags);
     let countQuery = db.select({ count: count() }).from(tags);
 
-    if (search) {
-      const searchCondition = like(tags.name, `%${search}%`);
+    if (search && search.trim()) {
+      const searchCondition = ilike(tags.name, `%${escapeLike(search.trim())}%`);
       query = query.where(searchCondition);
       countQuery = countQuery.where(searchCondition);
     }
@@ -73,6 +74,7 @@ export default async function tagRoutes(fastify, options) {
 
   // 获取标签下的话题
   fastify.get('/:slug/topics', {
+    preHandler: [fastify.optionalAuth],
     schema: {
       tags: ['tags'],
       description: '获取标签下的话题',
@@ -86,8 +88,8 @@ export default async function tagRoutes(fastify, options) {
       querystring: {
         type: 'object',
         properties: {
-          page: { type: 'number', default: 1 },
-          limit: { type: 'number', default: 20, maximum: 100 }
+          page: { type: 'number', minimum: 1, default: 1 },
+          limit: { type: 'number', minimum: 1, default: 20, maximum: 100 }
         }
       }
     }
@@ -102,28 +104,43 @@ export default async function tagRoutes(fastify, options) {
       return reply.code(404).send({ error: '标签不存在' });
     }
 
+    const readableCategoryIds = await getReadableCategoryIds({
+      request,
+      permission: fastify.permission,
+      includePrivateForManager: true,
+    });
+    if (readableCategoryIds.length === 0) {
+      return { items: [], page, limit, total: 0 };
+    }
+
+    const whereCond = and(
+      eq(topicTags.tagId, tag.id),
+      eq(topics.isDeleted, false),
+      eq(topics.approvalStatus, 'approved'),
+      inArray(topics.categoryId, readableCategoryIds)
+    );
+
     const topicsList = await db
       .select({
         id: topics.id,
         title: topics.title,
         slug: topics.slug,
         viewCount: topics.viewCount,
-        // 注意：likeCount 已从 topics 表移除
         postCount: topics.postCount,
         createdAt: topics.createdAt
       })
       .from(topicTags)
       .innerJoin(topics, eq(topicTags.topicId, topics.id))
-      .where(eq(topicTags.tagId, tag.id))
+      .where(whereCond)
       .orderBy(desc(topics.createdAt))
       .limit(limit)
       .offset(offset);
 
-    // 获取总数量
     const [{ count: total }] = await db
       .select({ count: count() })
       .from(topicTags)
-      .where(eq(topicTags.tagId, tag.id));
+      .innerJoin(topics, eq(topicTags.topicId, topics.id))
+      .where(whereCond);
 
     return {
       items: topicsList,
@@ -145,9 +162,8 @@ export default async function tagRoutes(fastify, options) {
         required: ['name'],
         properties: {
           name: { type: 'string', minLength: 2, maxLength: 50 },
-          slug: { type: 'string', maxLength: 100 },
-          description: { type: 'string' },
-          color: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$' }
+          slug: { type: 'string', maxLength: 50 },
+          description: { type: 'string' }
         }
       }
     }
@@ -155,7 +171,7 @@ export default async function tagRoutes(fastify, options) {
     // 检查标签创建权限
     await fastify.permission.check(request, 'tag.create');
 
-    const { name, description, color } = request.body;
+    const { name, description } = request.body;
     let { slug } = request.body;
 
     // 未提供标识时自动生成，并限制长度
@@ -174,7 +190,6 @@ export default async function tagRoutes(fastify, options) {
       name,
       slug,
       description,
-      color: color || '#000000'
     }).returning();
 
     return newTag;
@@ -198,9 +213,8 @@ export default async function tagRoutes(fastify, options) {
         type: 'object',
         properties: {
           name: { type: 'string', minLength: 2, maxLength: 50 },
-          slug: { type: 'string', maxLength: 100 },
-          description: { type: 'string' },
-          color: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$' }
+          slug: { type: 'string', maxLength: 50 },
+          description: { type: 'string' }
         }
       }
     }
@@ -221,7 +235,12 @@ export default async function tagRoutes(fastify, options) {
       }
     }
 
-    const updates = { ...request.body };
+    const { name, slug, description } = request.body;
+    const updates = {
+      ...(name !== undefined && { name }),
+      ...(slug !== undefined && { slug }),
+      ...(description !== undefined && { description }),
+    };
 
     const [updatedTag] = await db.update(tags).set(updates).where(eq(tags.id, id)).returning();
 

@@ -5,9 +5,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import CategorySelector from '@/modules/forum/components/topic/CategorySelector';
 import TagSelect from '@/modules/forum/components/topic/TagSelect';
-import { AlertCircle, Loader2, Folder, Tag, Info, Send } from 'lucide-react';
+import { AlertCircle, Loader2, Folder, Tag, Info, Send, RotateCcw, Check } from 'lucide-react';
 import { useTopicForm } from '@/modules/forum/hooks/topic/useTopicForm';
+import { useDraftAutosave } from '@/modules/forum/hooks/topic/useDraftAutosave';
 import { usePermission } from '@/hooks/usePermission';
+import { confirm } from '@/components/common/ConfirmPopover';
 
 const MarkdownEditor = dynamic(
   () => import('@/components/common/MarkdownEditor'),
@@ -39,7 +41,7 @@ export default function TopicForm({
   isSubmitting = false,
   submitButtonText = '发布话题',
   isEditMode = false,
-  stickyTop = 'lg:top-20',
+  stickyTop = 'lg:top-(--header-offset)',
 }) {
   // 使用 Hook 管理表单逻辑
   const {
@@ -47,8 +49,49 @@ export default function TopicForm({
     errors,
     handleSubmit,
     updateField,
+    restoreFormData,
     isFormValid,
-  } = useTopicForm({ initialData, onSubmit });
+  } = useTopicForm({
+    initialData,
+    onSubmit: async (data) => {
+      await onSubmit(data);
+      if (!isEditMode) {
+        await clearDraft();
+      }
+    },
+  });
+
+  const { draftStatus, restoredFromDraft, clearDraft } = useDraftAutosave({
+    draftKey: 'new_topic',
+    draftType: 'topic',
+    enabled: !isEditMode,
+    data: formData,
+    onRestore: (draft) => {
+      restoreFormData(draft);
+    },
+  });
+
+  const handleDiscardDraft = async (e) => {
+    const confirmed = await confirm(e, {
+      title: '丢弃草稿？',
+      description: '将清空当前已填写的标题、正文、分类与标签，此操作无法撤销。',
+      confirmText: '确认丢弃',
+      variant: 'destructive',
+    });
+    if (!confirmed) return;
+    await clearDraft();
+    updateField('title', '');
+    updateField('content', '');
+    updateField('categoryId', '');
+    updateField('tags', []);
+  };
+
+  const handleEditorKeyDown = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isSubmitting) {
+      e.preventDefault();
+      handleSubmit(e);
+    }
+  };
 
   // 权限检查
   const { hasPermission } = usePermission();
@@ -57,86 +100,120 @@ export default function TopicForm({
   const canUpload = hasPermission('upload.topics');
 
   return (
-    <form onSubmit={handleSubmit}>
-      <div className='flex flex-col lg:flex-row gap-6'>
+    <form onSubmit={handleSubmit} noValidate>
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_16rem] xl:grid-cols-[minmax(0,1fr)_18rem] gap-6">
         {/* 主内容区 */}
-        <div className='flex-1 space-y-4'>
+        <div className="min-w-0 space-y-4">
           {/* 标题输入 */}
-          <div className='space-y-2'>
-            <label htmlFor='title' className='block text-sm font-semibold'>
-              标题
-            </label>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label htmlFor="title" className="block text-sm font-semibold">
+                标题 <span className="text-destructive">*</span>
+              </label>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {formData.title.length} / 100
+              </span>
+            </div>
             <Input
-              id='title'
-              type='text'
+              id="title"
+              type="text"
               value={formData.title}
               onChange={(e) => updateField('title', e.target.value)}
-              className='text-base'
-              placeholder='输入一个清晰、简洁的标题...'
+              className="text-base"
+              placeholder="输入一个清晰、简洁的标题..."
               maxLength={100}
               aria-invalid={!!errors.title}
               autoFocus={!isEditMode}
             />
             {errors.title && (
-              <p className='text-sm text-destructive flex items-center gap-1'>
-                <AlertCircle className='h-3 w-3' />
+              <p className="text-sm text-destructive flex items-center gap-1">
+                <AlertCircle className="h-3 w-3" />
                 <span>{errors.title}</span>
               </p>
             )}
           </div>
 
           {/* 内容输入 */}
-          <div className='space-y-2'>
-            <div className='flex items-center justify-between'>
-              <label htmlFor='content' className='text-sm font-semibold'>
-                内容
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="content" className="text-sm font-semibold">
+                内容 <span className="text-destructive">*</span>
               </label>
+              {!isEditMode && (restoredFromDraft || draftStatus !== 'idle') && (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="inline-flex items-center gap-1">
+                    {draftStatus === 'saving' ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        保存草稿中...
+                      </>
+                    ) : (
+                      <>
+                        <Check className="h-3 w-3 text-primary" />
+                        {restoredFromDraft ? '已恢复上次草稿' : '草稿已自动保存'}
+                      </>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDiscardDraft}
+                    className="inline-flex items-center gap-1 text-destructive hover:underline cursor-pointer"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    丢弃
+                  </button>
+                </div>
+              )}
             </div>
 
             <MarkdownEditor
               value={formData.content}
               onChange={(value) => updateField('content', value)}
-              placeholder='详细描述你的话题内容，支持 Markdown 格式...'
+              placeholder="详细描述你的话题内容，支持 Markdown、@提及成员、行首 / 快捷命令..."
               className={errors.content ? 'border-destructive' : ''}
               toolbar={TOPIC_TOOLBAR}
               uploadType="topics"
               topicId={isEditMode ? initialData?.id : undefined}
+              onKeyDown={handleEditorKeyDown}
             />
 
             {errors.content && (
-              <p className='text-sm text-destructive flex items-center gap-1'>
-                <AlertCircle className='h-3 w-3' />
+              <p className="text-sm text-destructive flex items-center gap-1">
+                <AlertCircle className="h-3 w-3" />
                 <span>{errors.content}</span>
               </p>
             )}
-            <p className='text-xs text-muted-foreground'>
-              支持 Markdown 格式{canUpload ? '，支持粘贴或拖拽上传图片' : ''}
+            <p className="text-xs text-muted-foreground">
+              支持 Markdown 格式、@提及成员、/ 快捷插入、Ctrl/Cmd + Enter 发布{canUpload ? '，支持粘贴或拖拽上传图片' : ''}
             </p>
           </div>
         </div>
 
         {/* 右侧边栏 */}
-        <div className='w-full lg:w-80 shrink-0'>
-          <aside className={`lg:sticky ${stickyTop} flex flex-col gap-6`}>
+        <div className="min-w-0">
+          <aside className={`lg:sticky ${stickyTop} flex flex-col gap-5`}>
             {/* 分类与标签分组区块 */}
             <div className='flex flex-col gap-4 p-5 card-base'>
               {/* 分类选择 */}
               <div className='space-y-3'>
                 <div className='flex items-center gap-2 text-sm font-medium text-foreground/80'>
                   <Folder className='w-4 h-4 text-primary/70' />
-                  <h3>分类</h3>
+                  <h3>
+                    分类 <span className='text-destructive'>*</span>
+                  </h3>
                 </div>
                 <CategorySelector
                   value={formData.categoryId}
                   onChange={(value) => updateField('categoryId', value)}
-                  placeholder='选择一个分类'
+                  placeholder='选择一个版块'
                   featuredFirst
+                  allowClear={false}
                   className='w-full'
                 />
-                {errors.category && (
-                  <p className='text-xs text-destructive flex items-center gap-1'>
-                    <AlertCircle className='h-3 w-3' />
-                    <span>{errors.category}</span>
+                {(errors.categoryId || errors.category) && (
+                  <p className="text-xs text-destructive flex items-center gap-1">
+                    <AlertCircle className="h-3 w-3" />
+                    <span>{errors.categoryId || errors.category}</span>
                   </p>
                 )}
               </div>
@@ -172,12 +249,12 @@ export default function TopicForm({
             </div>
 
             {/* 提交按钮区域 */}
-            <div className='flex flex-col items-center gap-4 pt-2'>
+            <div className='flex flex-col items-center gap-3 pt-1'>
               <Button
                 type='submit'
                 size='lg'
                 className='w-full'
-                disabled={!isFormValid || isSubmitting}
+                disabled={isSubmitting}
               >
                 {isSubmitting ? (
                   <>

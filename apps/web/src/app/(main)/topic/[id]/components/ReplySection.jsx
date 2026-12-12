@@ -1,9 +1,11 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import ReplyList from './ReplyList';
 import ReplyForm from './ReplyForm';
 import { useTopicContext } from '@/modules/forum/contexts/TopicContext';
 import { useReplyList } from '@/modules/forum/hooks/topic/useReplyList';
+import { useAuth } from '@/contexts/AuthContext';
 
 export default function ReplySection({
   initialPosts,
@@ -12,12 +14,20 @@ export default function ReplySection({
   currentPage,
   limit,
 }) {
+  const router = useRouter();
+  const { user } = useAuth();
   const {
     topic,
     isRewardEnabled,
     rewardStats,
-    handleRewardSuccess
+    handleRewardSuccess,
+    refreshTopic,
+    toggleAcceptAnswer,
   } = useTopicContext();
+
+  const canAcceptAnswer = Boolean(
+    user && (user.id === topic.userId || topic.canPin)
+  );
 
   const {
     posts,
@@ -25,13 +35,22 @@ export default function ReplySection({
     repliesContainerRef,
     handlePageChange,
     handlePostDeleted,
-    handleReplyAdded,
+    handleReplyAdded: appendReply,
   } = useReplyList({
     topicId: topic.id,
     initialPosts,
     totalPosts: initialTotalPosts,
     currentPage,
+    limit,
   });
+
+  // 无论主回复还是楼中楼回复，发布成功后均检查是否需要解锁受保护内容
+  const handleReplyAdded = (newPost) => {
+    appendReply(newPost);
+    if (topic.hasProtectedContent && !topic.hasReplied) {
+      refreshTopic();
+    }
+  };
 
   return (
     <>
@@ -50,6 +69,10 @@ export default function ReplySection({
         onReplyAdded={handleReplyAdded}
         repliesContainerRef={repliesContainerRef}
         onPageChange={handlePageChange}
+        acceptedPostId={topic.acceptedPostId}
+        canAcceptAnswer={canAcceptAnswer}
+        onToggleAcceptAnswer={toggleAcceptAnswer}
+        onRestored={() => router.refresh()}
       />
 
       {/* 回复表单 */}

@@ -12,7 +12,7 @@ export function PageHeader({ title, description, actions, className }) {
   return (
     <div className={cn('flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6', className)}>
       <div className='min-w-0'>
-        <h1 className='text-xl md:text-2xl font-bold text-foreground'>
+        <h1 className='text-xl md:text-2xl font-bold tracking-tight text-foreground'>
           {title}
         </h1>
         {description && (

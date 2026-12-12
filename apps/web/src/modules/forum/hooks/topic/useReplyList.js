@@ -17,6 +17,7 @@ export function useReplyList({
   initialPosts,
   totalPosts: initialTotalPosts,
   currentPage,
+  limit = 20,
 }) {
   const router = useRouter();
   const [posts, setPosts] = useState(initialPosts);
@@ -26,20 +27,20 @@ export function useReplyList({
 
   // 当服务端数据更新时（分页切换），更新本地状态
   useEffect(() => {
-    if (initialPosts !== posts) {
-        setPosts(initialPosts);
-        setTotalPosts(initialTotalPosts);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setPosts(initialPosts);
+    setTotalPosts(initialTotalPosts);
   }, [initialPosts, initialTotalPosts]);
 
-  // 页码变化时滚动到顶部
+  // 页码变化时滚动到顶部（若 URL 含 #post- 深链锚点则交由 hash 导航接管，避免滚动冲突）
   useEffect(() => {
     if (currentPage !== prevPageRef.current) {
+      const hasPostHash = typeof window !== 'undefined' && /^#post-\d+$/.test(window.location.hash);
+      if (!hasPostHash) {
         repliesContainerRef.current?.scrollIntoView({
           behavior: 'smooth',
           block: 'start',
         });
+      }
       prevPageRef.current = currentPage;
     }
   }, [currentPage]);
@@ -65,12 +66,19 @@ export function useReplyList({
 
   /**
    * 处理新回复添加
-   * 将新回复追加到列表末尾，并增加总数
+   * 仅当处于最后一页且未超出本页容量时直接追加；否则跳转到包含新楼层的最后一页并定位
    * @param {Object} newPost - 新添加的回复对象
    */
   const handleReplyAdded = (newPost) => {
+    const nextTotal = totalPosts + 1;
+    const targetPage = Math.max(1, Math.ceil(nextTotal / limit));
+    setTotalPosts(nextTotal);
+
+    if (currentPage < targetPage) {
+      router.push(`/topic/${topicId}?p=${targetPage}#post-${newPost.id}`, { scroll: false });
+      return;
+    }
     setPosts((prevPosts) => [...prevPosts, newPost]);
-    setTotalPosts((prev) => prev + 1);
   };
 
   // 供 useImperativeHandle 使用的 addPost

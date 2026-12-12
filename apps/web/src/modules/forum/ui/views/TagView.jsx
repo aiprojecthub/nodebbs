@@ -1,40 +1,59 @@
+import Link from '@/components/common/Link';
+import { ChevronRight, Hash, Plus } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { TopicList } from '@/modules/forum/components/topic/TopicList';
 import { TopicSortTabs } from '@/modules/forum/components/topic/TopicSortTabs';
-import { Tag } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
-import SidebarLayout from '../layouts/SidebarLayout';
 import TopicFeed from '../components/TopicFeed';
 
 /**
  * 标签详情页
+ * 与版块详情页统一面包屑、图标语汇（Hash）与快捷发帖入口
  */
 export default function TagView({ tag, sort, data, page, totalPages, limit }) {
-
   return (
-    <SidebarLayout>
-      <div>
+    <div>
+        {/* 可见面包屑导航 */}
+        <nav aria-label="面包屑导航" className="flex items-center flex-wrap gap-1.5 text-xs text-muted-foreground mb-3">
+          <Link href="/" className="hover:text-foreground transition-colors">
+            首页
+          </Link>
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+          <Link href="/tags" className="hover:text-foreground transition-colors">
+            标签广场
+          </Link>
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-60" />
+          <span className="text-foreground font-medium truncate">#{tag.name}</span>
+        </nav>
+
         {/* 标签信息头部 */}
-        <div className='bg-card border border-border rounded-lg p-5 mb-4'>
-          <div className='flex items-start gap-4'>
-            <div className='p-3 bg-primary/10 rounded-lg'>
-              <Tag className='h-6 w-6 text-primary' />
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="p-2.5 bg-primary/10 rounded-lg shrink-0 mt-0.5">
+              <Hash className="h-5 w-5 text-primary" />
             </div>
-            <div>
-              <h1 className='text-2xl font-bold flex items-center gap-3'>
-                {tag.name}
-                <Badge variant='secondary' className='text-sm font-normal'>
+            <div className="min-w-0">
+              <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2.5 flex-wrap">
+                <span className="truncate">{tag.name}</span>
+                <Badge variant="secondary" className="text-xs font-normal tabular-nums">
                   {data.total} 个话题
                 </Badge>
               </h1>
               {tag.description && (
-                <p className='mt-2 text-muted-foreground'>{tag.description}</p>
+                <p className="mt-1 text-sm text-muted-foreground">{tag.description}</p>
               )}
             </div>
           </div>
-        </div>
 
-        <div className='flex justify-end mb-4'>
-          <TopicSortTabs defaultValue={sort} className='w-auto' />
+          <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
+            <TopicSortTabs defaultValue={sort} className="w-auto" />
+            <Link href={`/create?tag=${encodeURIComponent(tag.name)}`}>
+              <Button size="sm" variant="outline" className="h-9 gap-1 text-xs">
+                <Plus className="h-3.5 w-3.5" />
+                发话题
+              </Button>
+            </Link>
+          </div>
         </div>
 
         <TopicList
@@ -48,6 +67,5 @@ export default function TagView({ tag, sort, data, page, totalPages, limit }) {
           component={TopicFeed}
         />
       </div>
-    </SidebarLayout>
   );
 }

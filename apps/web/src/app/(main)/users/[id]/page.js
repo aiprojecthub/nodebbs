@@ -1,11 +1,15 @@
 import { notFound } from 'next/navigation';
 import { getUserData, getUserTopics, getUserPosts } from '@/lib/server/users';
+import { getSiteInfo } from '@/lib/server/layout';
 import { UserView } from '@/modules/forum/ui';
 
 // 生成页面元数据（SEO优化）
 export async function generateMetadata({ params }) {
   const { id } = await params;
-  const user = await getUserData(id);
+  const [user, { siteName, siteUrl, siteLogo }] = await Promise.all([
+    getUserData(id),
+    getSiteInfo(),
+  ]);
 
   if (!user) {
     return {
@@ -13,13 +17,25 @@ export async function generateMetadata({ params }) {
     };
   }
 
+  const displayName = user.name || user.username;
+  const description = `查看 ${displayName} 的个人主页，包括发布的话题和参与的回复。`;
+  const ogImageUrl = siteUrl && !siteLogo.startsWith('http') ? `${siteUrl}${siteLogo}` : siteLogo;
+
   return {
-    title: `${user.name || user.username} - 用户主页`,
-    description: `查看 ${user.name || user.username} 的个人主页，包括发布的话题和参与的回复。`,
+    title: `${displayName} - 用户主页`,
+    description,
+    alternates: {
+      canonical: `/users/${id}`,
+    },
     openGraph: {
-      title: `${user.name || user.username} - 用户主页`,
-      description: `查看 ${user.name || user.username} 的个人主页`,
+      title: `${displayName} - 用户主页`,
+      description,
+      siteName,
       type: 'profile',
+      ...(siteUrl && {
+        url: `${siteUrl}/users/${id}`,
+        images: [{ url: ogImageUrl, alt: siteName }],
+      }),
     },
   };
 }
@@ -28,8 +44,9 @@ export async function generateMetadata({ params }) {
 export default async function UserProfilePage({ params, searchParams }) {
   const { id } = await params;
   const resolvedSearchParams = await searchParams;
-  const tab = resolvedSearchParams.tab || 'topics';
-  const currentPage = parseInt(resolvedSearchParams.page) || 1;
+  const rawTab = resolvedSearchParams.tab;
+  const tab = rawTab === 'posts' ? 'posts' : 'topics';
+  const currentPage = Math.max(1, parseInt(resolvedSearchParams.page, 10) || 1);
   const LIMIT = 20;
 
   // 获取用户数据

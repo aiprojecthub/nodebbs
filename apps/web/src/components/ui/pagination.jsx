@@ -44,17 +44,35 @@ function PaginationLink({
   className,
   isActive,
   size = "icon",
+  href,
+  disabled,
   ...props
 }) {
+  const classes = cn(buttonVariants({
+    variant: isActive ? "outline" : "ghost",
+    size,
+  }), className);
+
+  if (href && !disabled) {
+    return (
+      <a
+        href={href}
+        aria-current={isActive ? "page" : undefined}
+        data-slot="pagination-link"
+        data-active={isActive}
+        className={classes}
+        {...props} />
+    );
+  }
+
   return (
-    <a
+    <button
+      type="button"
+      disabled={disabled}
       aria-current={isActive ? "page" : undefined}
       data-slot="pagination-link"
       data-active={isActive}
-      className={cn(buttonVariants({
-        variant: isActive ? "outline" : "ghost",
-        size,
-      }), className)}
+      className={classes}
       {...props} />
   );
 }
@@ -65,12 +83,12 @@ function PaginationPrevious({
 }) {
   return (
     <PaginationLink
-      aria-label="Go to previous page"
+      aria-label="上一页"
       size="default"
       className={cn("gap-1 px-2.5 sm:pl-2.5 cursor-pointer", className)}
       {...props}>
       <ChevronLeftIcon />
-      <span className="hidden">上一页</span>
+      <span className="hidden sm:inline">上一页</span>
     </PaginationLink>
   );
 }
@@ -81,11 +99,11 @@ function PaginationNext({
 }) {
   return (
     <PaginationLink
-      aria-label="Go to next page"
+      aria-label="下一页"
       size="default"
       className={cn("gap-1 px-2.5 sm:pr-2.5 cursor-pointer", className)}
       {...props}>
-      <span className="hidden">下一页</span>
+      <span className="hidden sm:inline">下一页</span>
       <ChevronRightIcon />
     </PaginationLink>
   );
@@ -102,7 +120,7 @@ function PaginationEllipsis({
       className={cn("flex size-9 items-center justify-center", className)}
       {...props}>
       <MoreHorizontalIcon className="size-4" />
-      <span className="sr-only">More pages</span>
+      <span className="sr-only">更多页码</span>
     </span>
   );
 }

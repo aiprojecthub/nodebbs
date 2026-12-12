@@ -84,21 +84,21 @@ export async function getCategoriesData(params = {}) {
  * @param {string} slug - 分类slug
  * @returns {Promise<Object|null>} 分类数据
  */
-export async function getCategoryBySlug(slug) {
+export const getCategoryBySlug = cache(async (slug) => {
   return fetchData(`/categories/${slug}`, { fallback: null });
-}
+});
 
 /**
  * 服务端获取统计数据
  * @returns {Promise<Object>} 统计数据
  */
-export async function getStatsData() {
+export const getStatsData = cache(async () => {
   // 成功但无数据时返回 null（沿用原行为）；失败兜底为零值统计对象
   return fetchData('/stats', {
     fallback: { totalTopics: 0, totalPosts: 0, totalUsers: 0, online: { total: 0 } },
     select: (data) => data || null,
   });
-}
+});
 
 /**
  * 服务端获取热门标签
@@ -146,9 +146,9 @@ export async function getPostsData(topicId, page = 1, limit = 20) {
  * @param {string} slug - 标签slug
  * @returns {Promise<Object|null>} 标签数据
  */
-export async function getTagData(slug) {
+export const getTagData = cache(async (slug) => {
   return fetchData(`/tags/${slug}`, { fallback: null });
-}
+});
 
 /**
  * 将扁平分类列表组装为树形结构
@@ -169,15 +169,23 @@ export function buildCategoryTree(data) {
       const parent = categoryMap.get(cat.parentId);
       if (parent) {
         parent.subcategories.push(category);
+      } else {
+        // 防御性兜底：若父分类不可见但子分类可见，提升为顶级避免静默丢失
+        rootCategories.push(category);
       }
     } else {
       rootCategories.push(category);
     }
   });
 
-  const sortByName = (a, b) => a.name.localeCompare(b.name);
+  const sortCategoriesComparator = (a, b) => {
+    const featuredDiff = (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0);
+    if (featuredDiff !== 0) return featuredDiff;
+    const posDiff = (a.position ?? 0) - (b.position ?? 0);
+    return posDiff !== 0 ? posDiff : a.name.localeCompare(b.name);
+  };
   const sortCategories = (cats) => {
-    cats.sort(sortByName);
+    cats.sort(sortCategoriesComparator);
     cats.forEach(cat => {
       if (cat.subcategories.length > 0) {
         sortCategories(cat.subcategories);

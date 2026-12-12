@@ -20,7 +20,7 @@ export default function BannedBanner() {
 
   return (
     <div className='bg-destructive/10 border-b border-destructive/30'>
-      <div className='container mx-auto px-4 py-3'>
+      <div className='max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3'>
         <div className='flex items-start gap-3'>
           <Ban className='h-5 w-5 text-destructive shrink-0 mt-0.5' />
           <div className='text-sm text-destructive'>

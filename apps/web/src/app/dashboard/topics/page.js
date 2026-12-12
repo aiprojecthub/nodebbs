@@ -13,6 +13,7 @@ import {
   PinOff,
   Clock,
   AlertCircle,
+  RotateCcw,
 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import Time from '@/components/common/Time';
@@ -35,10 +36,11 @@ export default function AdminTopicsPage() {
     selectedIds,
     setSelectedIds,
     batchDeleting,
-    handleTogglePin,
+    handleSetPin,
     handleToggleClosed,
     handleDeleteClick,
     handleBatchDelete,
+    handleRestore,
   } = useTopicManagement();
 
   const columns = [
@@ -60,7 +62,16 @@ export default function AdminTopicsPage() {
           >
             {value}
           </Link>
-          {row.isPinned && <Pin className='h-3 w-3 text-orange-500' />}
+          {row.isPinned && (
+            <Badge
+              variant="secondary"
+              className="h-5 px-1.5 text-xs font-normal gap-0.5 bg-primary/10 text-primary border-0"
+              title={row.pinScope === 'category' ? '仅在所属版块置顶' : '在首页与所属版块置顶'}
+            >
+              <Pin className="h-3 w-3" />
+              {row.pinScope === 'category' ? '版块置顶' : '全站置顶'}
+            </Badge>
+          )}
           {row.isClosed && (
             <Lock className='h-3 w-3 text-muted-foreground' />
           )}
@@ -163,10 +174,22 @@ export default function AdminTopicsPage() {
             },
             { separator: true },
             {
-              label: row.isPinned ? '取消置顶' : '置顶话题',
-              icon: row.isPinned ? PinOff : Pin,
-              onClick: () => handleTogglePin(row.id, row.isPinned),
-              hidden: !hasPermission('dashboard.topics'),
+              label: row.isPinned ? '切换为版块置顶' : '版块置顶',
+              icon: Pin,
+              onClick: () => handleSetPin(row.id, true, 'category'),
+              hidden: !hasPermission('dashboard.topics') || (row.isPinned && row.pinScope === 'category'),
+            },
+            {
+              label: row.isPinned ? '切换为全站置顶' : '全站置顶',
+              icon: Pin,
+              onClick: () => handleSetPin(row.id, true, 'global'),
+              hidden: !hasPermission('dashboard.topics') || (row.isPinned && row.pinScope !== 'category'),
+            },
+            {
+              label: '取消置顶',
+              icon: PinOff,
+              onClick: () => handleSetPin(row.id, false),
+              hidden: !hasPermission('dashboard.topics') || !row.isPinned,
             },
             {
               label: row.isClosed ? '重新开启' : '关闭话题',
@@ -175,6 +198,12 @@ export default function AdminTopicsPage() {
               hidden: !hasPermission('dashboard.topics'),
             },
             { separator: true, hidden: !hasPermission('dashboard.topics') },
+            {
+              label: '恢复话题',
+              icon: RotateCcw,
+              onClick: () => handleRestore(row),
+              hidden: !row.isDeleted || !hasPermission('dashboard.topics'),
+            },
             {
               label: '删除',
               icon: Trash2,

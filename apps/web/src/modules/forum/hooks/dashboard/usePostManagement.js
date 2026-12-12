@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useAdminList } from '@/hooks/dashboard/useAdminList';
 import { postApi } from '@/lib/api';
 import { confirm } from '@/components/common/ConfirmPopover';
@@ -8,14 +8,13 @@ import { toast } from 'sonner';
 
 /**
  * 回复管理 Hook
- * 组合 useAdminList，添加删除操作
+ * 组合 useAdminList，提供删除、恢复与批量删除操作
  */
 export function usePostManagement() {
   const list = useAdminList({
     fetchFn: async (params) => {
       const apiParams = { ...params, dashboard: true };
 
-      // 状态过滤映射
       if (params.statusFilter === 'deleted') {
         apiParams.isDeleted = true;
       } else if (params.statusFilter && params.statusFilter !== 'all') {
@@ -29,7 +28,14 @@ export function usePostManagement() {
     defaultFilters: { statusFilter: 'all' },
   });
 
-  const { removeItem, updateItem, filters } = list;
+  const { removeItem, updateItem, filters, debouncedSearch, refreshList } = list;
+
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [batchDeleting, setBatchDeleting] = useState(false);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [debouncedSearch, filters.statusFilter]);
 
   // ===== 删除操作 =====
   const handleDeleteClick = useCallback(
@@ -53,7 +59,6 @@ export function usePostManagement() {
         if (isHard) {
           removeItem(post.id);
         } else {
-          // 逻辑删除：根据筛选条件决定移除还是更新
           const currentFilter = filters.statusFilter;
           if (currentFilter !== 'all' && currentFilter !== 'deleted') {
             removeItem(post.id);
@@ -69,8 +74,59 @@ export function usePostManagement() {
     [removeItem, updateItem, filters]
   );
 
+  // ===== 恢复已软删除的回复 =====
+  const handleRestore = useCallback(
+    async (post) => {
+      try {
+        await postApi.restore(post.id);
+        toast.success('回复已恢复');
+        if (filters.statusFilter === 'deleted') {
+          removeItem(post.id);
+        } else {
+          updateItem(post.id, { isDeleted: false });
+        }
+      } catch (err) {
+        console.error('恢复失败:', err);
+        toast.error(err.message || '恢复失败');
+      }
+    },
+    [removeItem, updateItem, filters]
+  );
+
+  // ===== 批量删除 =====
+  const handleBatchDelete = useCallback(
+    async (ids, e) => {
+      const count = ids.size;
+      const confirmed = await confirm(e, {
+        title: `确认批量删除 ${count} 条回复？`,
+        description: '删除后回复将不再显示，可在「已删除」筛选中恢复。',
+        confirmText: '确认删除',
+        variant: 'destructive',
+      });
+      if (!confirmed) return;
+
+      setBatchDeleting(true);
+      try {
+        const result = await postApi.batchDelete([...ids]);
+        toast.success(`已删除 ${result.count} 条回复`);
+        setSelectedIds(new Set());
+        refreshList();
+      } catch (err) {
+        toast.error(err.message || '批量删除失败');
+      } finally {
+        setBatchDeleting(false);
+      }
+    },
+    [refreshList]
+  );
+
   return {
     ...list,
+    selectedIds,
+    setSelectedIds,
+    batchDeleting,
     handleDeleteClick,
+    handleRestore,
+    handleBatchDelete,
   };
 }

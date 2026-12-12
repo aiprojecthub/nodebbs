@@ -1,23 +1,18 @@
 import db from '#core/db/index.js';
 import { topics, categories, tags } from '#modules/forum/db/schema.js';
 import { and, eq, gt, gte, lt, inArray, max, count } from 'drizzle-orm';
+import { getReadableCategoryIds } from '../../services/visibilityService.js';
 
 /**
  * 计算「匿名访客（guest）可见」的分类 ID 集合：
- * 非私有分类 ∩ guest 的 topic.read 可见分类。
+ * 排除所有自身私有或祖先私有的分类，并与 guest 的 topic.read 取交集。
  */
 export async function getPublicCategoryIds(fastify, request) {
-  const allowed = await fastify.permission.getAllowedCategories(request, 'topic.read');
-  const rows = await db
-    .select({ id: categories.id })
-    .from(categories)
-    .where(eq(categories.isPrivate, false));
-  let ids = rows.map((r) => r.id);
-  if (Array.isArray(allowed)) {
-    const allowedSet = new Set(allowed);
-    ids = ids.filter((id) => allowedSet.has(id));
-  }
-  return ids;
+  return getReadableCategoryIds({
+    request: { ...request, user: null },
+    permission: fastify.permission,
+    includePrivateForManager: false,
+  });
 }
 
 function topicLastmod(t) {
@@ -90,14 +85,17 @@ export default async function forumSitemapRoutes(fastify) {
         querystring: {
           type: 'object',
           properties: {
-            minId: { type: 'number', default: 0 },
-            maxId: { type: 'number', default: 10000 },
+            minId: { type: 'number', minimum: 0, default: 0 },
+            maxId: { type: 'number', minimum: 0, default: 10000 },
           },
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const { minId = 0, maxId = 10000 } = request.query;
+      if (maxId <= minId || maxId - minId > 10000) {
+        return reply.code(400).send({ error: '分片跨度必须在 1 到 10000 之间' });
+      }
       const categoryIds = await getPublicCategoryIds(fastify, request);
       if (categoryIds.length === 0) return { items: [] };
       const rows = await db

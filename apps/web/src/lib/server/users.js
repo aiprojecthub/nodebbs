@@ -1,6 +1,7 @@
 /**
  * 用户相关的服务端数据获取函数
  */
+import { cache } from 'react';
 import { fetchData } from '@/lib/server/api';
 
 /**
@@ -8,9 +9,9 @@ import { fetchData } from '@/lib/server/api';
  * @param {string} username - 用户名
  * @returns {Promise<object|null>} 用户数据
  */
-export async function getUserData(username) {
+export const getUserData = cache(async (username) => {
   return fetchData(`/users/${username}`, { fallback: null });
-}
+});
 
 /**
  * 获取用户发布的话题列表

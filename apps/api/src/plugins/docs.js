@@ -483,7 +483,8 @@ async function docsPlugin(fastify, opts) {
                 description: '父分类ID',
               },
               position: { type: 'number', description: '排序位置' },
-              isPrivate: { type: 'boolean', description: '是否私有' },
+              isPrivate: { type: 'boolean', description: '是否私有（受限访问）' },
+              allowedRoleIds: { type: 'array', items: { type: 'number' }, description: '私有分类允许访问的角色 ID 列表' },
               isFeatured: { type: 'boolean', description: '是否精选' },
               createdAt: {
                 type: 'string',

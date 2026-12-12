@@ -13,6 +13,7 @@ import db from '#core/db/index.js';
 import { lotteries, lotteryParticipants, topics } from '#modules/forum/db/schema.js';
 import { users } from '#core/db/schema.js';
 import { and, asc, eq } from 'drizzle-orm';
+import { checkTopicVisibility } from '../../services/visibilityService.js';
 
 export default async function lotteryRoutes(fastify, options) {
   // POST /lotteries — 创建抽奖
@@ -78,8 +79,8 @@ export default async function lotteryRoutes(fastify, options) {
         querystring: {
           type: 'object',
           properties: {
-            page: { type: 'number', default: 1 },
-            limit: { type: 'number', default: 20, maximum: 100 },
+            page: { type: 'number', minimum: 1, default: 1 },
+            limit: { type: 'number', minimum: 1, default: 20, maximum: 100 },
           },
         },
       },
@@ -144,9 +145,13 @@ export default async function lotteryRoutes(fastify, options) {
       },
     },
     async (request, reply) => {
-      const userId = request.user?.id ?? null;
       // 到期未开奖时在此惰性开奖，用户打开话题即可看到结果，无需等待 2 小时的清理调度
-      const result = await getLottery(request.params.id, userId, fastify.ledger);
+      const result = await getLottery(
+        request.params.id,
+        request.user ?? null,
+        fastify.ledger,
+        fastify.permission
+      );
       if (!result) {
         return reply.code(404).send({ error: '抽奖不存在' });
       }
@@ -172,12 +177,32 @@ export default async function lotteryRoutes(fastify, options) {
     async (request, reply) => {
       await maybeDrawDue(request.params.id, fastify.ledger);
       const [row] = await db
-        .select({ status: lotteries.status })
+        .select({
+          status: lotteries.status,
+          topicId: lotteries.topicId,
+          userId: lotteries.userId,
+        })
         .from(lotteries)
         .where(eq(lotteries.id, request.params.id))
         .limit(1);
       if (!row) {
         return reply.code(404).send({ error: '抽奖不存在' });
+      }
+      if (row.topicId == null) {
+        const isOwner = request.user && request.user.id === row.userId;
+        const canManage = request.user ? await fastify.permission.can(request, 'dashboard.lotteries') : false;
+        if (!isOwner && !canManage) {
+          return reply.code(404).send({ error: '抽奖不存在' });
+        }
+      } else {
+        const { visible } = await checkTopicVisibility({
+          topicId: row.topicId,
+          user: request.user ?? null,
+          permission: fastify.permission,
+        });
+        if (!visible) {
+          return reply.code(404).send({ error: '抽奖不存在' });
+        }
       }
       if (row.status !== 'drawn') {
         return { winners: [] };
@@ -220,7 +245,7 @@ export default async function lotteryRoutes(fastify, options) {
       try {
         // 先结算到期抽奖，避免把"已到点但未开奖"误报成"已截止"
         await maybeDrawDue(request.params.id, fastify.ledger);
-        return await enterLottery(request.params.id, request.user.id);
+        return await enterLottery(request.params.id, request.user, fastify.permission);
       } catch (err) {
         if (err.statusCode) {
           return reply.code(err.statusCode).send({ error: err.message });
@@ -248,12 +273,15 @@ export default async function lotteryRoutes(fastify, options) {
     },
     async (request, reply) => {
       const [row] = await db
-        .select({ id: lotteries.id, userId: lotteries.userId, status: lotteries.status })
+        .select({ id: lotteries.id, userId: lotteries.userId, status: lotteries.status, topicId: lotteries.topicId })
         .from(lotteries)
         .where(eq(lotteries.id, request.params.id))
         .limit(1);
       if (!row) {
         return reply.code(404).send({ error: '抽奖不存在' });
+      }
+      if (row.topicId == null) {
+        return reply.code(400).send({ error: '草稿抽奖不能开奖' });
       }
       if (row.status !== 'pending') {
         return reply.code(400).send({ error: '抽奖已开奖或已取消' });

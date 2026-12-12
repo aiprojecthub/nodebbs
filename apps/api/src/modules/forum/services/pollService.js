@@ -3,6 +3,7 @@ import { polls, pollOptions, pollVotes, topics } from '#modules/forum/db/schema.
 import { users } from '#core/db/schema.js';
 import { and, asc, desc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { extractPollIds, stripPollDirectives } from '../utils/extractPollIds.js';
+import { checkTopicVisibility } from './visibilityService.js';
 
 /**
  * 校验 poll 表单数据。createPoll 与 updateDraft 共用。
@@ -75,10 +76,14 @@ export async function createPoll(data, userId) {
  * 获取投票详情（含选项 + 当前用户已投选项 + 是否过期）
  *
  * @param {number} pollId
- * @param {number|null} userId - 未登录传 null
- * @returns {Promise<object|null>} 不存在或关联话题已软删返回 null
+ * @param {object|number|null} userOrId - request.user 或 userId，未登录传 null
+ * @param {object|null} [permission] - fastify.permission（提供时强制校验草稿归属与话题可见性）
+ * @returns {Promise<object|null>} 不存在或无权查看返回 null
  */
-export async function getPoll(pollId, userId) {
+export async function getPoll(pollId, userOrId, permission = null) {
+  const user = userOrId && typeof userOrId === 'object' ? userOrId : (userOrId ? { id: userOrId } : null);
+  const userId = user?.id ?? null;
+
   const [poll] = await db
     .select()
     .from(polls)
@@ -87,8 +92,22 @@ export async function getPoll(pollId, userId) {
 
   if (!poll) return null;
 
-  // 校验关联 topic 未软删：spec §6.4
-  if (poll.topicId) {
+  if (poll.topicId == null) {
+    // 草稿仅创建者或具备 dashboard.polls 权限者可见
+    if (permission) {
+      const isOwner = userId !== null && userId === poll.userId;
+      const canManage = userId ? await permission.hasPermission(userId, 'dashboard.polls') : false;
+      if (!isOwner && !canManage) return null;
+    }
+  } else if (permission) {
+    const { visible } = await checkTopicVisibility({
+      topicId: poll.topicId,
+      user,
+      permission,
+    });
+    if (!visible) return null;
+  } else {
+    // 兼容内部调用：至少校验话题未软删
     const [topic] = await db
       .select({ isDeleted: topics.isDeleted })
       .from(topics)
@@ -137,15 +156,19 @@ export async function getPoll(pollId, userId) {
 }
 
 /**
- * 投票（事务 + UNIQUE 兜底）
+ * 投票（事务 + 咨询锁防并发多次投票 + UNIQUE 兜底）
  *
  * @param {number} pollId
- * @param {number} userId
+ * @param {object|number} userOrId - request.user 或 userId
  * @param {number[]} optionIds
+ * @param {object|null} [permission] - fastify.permission
  * @returns {Promise<{success:true}>}
- * @throws {Error & {statusCode: number}} 400 / 404 / 409
+ * @throws {Error & {statusCode: number}} 400 / 403 / 404 / 409
  */
-export async function castVote(pollId, userId, optionIds) {
+export async function castVote(pollId, userOrId, optionIds, permission = null) {
+  const user = userOrId && typeof userOrId === 'object' ? userOrId : { id: userOrId };
+  const userId = user.id;
+
   if (!Array.isArray(optionIds) || optionIds.length === 0) {
     throw Object.assign(new Error('请至少选择一项'), { statusCode: 400 });
   }
@@ -158,6 +181,27 @@ export async function castVote(pollId, userId, optionIds) {
   if (!poll) {
     throw Object.assign(new Error('投票不存在'), { statusCode: 404 });
   }
+  if (poll.topicId == null) {
+    throw Object.assign(new Error('草稿投票不能参与投票'), { statusCode: 400 });
+  }
+
+  if (permission) {
+    const { visible, topic } = await checkTopicVisibility({
+      topicId: poll.topicId,
+      user,
+      permission,
+    });
+    if (!visible) {
+      throw Object.assign(new Error('投票不存在'), { statusCode: 404 });
+    }
+    if (topic.isClosed) {
+      throw Object.assign(new Error('话题已关闭，无法投票'), { statusCode: 403 });
+    }
+    if (topic.approvalStatus !== 'approved') {
+      throw Object.assign(new Error('话题正在审核中，暂时无法投票'), { statusCode: 403 });
+    }
+  }
+
   if (poll.closedAt && new Date(poll.closedAt).getTime() <= Date.now()) {
     throw Object.assign(new Error('投票已结束'), { statusCode: 400 });
   }
@@ -181,7 +225,19 @@ export async function castVote(pollId, userId, optionIds) {
 
   try {
     await db.transaction(async (tx) => {
-      // 先尝试插入所有投票行；UNIQUE(pollId, userId, optionId) 兜底防重复
+      // 对 (pollId, userId) 加事务级咨询锁，串行化同一用户在同投票下的并发提交，彻底堵死单选/多选分次刷票
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${pollId}::int, ${userId}::int)`);
+
+      const existingVotes = await tx
+        .select({ id: pollVotes.id })
+        .from(pollVotes)
+        .where(and(eq(pollVotes.pollId, pollId), eq(pollVotes.userId, userId)))
+        .limit(1);
+
+      if (existingVotes.length > 0) {
+        throw Object.assign(new Error('您已投过票'), { statusCode: 409 });
+      }
+
       const voteRows = uniqueOptionIds.map((optionId) => ({
         pollId,
         optionId,
@@ -205,6 +261,9 @@ export async function castVote(pollId, userId, optionIds) {
     });
     return { success: true };
   } catch (err) {
+    if (err.statusCode) {
+      throw err;
+    }
     // PG UNIQUE violation (drizzle wraps the underlying error in err.cause)
     if (err.code === '23505' || err.cause?.code === '23505') {
       throw Object.assign(new Error('您已投过票'), { statusCode: 409 });
@@ -219,12 +278,18 @@ export async function castVote(pollId, userId, optionIds) {
  * @param {number} pollId
  * @param {number} optionId
  * @param {{page?: number, limit?: number}} pagination
+ * @param {object|null} [user]
+ * @param {object|null} [permission]
  * @returns {Promise<{voters: Array, total: number}>}
- * @throws {Error & {statusCode: number}} 403 匿名投票
+ * @throws {Error & {statusCode: number}} 403 / 404
  */
-export async function listVoters(pollId, optionId, { page = 1, limit = 20 } = {}) {
+export async function listVoters(pollId, optionId, { page = 1, limit = 20 } = {}, user = null, permission = null) {
   const [poll] = await db
-    .select({ isAnonymous: polls.isAnonymous })
+    .select({
+      isAnonymous: polls.isAnonymous,
+      topicId: polls.topicId,
+      userId: polls.userId,
+    })
     .from(polls)
     .where(eq(polls.id, pollId))
     .limit(1);
@@ -232,6 +297,26 @@ export async function listVoters(pollId, optionId, { page = 1, limit = 20 } = {}
   if (!poll) {
     throw Object.assign(new Error('投票不存在'), { statusCode: 404 });
   }
+
+  if (permission) {
+    if (poll.topicId == null) {
+      const isOwner = user && user.id === poll.userId;
+      const canManage = user ? await permission.hasPermission(user.id, 'dashboard.polls') : false;
+      if (!isOwner && !canManage) {
+        throw Object.assign(new Error('投票不存在'), { statusCode: 404 });
+      }
+    } else {
+      const { visible } = await checkTopicVisibility({
+        topicId: poll.topicId,
+        user,
+        permission,
+      });
+      if (!visible) {
+        throw Object.assign(new Error('投票不存在'), { statusCode: 404 });
+      }
+    }
+  }
+
   if (poll.isAnonymous) {
     throw Object.assign(new Error('该投票为匿名，无法查看投票者'), { statusCode: 403 });
   }

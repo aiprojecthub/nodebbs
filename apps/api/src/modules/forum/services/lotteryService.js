@@ -1,3 +1,4 @@
+import { randomBytes, randomInt } from 'node:crypto';
 import db from '#core/db/index.js';
 import {
   lotteries,
@@ -8,9 +9,11 @@ import {
 } from '#modules/forum/db/schema.js';
 import { users } from '#core/db/schema.js';
 import { and, asc, desc, eq, gt, inArray, isNull, lte, lt, sql } from 'drizzle-orm';
-import { DEFAULT_CURRENCY_CODE } from '#core/extensions/ledger/constants.js';
 import { extractLotteryIds, stripLotteryDirectives } from '../utils/extractLotteryIds.js';
 import notificationService from '#core/services/notificationService.js';
+import { checkTopicVisibility } from './visibilityService.js';
+
+const DEFAULT_CURRENCY_CODE = 'credits';
 
 /**
  * 抽奖业务模块
@@ -27,7 +30,7 @@ const MAX_PRIZE_DESC = 1000;
 const MAX_WINNERS = 1000;
 
 function makeRefId(action, lotteryHint, userId) {
-  return `lottery_${lotteryHint}_${action}_${userId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return `lottery_${lotteryHint}_${action}_${userId}_${Date.now()}_${randomBytes(4).toString('hex')}`;
 }
 
 function err(message, statusCode) {
@@ -258,11 +261,15 @@ export async function maybeDrawDue(lotteryId, ledger, { triggerSource = 'lazy-re
 
 /**
  * 获取抽奖详情。
- * - 关联 topic 软删 → 返回 null
+ * - 草稿仅创建者或 dashboard.lotteries 可见
+ * - 关联 topic 不可见/已软删 → 返回 null
  * - prizeDescription 仅对中奖者或创建者返回
  * - 传入 ledger 时：到期未开奖会先惰性开奖，再返回最新结果
  */
-export async function getLottery(lotteryId, userId, ledger = null) {
+export async function getLottery(lotteryId, userOrId, ledger = null, permission = null) {
+  const user = userOrId && typeof userOrId === 'object' ? userOrId : (userOrId ? { id: userOrId } : null);
+  const userId = user?.id ?? null;
+
   if (ledger) {
     await maybeDrawDue(lotteryId, ledger);
   }
@@ -275,7 +282,20 @@ export async function getLottery(lotteryId, userId, ledger = null) {
 
   if (!row) return null;
 
-  if (row.topicId) {
+  if (row.topicId == null) {
+    if (permission) {
+      const isOwner = userId !== null && userId === row.userId;
+      const canManage = userId ? await permission.hasPermission(userId, 'dashboard.lotteries') : false;
+      if (!isOwner && !canManage) return null;
+    }
+  } else if (permission) {
+    const { visible } = await checkTopicVisibility({
+      topicId: row.topicId,
+      user,
+      permission,
+    });
+    if (!visible) return null;
+  } else {
     const [topic] = await db
       .select({ isDeleted: topics.isDeleted })
       .from(topics)
@@ -341,7 +361,8 @@ export async function getLottery(lotteryId, userId, ledger = null) {
     .from(lotteryParticipants)
     .innerJoin(users, eq(users.id, lotteryParticipants.userId))
     .where(eq(lotteryParticipants.lotteryId, lotteryId))
-    .orderBy(asc(lotteryParticipants.id));
+    .orderBy(asc(lotteryParticipants.id))
+    .limit(200);
 
   const canSeePrize = isCreator || (myParticipated && myIsWinner);
 
@@ -373,11 +394,14 @@ export async function getLottery(lotteryId, userId, ledger = null) {
 
 /**
  * 用户参与抽奖。
- * - 校验：status='pending'、未截止、账号天数、回复门槛、非创建者
- * - 事务：INSERT participant + participantsCount + 1
+ * - 校验：话题可见性/未关闭/已审核、status='pending'、未截止、账号天数、回复门槛、非创建者
+ * - 事务：FOR UPDATE 锁 lottery 行二次校验状态 + INSERT participant + participantsCount + 1
  * - UNIQUE 违例 → 409
  */
-export async function enterLottery(lotteryId, userId) {
+export async function enterLottery(lotteryId, userOrId, permission = null) {
+  const user = userOrId && typeof userOrId === 'object' ? userOrId : { id: userOrId };
+  const userId = user.id;
+
   const [row] = await db
     .select()
     .from(lotteries)
@@ -389,13 +413,26 @@ export async function enterLottery(lotteryId, userId) {
   if (row.userId === userId) throw err('不能参与自己创建的抽奖', 400);
   if (!row.topicId) throw err('草稿抽奖不能参与', 400);
 
-  // 关联 topic 软删 → 403
-  const [topic] = await db
-    .select({ isDeleted: topics.isDeleted })
-    .from(topics)
-    .where(eq(topics.id, row.topicId))
-    .limit(1);
-  if (!topic || topic.isDeleted) throw err('抽奖所在话题不可用', 400);
+  // 关联话题可见性与状态校验
+  if (permission) {
+    const { visible, topic } = await checkTopicVisibility({
+      topicId: row.topicId,
+      user,
+      permission,
+    });
+    if (!visible) throw err('抽奖不存在', 404);
+    if (topic.isClosed) throw err('话题已关闭，无法参与抽奖', 400);
+    if (topic.approvalStatus !== 'approved') throw err('话题尚未通过审核，暂时无法参与', 400);
+  } else {
+    const [topic] = await db
+      .select({ isDeleted: topics.isDeleted, isClosed: topics.isClosed, approvalStatus: topics.approvalStatus })
+      .from(topics)
+      .where(eq(topics.id, row.topicId))
+      .limit(1);
+    if (!topic || topic.isDeleted) throw err('抽奖所在话题不可用', 400);
+    if (topic.isClosed) throw err('话题已关闭，无法参与抽奖', 400);
+    if (topic.approvalStatus !== 'approved') throw err('话题尚未通过审核，暂时无法参与', 400);
+  }
 
   // 账号天数门槛
   if (row.minAccountDays > 0) {
@@ -411,7 +448,7 @@ export async function enterLottery(lotteryId, userId) {
     }
   }
 
-  // 回复门槛
+  // 回复门槛（仅计入未软删且审核通过的有效回复）
   if (row.requireReply) {
     const [post] = await db
       .select({ id: posts.id })
@@ -420,6 +457,8 @@ export async function enterLottery(lotteryId, userId) {
         eq(posts.topicId, row.topicId),
         eq(posts.userId, userId),
         gt(posts.postNumber, 1),
+        eq(posts.isDeleted, false),
+        eq(posts.approvalStatus, 'approved'),
       ))
       .limit(1);
     if (!post) throw err('需先回复该话题才能参与', 400);
@@ -427,6 +466,20 @@ export async function enterLottery(lotteryId, userId) {
 
   try {
     await db.transaction(async (tx) => {
+      // 加行锁防与 drawLottery 并发竞态
+      const [locked] = await tx
+        .select({ status: lotteries.status, drawAt: lotteries.drawAt })
+        .from(lotteries)
+        .where(eq(lotteries.id, lotteryId))
+        .for('update')
+        .limit(1);
+      if (!locked || locked.status !== 'pending') {
+        throw err('抽奖已开奖或已取消', 400);
+      }
+      if (new Date(locked.drawAt).getTime() <= Date.now()) {
+        throw err('抽奖已截止', 400);
+      }
+
       await tx.insert(lotteryParticipants).values({
         lotteryId,
         userId,
@@ -439,6 +492,7 @@ export async function enterLottery(lotteryId, userId) {
     });
     return { success: true };
   } catch (e) {
+    if (e.statusCode) throw e;
     if (e.code === '23505' || e.cause?.code === '23505') {
       throw err('您已参与该抽奖', 409);
     }
@@ -447,12 +501,12 @@ export async function enterLottery(lotteryId, userId) {
 }
 
 /**
- * Fisher-Yates 随机洗牌。
+ * Fisher-Yates 密码学安全随机洗牌（使用 crypto.randomInt）。
  */
 function shuffle(arr) {
   const a = arr.slice();
   for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = randomInt(i + 1);
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
@@ -482,6 +536,7 @@ export async function drawLottery(lotteryId, ledger, { triggerSource = 'user-ear
       .for('update')
       .limit(1);
     if (!locked) throw err('抽奖不存在', 404);
+    if (locked.topicId == null) throw err('草稿抽奖不能开奖', 400);
     if (locked.status !== 'pending') {
       // 并发开奖兜底：直接返回，不报错
       row = locked;
@@ -753,13 +808,25 @@ export async function updateDraftLottery(lotteryId, data, userId, ledger) {
     }
   }
 
-  // 3. 写入 lottery + ref
+  // 3. 写入 lottery + ref（乐观条件校验防并发修改/绑定/删除，不匹配则抛出以触发下方账本回滚）
   try {
     await db.transaction(async (tx) => {
-      await tx
+      const updated = await tx
         .update(lotteries)
         .set({ ...payload, frozenPoints: newFreeze })
-        .where(eq(lotteries.id, lotteryId));
+        .where(
+          and(
+            eq(lotteries.id, lotteryId),
+            isNull(lotteries.topicId),
+            eq(lotteries.status, 'pending'),
+            eq(lotteries.frozenPoints, oldFrozen)
+          )
+        )
+        .returning({ id: lotteries.id });
+
+      if (updated.length === 0) {
+        throw err('抽奖状态已变化，请刷新后重试', 409);
+      }
 
       if (extraRefId) {
         await tx.insert(lotteryLedgerRefs).values({
@@ -923,7 +990,7 @@ export async function bindLotteriesToTopic(topicId, content, userId) {
 }
 
 /**
- * 删除抽奖。
+ * 删除抽奖（事务锁 + 先原子删除行，再幂等退还积分，防止并发重复退费或与开奖竞态）。
  * 业务规则：
  *  - owner 删未绑草稿：退 frozenPoints，删
  *  - owner 删已绑：400
@@ -932,24 +999,30 @@ export async function bindLotteriesToTopic(topicId, content, userId) {
  *  - admin 删未绑：同 owner 删草稿
  */
 export async function deleteLottery(lotteryId, { isAdmin = false } = {}, ledger) {
-  const [row] = await db
-    .select()
-    .from(lotteries)
-    .where(eq(lotteries.id, lotteryId))
-    .limit(1);
-  if (!row) throw err('抽奖不存在', 404);
+  const { row, isDraft, shouldRefund } = await db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select()
+      .from(lotteries)
+      .where(eq(lotteries.id, lotteryId))
+      .for('update')
+      .limit(1);
 
-  const isDraft = row.topicId == null;
-  if (!isDraft && !isAdmin) {
-    throw err('已发布的抽奖不允许删除，请先从话题正文中移除引用', 400);
-  }
+    if (!locked) throw err('抽奖不存在', 404);
 
-  // 决定是否退积分
-  const shouldRefund =
-    (isDraft && row.frozenPoints > 0) ||
-    (isAdmin && !isDraft && row.status === 'pending' && row.frozenPoints > 0);
+    const draft = locked.topicId == null;
+    if (!draft && !isAdmin) {
+      throw err('已发布的抽奖不允许删除，请先从话题正文中移除引用', 400);
+    }
 
-  if (shouldRefund) {
+    const refund =
+      (draft && locked.frozenPoints > 0) ||
+      (isAdmin && !draft && locked.status === 'pending' && locked.frozenPoints > 0);
+
+    await tx.delete(lotteries).where(eq(lotteries.id, lotteryId));
+    return { row: locked, isDraft: draft, shouldRefund: refund };
+  });
+
+  if (shouldRefund && ledger) {
     const refId = `lottery_${lotteryId}_refund_delete`;
     try {
       await ledger.grant({
@@ -962,21 +1035,72 @@ export async function deleteLottery(lotteryId, { isAdmin = false } = {}, ledger)
         description: isDraft ? '抽奖草稿删除退还' : '抽奖管理员取消退还',
         metadata: { lotteryId, phase: 'delete' },
       });
-      await db.insert(lotteryLedgerRefs).values({
-        lotteryId,
-        referenceType: 'refund',
-        referenceId: refId,
-        userId: row.userId,
-        amount: row.frozenPoints,
-      }).onConflictDoNothing();
     } catch (e) {
-      // 退款失败：记录但仍允许删除（避免锁死管理员/草稿）
       console.error(`[lottery ${lotteryId}] delete refund failed:`, e?.message || e);
     }
   }
 
-  await db.delete(lotteries).where(eq(lotteries.id, lotteryId));
   return { success: true };
+}
+
+/**
+ * 彻底删除一批话题前，先对关联的待开奖抽奖执行积分退还，避免 ON DELETE CASCADE 静默吞没冻结积分。
+ * @param {number|number[]} topicIds
+ * @param {object} [ledger] - fastify.ledger
+ */
+export async function refundPendingLotteriesByTopicIds(topicIds, ledger) {
+  if (!ledger) return 0;
+  const ids = (Array.isArray(topicIds) ? topicIds : [topicIds]).filter((n) => Number.isInteger(n));
+  if (ids.length === 0) return 0;
+
+  // 在事务中原子把待开奖抽奖标记为 cancelled 并读出需退还金额，防止并发开奖/重复退费
+  const pendingRows = await db.transaction(async (tx) => {
+    const rows = await tx
+      .select({
+        id: lotteries.id,
+        userId: lotteries.userId,
+        frozenPoints: lotteries.frozenPoints,
+      })
+      .from(lotteries)
+      .where(
+        and(
+          inArray(lotteries.topicId, ids),
+          eq(lotteries.status, 'pending'),
+          gt(lotteries.frozenPoints, 0)
+        )
+      )
+      .for('update');
+
+    if (rows.length > 0) {
+      await tx
+        .update(lotteries)
+        .set({ status: 'cancelled' })
+        .where(inArray(lotteries.id, rows.map((r) => r.id)));
+    }
+    return rows;
+  });
+
+  let refunded = 0;
+  for (const r of pendingRows) {
+    const refId = `lottery_${r.id}_refund_topic_delete`;
+    try {
+      await ledger.grant({
+        userId: r.userId,
+        amount: r.frozenPoints,
+        currencyCode: DEFAULT_CURRENCY_CODE,
+        type: 'lottery_refund',
+        referenceType: 'lottery',
+        referenceId: refId,
+        description: '关联话题彻底删除，退还抽奖冻结积分',
+        metadata: { lotteryId: r.id, phase: 'topic-delete' },
+      });
+      refunded++;
+    } catch (e) {
+      console.error(`[lottery ${r.id}] topic-delete refund failed:`, e?.message || e);
+    }
+  }
+
+  return refunded;
 }
 
 /**

@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { PrismLight as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { tomorrow } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import { Copy } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
 import CopyButton from '@/components/common/CopyButton';
 
 // 常用语言静态注册（命中多数代码块，零加载延迟）
@@ -75,22 +75,43 @@ export default function CodeBlock({ language, code, ...rest }) {
   }, [language]);
 
   return (
-    <div className='relative group rounded-lg w-full max-w-full grid grid-cols-1 min-w-0'>
-      <CopyButton
-        value={code}
-        variant='ghost'
-        size='sm'
-        className='absolute text-accent right-2 top-2 shrink opacity-0 group-hover:opacity-100 transition z-10'
-      >
-        {({ copied }) => (copied ? '已复制' : <Copy className='w-4 h-4' />)}
-      </CopyButton>
+    <div className="relative group my-4 rounded-xl border border-border overflow-hidden w-full max-w-full bg-[#2d2d2d]">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-zinc-900/80 border-b border-white/10 text-xs text-zinc-400">
+        <span className="font-mono uppercase tracking-wider text-xs select-none">
+          {language || 'text'}
+        </span>
+        <CopyButton
+          value={code}
+          variant="ghost"
+          size="sm"
+          aria-label="复制代码"
+          className="h-6 px-2 text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+        >
+          {({ copied }) => (
+            <span className="inline-flex items-center gap-1 text-xs">
+              {copied ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copied ? '已复制' : '复制'}</span>
+            </span>
+          )}
+        </CopyButton>
+      </div>
       <SyntaxHighlighter
         {...rest}
         language={language}
         style={tomorrow}
-        customStyle={{ margin: 0, overflowX: 'auto', maxWidth: '100%' }}
-        PreTag='div'
-        className='rounded-xl border-[3px] border-border overflow-x-auto max-w-full min-w-0'
+        customStyle={{
+          margin: 0,
+          borderRadius: 0,
+          overflowX: 'auto',
+          maxWidth: '100%',
+          background: 'transparent',
+        }}
+        PreTag="div"
+        className="overflow-x-auto max-w-full min-w-0"
       >
         {code}
       </SyntaxHighlighter>

@@ -33,12 +33,12 @@ export function LinkedAccountsCard({ onGoToSecurity }) {
 
   return (
     <>
-      <div className="bg-card border border-border rounded-lg overflow-hidden mt-6">
-        <div className="px-4 py-3 bg-muted border-b border-border">
+      <div className="card-base overflow-hidden mt-6">
+        <div className="px-4 py-3 bg-muted/60 border-b border-border">
           <h3 className="text-sm font-medium text-card-foreground">关联账号</h3>
         </div>
 
-        <div className="p-6 space-y-4">
+        <div className="p-4 sm:p-6 space-y-4">
           {loading ? (
             <div className="flex items-center justify-center py-4 text-muted-foreground">
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -79,9 +79,9 @@ export function LinkedAccountsCard({ onGoToSecurity }) {
               {rows.map((row) => (
                 <div
                   key={row.provider}
-                  className="flex items-center justify-between"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
-                  <div className="flex items-center gap-3 flex-1 mr-4 min-w-0">
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
                     <OAuthProviderIcon provider={row.provider} className="h-5 w-5 shrink-0" />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">

@@ -26,15 +26,15 @@ export function PrivacyTab() {
 
   return (
     <form onSubmit={handleSubmit} className='space-y-6'>
-      <div className='bg-card border border-border rounded-lg overflow-hidden'>
-        <div className='px-4 py-3 bg-muted border-b border-border'>
+      <div className='card-base overflow-hidden'>
+        <div className='px-4 py-3 bg-muted/60 border-b border-border'>
           <h3 className='text-sm font-medium text-card-foreground'>
-            站内信设置
+            隐私与权限设置
           </h3>
         </div>
-        <div className='p-6 space-y-6'>
-          <div className='flex items-center justify-between'>
-            <div className='flex-1 mr-4'>
+        <div className='p-4 sm:p-6 space-y-6'>
+          <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
+            <div className='flex-1 min-w-0'>
               <div className='flex items-center space-x-2 mb-1'>
                 <MessageSquare className='h-4 w-4 text-muted-foreground' />
                 <Label className='text-sm font-medium text-card-foreground'>
@@ -76,8 +76,8 @@ export function PrivacyTab() {
             </Select>
           </div>
 
-          <div className='flex items-center justify-between'>
-            <div className='flex-1 mr-4'>
+          <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-border/50'>
+            <div className='flex-1 min-w-0'>
               <div className='flex items-center space-x-2 mb-1'>
                 <Eye className='h-4 w-4 text-muted-foreground' />
                 <Label className='text-sm font-medium text-card-foreground'>

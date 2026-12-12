@@ -24,16 +24,25 @@ export function Pager({
   pageSize,
   onPageChange,
   onPageSizeChange,
+  getPageHref,
   pageSizeOptions = [10, 20, 50, 100],
   className,
 }) {
-  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const handlePageChange = (newPage) => {
-    if (newPage >= 1 && newPage <= totalPages) {
-      onPageChange(newPage)
+  const handlePageChange = (newPage, e) => {
+    if (e && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
     }
-  }
+    if (newPage >= 1 && newPage <= totalPages && newPage !== page) {
+      onPageChange(newPage);
+    }
+  };
+
+  const resolveHref = (targetPage) => {
+    if (!getPageHref || targetPage < 1 || targetPage > totalPages) return undefined;
+    return getPageHref(targetPage);
+  };
 
   // 动态生成页码（带省略号）
   const getPageNumbers = () => {
@@ -88,13 +97,19 @@ export function Pager({
       )}
 
       {/* 右侧：分页导航 */}
-      <Pagination className='justify-end'>
-        <PaginationContent>
+      <Pagination className="justify-end">
+        <PaginationContent className="tabular-nums">
           <PaginationItem>
             <PaginationPrevious
-              onClick={() => handlePageChange(page - 1)}
+              href={resolveHref(page - 1)}
+              disabled={page <= 1}
+              onClick={(e) => handlePageChange(page - 1, e)}
               className={cn(page <= 1 && 'pointer-events-none opacity-50')}
             />
+          </PaginationItem>
+
+          <PaginationItem className="sm:hidden px-2 text-xs text-muted-foreground tabular-nums">
+            {page} / {totalPages}
           </PaginationItem>
 
           {pages.map((p, idx) =>
@@ -103,11 +118,12 @@ export function Pager({
                 <PaginationEllipsis />
               </PaginationItem>
             ) : (
-              <PaginationItem key={p} className={p === page ? '' : 'hidden sm:block'}>
+              <PaginationItem key={p} className="hidden sm:block">
                 <PaginationLink
-                  onClick={() => handlePageChange(p)}
+                  href={resolveHref(p)}
+                  onClick={(e) => handlePageChange(p, e)}
                   isActive={p === page}
-                  className="cursor-pointer"
+                  className="cursor-pointer tabular-nums"
                 >
                   {p}
                 </PaginationLink>
@@ -117,7 +133,9 @@ export function Pager({
 
           <PaginationItem>
             <PaginationNext
-              onClick={() => handlePageChange(page + 1)}
+              href={resolveHref(page + 1)}
+              disabled={page >= totalPages}
+              onClick={(e) => handlePageChange(page + 1, e)}
               className={cn(page >= totalPages && 'pointer-events-none opacity-50')}
             />
           </PaginationItem>

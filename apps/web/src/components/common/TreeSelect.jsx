@@ -34,15 +34,6 @@ export default function TreeSelect({
   renderSelected,
   className = '',
 }) {
-  if (loading) {
-    return (
-      <div
-        className={`flex h-9 w-full items-center justify-center rounded-md border border-input bg-background px-3 py-2 ${className}`}
-      >
-        <Loading text='加载中...' size='sm' variant='inline' />
-      </div>
-    );
-  }
   // 将嵌套结构展平为一维数组 (带层级信息)，用于 SelectItem 渲染
   const flattenedOptions = useMemo(() => {
     if (!items || items.length === 0) return [];
@@ -88,6 +79,16 @@ export default function TreeSelect({
     if (!value) return null;
     return findOption(items, value);
   }, [value, items]);
+
+  if (loading) {
+    return (
+      <div
+        className={`flex h-9 w-full items-center justify-center rounded-md border border-input bg-background px-3 py-2 ${className}`}
+      >
+        <Loading text='加载中...' size='sm' variant='inline' />
+      </div>
+    );
+  }
 
   return (
     <Select

@@ -39,6 +39,11 @@ export const categoryApi = {
   async batchReorder(items) {
     return apiClient.patch('/categories/batch-reorder', { items });
   },
+
+  // 获取私有分类可授权的角色列表（仅分类管理者）
+  async getAssignableRoles() {
+    return apiClient.get('/categories/assignable-roles');
+  },
 };
 
 // ============= 话题 API =============
@@ -76,6 +81,11 @@ export const topicApi = {
     return apiClient.post('/topics/batch-delete', { ids, permanent });
   },
 
+  // 恢复已软删除的话题（管理员）
+  async restore(id) {
+    return apiClient.post(`/topics/${id}/restore`);
+  },
+
   // 收藏话题
   async bookmark(id) {
     return apiClient.post(`/topics/${id}/bookmark`);
@@ -94,6 +104,31 @@ export const topicApi = {
   // 取消订阅
   async unsubscribe(id) {
     return apiClient.delete(`/topics/${id}/subscribe`);
+  },
+
+  // 设置 4 级关注状态（watching | tracking | normal | muted）
+  async setSubscriptionLevel(id, level) {
+    return apiClient.put(`/topics/${id}/subscription`, { level });
+  },
+
+  // 上报已读最大楼层号
+  async markRead(id, lastReadPostNumber) {
+    return apiClient.post(`/topics/${id}/read`, { lastReadPostNumber });
+  },
+
+  // Q&A：采纳最佳答案
+  async acceptAnswer(id, postId) {
+    return apiClient.post(`/topics/${id}/accept-answer`, { postId });
+  },
+
+  // Q&A：取消最佳答案
+  async unacceptAnswer(id) {
+    return apiClient.delete(`/topics/${id}/accept-answer`);
+  },
+
+  // 合并话题（版主/管理员）
+  async merge(id, targetTopicId) {
+    return apiClient.post(`/topics/${id}/merge`, { targetTopicId });
   },
 };
 
@@ -131,6 +166,16 @@ export const postApi = {
     return apiClient.delete(`/posts/${id}${query}`);
   },
 
+  // 批量删除帖子（管理员）
+  async batchDelete(ids, permanent = false) {
+    return apiClient.post('/posts/batch-delete', { ids, permanent });
+  },
+
+  // 恢复已软删除的帖子（管理员）
+  async restore(id) {
+    return apiClient.post(`/posts/${id}/restore`);
+  },
+
   // 点赞帖子
   async like(id) {
     return apiClient.post(`/posts/${id}/like`);
@@ -149,6 +194,21 @@ export const postApi = {
   // 获取帖子在话题中的位置（用于跳转到指定楼层）
   async getPosition(postId, topicId, limit = 20) {
     return apiClient.get(`/posts/${postId}/position`, { topicId, limit });
+  },
+
+  // 获取帖子编辑历史
+  async getRevisions(id) {
+    return apiClient.get(`/posts/${id}/revisions`);
+  },
+
+  // 回滚帖子到指定历史版本
+  async restoreRevision(id, revisionId) {
+    return apiClient.post(`/posts/${id}/revisions/${revisionId}/restore`);
+  },
+
+  // 切换帖子多态 Emoji 表情反应
+  async toggleReaction(id, emoji) {
+    return apiClient.post(`/posts/${id}/reactions`, { emoji });
   },
 };
 
@@ -190,10 +250,30 @@ export const tagApi = {
   },
 };
 
+// ============= 草稿自动保存 API =============
+export const draftApi = {
+  async get(key) {
+    return apiClient.get('/drafts', key ? { key } : {});
+  },
+
+  async save(data) {
+    return apiClient.put('/drafts', data);
+  },
+
+  async remove(key) {
+    return apiClient.delete(`/drafts?key=${encodeURIComponent(key)}`);
+  },
+};
+
 // ============= 搜索 API =============
 export const searchApi = {
-  // 搜索（单类型：topics / posts / users）
-  async search(query, type, page = 1, limit = 20) {
-    return apiClient.get('/search', { q: query, type, page, limit });
+  // 搜索（支持 topics 分面筛选：categoryId / tag / author / sort）
+  async search(query, type, page = 1, limit = 20, filters = {}) {
+    const params = { q: query, type, page, limit };
+    if (filters.categoryId) params.categoryId = filters.categoryId;
+    if (filters.tag) params.tag = filters.tag;
+    if (filters.author) params.author = filters.author;
+    if (filters.sort) params.sort = filters.sort;
+    return apiClient.get('/search', params);
   },
 };

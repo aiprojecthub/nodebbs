@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { postApi, topicApi } from '@/lib/api';
 import { toast } from 'sonner';
@@ -38,7 +38,15 @@ export function useTopicDetail({
     togglePin: false,
     delete: false,
     like: false,
+    acceptAnswer: false,
   });
+  const actionLoadingRef = useRef(actionLoading);
+  actionLoadingRef.current = actionLoading;
+
+  // 同步服务端刷新的 initialTopic，防止 router.refresh() 后客户端状态陈旧
+  useEffect(() => {
+    setTopic(initialTopic);
+  }, [initialTopic]);
 
   // 监听 initialRewardStats 变化
   useEffect(() => {
@@ -59,19 +67,20 @@ export function useTopicDetail({
    * @param {boolean} loading - loading 状态
    */
   const setLoading = (action, loading) => {
-    setActionLoading(prev => ({ ...prev, [action]: loading }));
+    actionLoadingRef.current = { ...actionLoadingRef.current, [action]: loading };
+    setActionLoading((prev) => ({ ...prev, [action]: loading }));
   };
 
   // --- 动作处理 (Actions) ---
 
   /**
    * 切换收藏状态
-   * 包含乐观更新和错误回滚
+   * 包含防连点、乐观更新和错误回滚
    */
   const toggleBookmark = async () => {
     if (!isAuthenticated) return openLoginDialog();
+    if (actionLoadingRef.current.bookmark) return;
 
-    // 乐观更新
     const previousState = topic.isBookmarked;
     updateTopic({ isBookmarked: !previousState });
     setLoading('bookmark', true);
@@ -85,7 +94,6 @@ export function useTopicDetail({
         toast.success('收藏成功');
       }
     } catch (err) {
-      // 回滚
       updateTopic({ isBookmarked: previousState });
       console.error('收藏操作失败:', err);
       toast.error(err.message || '操作失败');
@@ -96,10 +104,11 @@ export function useTopicDetail({
 
   /**
    * 切换订阅状态
-   * 包含乐观更新和错误回滚
+   * 包含防连点、乐观更新和错误回滚
    */
   const toggleSubscribe = async () => {
     if (!isAuthenticated) return openLoginDialog();
+    if (actionLoadingRef.current.subscribe) return;
 
     const previousState = topic.isSubscribed;
     updateTopic({ isSubscribed: !previousState });
@@ -123,17 +132,90 @@ export function useTopicDetail({
   };
 
   /**
+   * 设置 4 级关注状态（watching | tracking | normal | muted）
+   */
+  const setSubscriptionLevel = async (level) => {
+    if (!isAuthenticated) return openLoginDialog();
+    if (actionLoadingRef.current.subscribe) return;
+
+    const prevLevel = topic.subscriptionLevel || (topic.isSubscribed ? 'watching' : 'normal');
+    const prevSubscribed = topic.isSubscribed;
+    const nextSubscribed = level === 'watching' || level === 'tracking';
+
+    updateTopic({ subscriptionLevel: level, isSubscribed: nextSubscribed });
+    setLoading('subscribe', true);
+
+    const labels = {
+      watching: '已设为「关注」：所有新回复都会通知你',
+      tracking: '已设为「追踪」：仅展示未读计数，不发推送',
+      normal: '已设为「普通」：仅 @提及 或回复你时通知',
+      muted: '已设为「免打扰」：静音本话题的全部通知',
+    };
+
+    try {
+      await topicApi.setSubscriptionLevel(topic.id, level);
+      toast.success(labels[level] || '关注设置已更新');
+    } catch (err) {
+      updateTopic({ subscriptionLevel: prevLevel, isSubscribed: prevSubscribed });
+      console.error('更新关注级别失败:', err);
+      toast.error(err.message || '操作失败');
+    } finally {
+      setLoading('subscribe', false);
+    }
+  };
+
+  /**
+   * 采纳或取消 Q&A 最佳答案
+   */
+  const toggleAcceptAnswer = async (post) => {
+    if (!isAuthenticated) return openLoginDialog();
+    if (actionLoadingRef.current.acceptAnswer) return;
+
+    const isCurrentlyAccepted = topic.acceptedPostId === post.id;
+    setLoading('acceptAnswer', true);
+
+    try {
+      if (isCurrentlyAccepted) {
+        await topicApi.unacceptAnswer(topic.id);
+        updateTopic({ acceptedPostId: null, solvedAt: null, acceptedPost: null });
+        toast.success('已取消最佳答案标记');
+      } else {
+        const res = await topicApi.acceptAnswer(topic.id, post.id);
+        updateTopic({
+          acceptedPostId: post.id,
+          solvedAt: res?.solvedAt || new Date().toISOString(),
+          acceptedPost: {
+            id: post.id,
+            postNumber: post.postNumber,
+            content: post.content,
+            userId: post.userId,
+            username: post.username || post.userUsername,
+            userName: post.userName,
+            userAvatar: post.userAvatar,
+          },
+        });
+        toast.success(`已采纳 #${post.postNumber} 楼为最佳答案`);
+      }
+    } catch (err) {
+      console.error('设置最佳答案失败:', err);
+      toast.error(err.message || '操作失败');
+    } finally {
+      setLoading('acceptAnswer', false);
+    }
+  };
+
+  /**
    * 切换话题开启/关闭状态
-   * 包含乐观更新和错误回滚
+   * 包含防连点、乐观更新和错误回滚
    */
   const toggleTopicStatus = async () => {
     if (!isAuthenticated) return openLoginDialog();
+    if (actionLoadingRef.current.toggleStatus) return;
 
     setLoading('toggleStatus', true);
     const previousState = topic.isClosed;
 
     try {
-      // 乐观更新
       updateTopic({ isClosed: !previousState });
 
       await topicApi.update(topic.id, {
@@ -143,7 +225,6 @@ export function useTopicDetail({
       toast.success(!previousState ? '话题已关闭' : '话题已重新开启');
       router.refresh();
     } catch (err) {
-      // 回滚
       updateTopic({ isClosed: previousState });
       console.error('操作失败:', err);
       toast.error(err.message || '操作失败');
@@ -153,28 +234,36 @@ export function useTopicDetail({
   };
 
   /**
-   * 切换话题置顶状态
-   * 包含乐观更新和错误回滚
+   * 设置话题置顶状态与范围（'category' 版块置顶 | 'global' 全站置顶）
+   * 包含防连点、乐观更新和错误回滚
    */
-  const togglePinTopic = async () => {
+  const setPinState = async (isPinned, pinScope = topic.pinScope || 'category') => {
     if (!isAuthenticated) return openLoginDialog();
+    if (actionLoadingRef.current.togglePin) return;
 
     setLoading('togglePin', true);
-    const previousState = topic.isPinned;
+    const prevPinned = topic.isPinned;
+    const prevScope = topic.pinScope || 'global';
+    const nextScope = isPinned ? pinScope : prevScope;
 
     try {
-      // 乐观更新
-      updateTopic({ isPinned: !previousState });
+      updateTopic({ isPinned, pinScope: nextScope });
 
       await topicApi.update(topic.id, {
-        isPinned: !previousState,
+        isPinned,
+        ...(isPinned ? { pinScope: nextScope } : {}),
       });
 
-      toast.success(!previousState ? '话题已置顶' : '已取消置顶');
+      toast.success(
+        isPinned
+          ? nextScope === 'global'
+            ? '已设为全站置顶'
+            : '已设为版块置顶'
+          : '已取消置顶'
+      );
       router.refresh();
     } catch (err) {
-      // 回滚
-      updateTopic({ isPinned: previousState });
+      updateTopic({ isPinned: prevPinned, pinScope: prevScope });
       console.error('置顶操作失败:', err);
       toast.error(err.message || '操作失败');
     } finally {
@@ -183,17 +272,23 @@ export function useTopicDetail({
   };
 
   /**
+   * 兼容旧调用：切换话题置顶状态
+   */
+  const togglePinTopic = () =>
+    setPinState(!topic.isPinned, topic.canPinGlobal ? 'global' : 'category');
+
+  /**
    * 删除话题（逻辑删除）
    */
   const deleteTopic = async () => {
     if (!isAuthenticated) return openLoginDialog();
+    if (actionLoadingRef.current.delete) return;
 
     setLoading('delete', true);
 
     try {
       await topicApi.delete(topic.id);
       toast.success('话题已删除');
-      // 删除后跳转到首页或分类页
       router.push('/');
     } catch (err) {
       console.error('删除话题失败:', err);
@@ -205,23 +300,23 @@ export function useTopicDetail({
 
   /**
    * 切换首帖点赞状态
-   * 包含乐观更新和错误回滚
+   * 包含防连点、乐观更新与精确回滚
    */
   const toggleFirstPostLike = async () => {
     if (!isAuthenticated) return openLoginDialog();
+    if (actionLoadingRef.current.like) return;
 
     const postId = topic.firstPostId;
     if (!postId) return;
 
     setLoading('like', true);
     const wasLiked = topic.isFirstPostLiked;
+    const previousCount = topic.firstPostLikeCount || 0;
 
     // 乐观更新
     updateTopic({
       isFirstPostLiked: !wasLiked,
-      firstPostLikeCount: wasLiked
-        ? (topic.firstPostLikeCount || 0) - 1
-        : (topic.firstPostLikeCount || 0) + 1,
+      firstPostLikeCount: Math.max(0, wasLiked ? previousCount - 1 : previousCount + 1),
     });
 
     try {
@@ -232,12 +327,10 @@ export function useTopicDetail({
       }
       toast.success(wasLiked ? '已取消点赞' : '点赞成功');
     } catch (err) {
-      // 回滚
+      // 精确回滚到操作前快照，避免漂移
       updateTopic({
         isFirstPostLiked: wasLiked,
-        firstPostLikeCount: wasLiked
-          ? (topic.firstPostLikeCount || 0) + 1
-          : (topic.firstPostLikeCount || 0) - 1,
+        firstPostLikeCount: previousCount,
       });
       console.error('点赞操作失败:', err);
       toast.error(err.message || '操作失败');
@@ -265,19 +358,27 @@ export function useTopicDetail({
     });
   };
 
+  const scrollTimerRef = useRef(null);
+  const highlightTimerRef = useRef(null);
+
   /**
    * 平滑滚动到指定帖子，并添加高亮效果
    * @param {number} postId - 帖子ID
    */
   const scrollToPost = (postId) => {
-    setTimeout(() => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
       const element = document.getElementById(`post-${postId}`);
       if (element) {
-        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        element.classList.remove('highlight-post');
+        // 强制重排以重新触发高亮动画
+        void element.offsetWidth;
         element.classList.add('highlight-post');
-        setTimeout(() => element.classList.remove('highlight-post'), 4000);
+        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = setTimeout(() => element.classList.remove('highlight-post'), 4000);
       }
-    }, 300);
+    }, 200);
   };
 
   /**
@@ -294,17 +395,25 @@ export function useTopicDetail({
     }
   };
 
-  // 哈希导航逻辑
+  // 哈希导航逻辑：始终注册 hashchange 监听，并动态读取最新 hash 中的 postId
   useEffect(() => {
-    const hash = window.location.hash;
-    const match = hash.match(/^#post-(\d+)$/);
-    if (!match) return;
+    let cancelled = false;
 
-    const postId = parseInt(match[1]);
+    const navigateToHashPost = async (hashStr) => {
+      const match = hashStr.match(/^#post-(\d+)$/);
+      if (!match) return;
+      const postId = parseInt(match[1], 10);
+      if (!postId) return;
 
-    const handleHashNavigation = async () => {
+      // 若目标元素已在当前页 DOM 中，直接平滑滚动，省去一次请求
+      if (document.getElementById(`post-${postId}`)) {
+        scrollToPost(postId);
+        return;
+      }
+
       try {
         const { page } = await postApi.getPosition(postId, topic.id, limit);
+        if (cancelled) return;
         if (page !== currentPage) {
           router.push(`/topic/${topic.id}?p=${page}#post-${postId}`, { scroll: false });
           return;
@@ -315,15 +424,21 @@ export function useTopicDetail({
       }
     };
 
-    handleHashNavigation();
+    if (window.location.hash) {
+      navigateToHashPost(window.location.hash);
+    }
 
     const handleHashChange = () => {
-      const newMatch = window.location.hash.match(/^#post-(\d+)$/);
-      if (newMatch) handleHashNavigation();
+      navigateToHashPost(window.location.hash);
     };
 
     window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('hashchange', handleHashChange);
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
   }, [topic.id, currentPage, limit, router]);
 
   return {
@@ -349,8 +464,14 @@ export function useTopicDetail({
     toggleBookmark,
     /** 切换订阅方法 */
     toggleSubscribe,
+    /** 设置 4 级关注状态 */
+    setSubscriptionLevel,
+    /** 采纳/取消最佳答案 */
+    toggleAcceptAnswer,
     /** 切换话题状态方法 */
     toggleTopicStatus,
+    /** 设置话题置顶状态与范围 */
+    setPinState,
     /** 切换话题置顶方法 */
     togglePinTopic,
     /** 删除话题方法 */

@@ -94,6 +94,9 @@ export default function MultiSelect({
     if (trimmedSearch && !isMaxed) {
       onCreate(trimmedSearch);
       setSearch('');
+      if (isAsync) {
+        onSearch('');
+      }
     }
   };
 
@@ -140,7 +143,8 @@ export default function MultiSelect({
                 {getLabel(v)}
                 <button
                   type="button"
-                  className="ml-0.5 rounded-full hover:bg-muted-foreground/20"
+                  aria-label={`移除 ${getLabel(v)}`}
+                  className="ml-0.5 rounded-full hover:bg-muted-foreground/20 cursor-pointer"
                   onClick={() => handleRemove(v)}
                   disabled={disabled}
                 >
@@ -153,7 +157,7 @@ export default function MultiSelect({
       )}
 
       <Popover open={open} onOpenChange={handleOpenChange} modal={true}>
-        <PopoverTrigger asChild disabled={disabled || isMaxed}>
+        <PopoverTrigger asChild disabled={disabled}>
           <Button
             variant="outline"
             role="combobox"
@@ -165,7 +169,7 @@ export default function MultiSelect({
           </Button>
         </PopoverTrigger>
         <PopoverContent
-          className="w-[--radix-popover-trigger-width] p-0"
+          className="w-(--radix-popover-trigger-width) p-0"
           align="start"
         >
           <Command shouldFilter={!isAsync}>

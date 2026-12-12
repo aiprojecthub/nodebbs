@@ -20,32 +20,30 @@ export const getApiInfo = cache(async () => {
   return await request('/');
 });
 
+export const getCachedSettings = cache(async () => {
+  return await request('/settings');
+});
+
 // ============ 主函数 ============
 
 /**
  * 获取 RootLayout 所需的数据
- * 包括：系统设置、API 信息、当前用户
+ * 包括：系统设置、API 信息、当前用户（全并行请求，消除串行瀑布）
  */
 export async function getLayoutData() {
-  // 外壳数据：每个请求独立兜底——任一端点失败（含 429）都不影响其它，
-  // 且不会让限速接管整页外壳。根布局必须无条件渲染，故此处吞掉一切错误。
   const swallow = (label) => (error) => {
-    // 限速(429)是预期情形，已由页面错误边界向用户呈现 RateLimitView，
-    // 外壳无需重复报错刷屏；其余真实错误（5xx/网络等）照常记录。
     if (error?.status !== 429) {
       console.error(`[layout] ${label}`, error);
     }
     return null;
   };
 
-  const [settings, apiInfo, extensionData] = await Promise.all([
-    request('/settings').catch(swallow('/settings')),
+  const [settings, apiInfo, extensionData, user] = await Promise.all([
+    getCachedSettings().catch(swallow('/settings')),
     getApiInfo().catch(swallow('/')),
     loadExtensionsSsrData({ request, swallow }),
+    getCurrentUser().catch(swallow('/auth/me')),
   ]);
-
-  // 获取当前用户 (SSR)
-  const user = await getCurrentUser();
 
   return {
     settings,
@@ -70,7 +68,7 @@ export async function getLayoutMetadata() {
   let siteUrl = '';
 
   try {
-    const settings = await request('/settings');
+    const settings = await getCachedSettings();
     if (settings?.site_name?.value) {
       siteName = settings.site_name.value;
     }
@@ -115,6 +113,16 @@ export async function getLayoutMetadata() {
       icon: favicon,
       apple: appleTouchIcon,
     },
+    alternates: {
+      types: {
+        'application/rss+xml': [
+          {
+            url: '/rss.xml',
+            title: `${siteName} RSS Feed`,
+          },
+        ],
+      },
+    },
     openGraph: {
       title: {
         template: `%s | ${siteName}`,
@@ -139,10 +147,9 @@ export async function getLayoutMetadata() {
     metadata.keywords = siteKeywords.split(',').map((k) => k.trim());
   }
 
-  // 有 siteUrl 时才添加 URL 相关配置
+  // 有 siteUrl 时才添加 URL 相关配置（不在根布局设置全局 canonical: '/'，由各子页面独立声明 canonical，防止全站内容被搜索引擎去重到首页）
   if (siteUrl) {
     metadata.metadataBase = new URL(siteUrl);
-    metadata.alternates = { canonical: '/' };
     metadata.openGraph.url = siteUrl;
     metadata.openGraph.images = [{ url: ogImageUrl, alt: siteName }];
     metadata.twitter.card = 'summary_large_image';
@@ -163,7 +170,7 @@ export async function getSiteInfo() {
   let siteLogo = DEFAULT_SITE_LOGO;
 
   try {
-    const settings = await request('/settings');
+    const settings = await getCachedSettings();
     if (settings?.site_name?.value) {
       siteName = settings.site_name.value;
     }

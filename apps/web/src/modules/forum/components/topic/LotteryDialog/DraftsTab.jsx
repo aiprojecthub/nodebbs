@@ -82,6 +82,7 @@ export default function DraftsTab({ refreshKey, onInsert, onEdit }) {
         winnersCount: data.winnersCount,
         pointsPerWinner: data.pointsPerWinner,
         prizeDescription: data.prizeDescription,
+        prizeItems: data.prizeItems,
         minAccountDays: data.minAccountDays,
         requireReply: data.requireReply,
         drawAt: data.drawAt,

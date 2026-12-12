@@ -117,6 +117,7 @@ export function useEditorCore(onChange, textareaRef) {
   }, [insertText, textareaRef]);
 
   return {
+    applyEdit,
     insertText,
     insertBlock,
     getSelection,

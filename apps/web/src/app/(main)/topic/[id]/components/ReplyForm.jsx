@@ -2,7 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import { Button } from '@/components/ui/button';
-import { Ban, Lock, Loader2 } from 'lucide-react';
+import { Ban, Lock, Loader2, Clock } from 'lucide-react';
 import UserAvatar from '@/components/user/UserAvatar';
 import { useReplyForm } from '@/modules/forum/hooks/topic/useReplyForm';
 import { Loading } from '@/components/common/Loading';
@@ -27,11 +27,15 @@ export default function ReplyForm({
     loading,
     replyContent,
     setReplyContent,
+    draftStatus,
+    restoredFromDraft,
+    clearDraft,
     submitting,
     handleSubmitReply,
     handleToggleTopicStatus,
     isClosed,
     isDeleted,
+    slowModeSeconds,
     canClose,
   } = useReplyForm({
     onReplyAdded,
@@ -43,8 +47,7 @@ export default function ReplyForm({
 
   if (!isAuthenticated) {
     return (
-      <div className='mt-4 sm:mt-6 content-card p-6 text-center'>
-        <div id='topic-reply-form' className='relative -top-16' />
+      <div id='topic-reply-form' className='mt-4 sm:mt-6 content-card p-6 text-center scroll-mt-32'>
         <p className='text-muted-foreground mb-4'>请先登录后再发表评论</p>
         <Button onClick={openLoginDialog}>登录</Button>
       </div>
@@ -55,8 +58,7 @@ export default function ReplyForm({
   // 解封时间与原因由顶部常驻的 BannedBanner 统一承载，此处不重复
   if (isBanned) {
     return (
-      <div className='mt-4 sm:mt-6 content-card p-6'>
-        <div id='topic-reply-form' className='relative -top-16' />
+      <div id='topic-reply-form' className='mt-4 sm:mt-6 content-card p-6 scroll-mt-32'>
         <div className='flex items-center gap-3'>
           <Ban className='h-5 w-5 text-destructive shrink-0' />
           <p className='text-sm font-medium text-card-foreground'>
@@ -74,9 +76,13 @@ export default function ReplyForm({
     }
   };
 
+  const slowModeLabel =
+    slowModeSeconds >= 60
+      ? `${Math.round(slowModeSeconds / 60)} 分钟`
+      : `${slowModeSeconds} 秒`;
+
   return (
-    <div className='mt-4 sm:mt-6'>
-      <div id='topic-reply-form' className='relative -top-16' />
+    <div id='topic-reply-form' className='mt-4 sm:mt-6 scroll-mt-32'>
       {/* 话题已关闭提示 */}
       {!isDeleted && isClosed && (
         <div className='mb-4 bg-muted border border-border rounded-lg p-4 flex items-center space-x-3'>
@@ -96,11 +102,22 @@ export default function ReplyForm({
 
       <div className='content-card'>
         {/* 回复框头部 */}
-        <div className='flex items-center space-x-3 px-3 py-2 sm:px-4 sm:py-3 bg-muted border-b border-border sm:rounded-t-lg'>
-          <UserAvatar url={user?.avatar} name={user?.name || user?.username} size='sm' />
-          <span className='text-sm font-medium text-card-foreground'>
-            写下你的评论
-          </span>
+        <div className='flex items-center justify-between gap-3 px-3 py-2 sm:px-4 sm:py-3 bg-muted border-b border-border sm:rounded-t-lg'>
+          <div className='flex items-center space-x-3'>
+            <UserAvatar url={user?.avatar} name={user?.name || user?.username} size='sm' />
+            <span className='text-sm font-medium text-card-foreground'>
+              写下你的评论
+            </span>
+          </div>
+          {slowModeSeconds > 0 && !isClosed && !isDeleted && (
+            <span
+              className='inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400'
+              title={`该话题已开启慢速模式，普通用户每 ${slowModeLabel} 限回复 1 次`}
+            >
+              <Clock className='h-3.5 w-3.5 shrink-0' />
+              <span>慢速模式：每 {slowModeLabel} 限回 1 次</span>
+            </span>
+          )}
         </div>
 
         {/* 回复输入区域 */}
@@ -118,9 +135,32 @@ export default function ReplyForm({
         </div>
 
         {/* 回复框底部 */}
-        <div className='px-3 py-2 sm:px-4 sm:py-3 bg-muted border-t border-border sm:rounded-b-lg'>
-          <div className='flex items-center justify-between'>
-            <div className='text-sm text-muted-foreground'>
+        <div className="px-3 py-2 sm:px-4 sm:py-3 bg-muted border-t border-border sm:rounded-b-lg">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-muted-foreground flex items-center gap-2">
+              {(restoredFromDraft || draftStatus !== 'idle') ? (
+                <>
+                  <span>
+                    {draftStatus === 'saving'
+                      ? '正在保存草稿...'
+                      : restoredFromDraft
+                        ? '已恢复草稿'
+                        : '草稿已保存'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await clearDraft();
+                      setReplyContent('');
+                    }}
+                    className="text-destructive hover:underline cursor-pointer"
+                  >
+                    丢弃
+                  </button>
+                </>
+              ) : (
+                <span className="hidden sm:inline">Ctrl/Cmd + Enter 快捷发送 · 输入 @ 提及成员</span>
+              )}
             </div>
             <div className='flex items-center space-x-2'>
               {!isDeleted && canClose && (
@@ -134,8 +174,8 @@ export default function ReplyForm({
                   </Button>
                 )}
               <Button
-                size='sm'
-                className='bg-chart-2 hover:bg-chart-2/90 text-primary-foreground h-9 sm:h-8 px-4 sm:px-3'
+                size="sm"
+                className="h-9 sm:h-8 px-4 sm:px-3"
                 onClick={handleSubmitReply}
                 disabled={
                   submitting ||

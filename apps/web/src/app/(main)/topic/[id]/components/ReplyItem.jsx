@@ -14,7 +14,20 @@ import { useReplyItem } from '@/modules/forum/hooks/topic/useReplyItem';
  * 单条回复项 — 组合原子组件的默认实现
  * 模板可直接使用此组件，也可单独引用原子组件自由组合
  */
-export default function ReplyItem({ reply, topicId, onDeleted, onReplyAdded, isRewardEnabled, rewardStats, onRewardSuccess }) {
+export default function ReplyItem({
+  reply,
+  topicId,
+  onDeleted,
+  onReplyAdded,
+  isRewardEnabled,
+  rewardStats,
+  onRewardSuccess,
+  acceptedPostId = null,
+  canAcceptAnswer = false,
+  onToggleAcceptAnswer,
+  onRestored,
+}) {
+  const isAccepted = acceptedPostId != null && acceptedPostId === reply.id;
   const {
     isAuthenticated, openLoginDialog, isBanned,
     localReply, localRewardStats,
@@ -27,18 +40,26 @@ export default function ReplyItem({ reply, topicId, onDeleted, onReplyAdded, isR
     rewardListOpen, setRewardListOpen,
     isEditing, editContent, setEditContent, isSubmittingEdit,
     origin,
-    quoteExpanded, quoteContent, quoteLoading,
+    quoteExpanded, quoteContent, quoteLoading, quoteError,
     isPending, isRejected, isOwnReply, canEdit, canDelete, canInteract,
     handleTogglePostLike, handleDeletePost, handleSubmitReplyToPost,
     handleStartEdit, handleCancelEdit, handleSubmitEdit,
-    handleRewardSuccess, handleQuoteToggle,
+    handleRewardSuccess, handleQuoteToggle, handleQuoteRetry,
   } = useReplyItem({ reply, topicId, onDeleted, onReplyAdded, rewardStats, onRewardSuccess });
 
   return (
     <>
       <div
         id={`post-${localReply.id}`}
-        className={`content-card hover:border-border/80 transition-colors duration-300 group ${isPending ? 'border-chart-5/30 bg-chart-5/5' : isRejected ? 'border-destructive/30 bg-destructive/5' : ''}`}
+        className={`content-card scroll-mt-32 hover:border-border/80 transition-colors duration-300 group ${
+          isAccepted
+            ? 'border-emerald-500/40 bg-emerald-500/[0.03]'
+            : isPending
+              ? 'border-chart-5/30 bg-chart-5/5'
+              : isRejected
+                ? 'border-destructive/30 bg-destructive/5'
+                : ''
+        }`}
         data-post-number={localReply.postNumber}
       >
         <div className='p-3 sm:p-5'>
@@ -50,6 +71,8 @@ export default function ReplyItem({ reply, topicId, onDeleted, onReplyAdded, isR
               origin={origin}
               isPending={isPending}
               isRejected={isRejected}
+              isAccepted={isAccepted}
+              onRestored={onRestored}
             />
           </div>
 
@@ -60,7 +83,9 @@ export default function ReplyItem({ reply, topicId, onDeleted, onReplyAdded, isR
               quoteExpanded={quoteExpanded}
               quoteContent={quoteContent}
               quoteLoading={quoteLoading}
+              quoteError={quoteError}
               onToggle={handleQuoteToggle}
+              onRetry={handleQuoteRetry}
             />
 
             {/* 正文 */}
@@ -103,6 +128,9 @@ export default function ReplyItem({ reply, topicId, onDeleted, onReplyAdded, isR
                 setReportTarget({ type: 'post', id: localReply.id, title: `回复 #${localReply.postNumber}` });
                 setReportDialogOpen(true);
               }}
+              isAccepted={isAccepted}
+              canAcceptAnswer={canAcceptAnswer}
+              onToggleAcceptAnswer={() => onToggleAcceptAnswer?.(localReply)}
             />
             </div>
           </div>

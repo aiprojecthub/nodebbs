@@ -133,7 +133,7 @@ export const apiClient = new ApiClient();
 
 // 论坛模块 API 已拆至 @/modules/forum/api；此处 re-export 保持旧导入路径兼容。
 // 新代码请直接 import from '@/modules/forum/api'。
-export { categoryApi, topicApi, postApi, tagApi, searchApi } from '@/modules/forum/api';
+export { categoryApi, topicApi, postApi, tagApi, searchApi, draftApi } from '@/modules/forum/api';
 
 function encodePageSlug(slug) {
   return String(slug || '')
@@ -433,9 +433,15 @@ export const userApi = {
 
 // ============= 通知 API =============
 export const notificationApi = {
-  // 获取通知列表
-  async getList(page = 1, limit = 20, unreadOnly = false) {
-    return apiClient.get('/notifications', { page, limit, unreadOnly });
+  // 获取通知列表（支持 unreadOnly 布尔或 readStatus: 'all' | 'unread' | 'read'）
+  async getList(page = 1, limit = 20, unreadOnly = false, readStatus = undefined) {
+    const params = { page, limit };
+    if (readStatus) {
+      params.readStatus = readStatus;
+    } else if (unreadOnly) {
+      params.unreadOnly = true;
+    }
+    return apiClient.get('/notifications', params);
   },
 
   // 标记为已读

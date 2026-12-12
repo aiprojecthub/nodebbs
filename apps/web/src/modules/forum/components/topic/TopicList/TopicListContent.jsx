@@ -148,15 +148,20 @@ export function TopicItem({ topic }) {
               <>
                 <span className='text-muted-foreground/40'>·</span>
                 <div className='flex items-center gap-1.5 flex-wrap'>
-                  {topic.tags.slice(0, 3).map((tag) => (
-                    <Badge
-                      key={tag}
-                      variant='outline'
-                      className='text-xs h-5 px-2 text-muted-foreground/70 border-muted-foreground/20 hover:border-muted-foreground/40 transition-colors relative z-10'
-                    >
-                      {tag}
-                    </Badge>
-                  ))}
+                  {topic.tags.slice(0, 3).map((tag, idx) => {
+                    const tagName = typeof tag === 'string' ? tag : (tag?.name || tag?.slug || '');
+                    const tagKey = typeof tag === 'string' ? tag : (tag?.id ?? tag?.slug ?? `${tagName}-${idx}`);
+                    if (!tagName) return null;
+                    return (
+                      <Badge
+                        key={tagKey}
+                        variant='outline'
+                        className='text-xs h-5 px-2 text-muted-foreground/70 border-muted-foreground/20 hover:border-muted-foreground/40 transition-colors relative z-10'
+                      >
+                        {tagName}
+                      </Badge>
+                    );
+                  })}
                   {topic.tags.length > 3 && (
                     <span className='text-xs text-muted-foreground/60'>
                       +{topic.tags.length - 3}

@@ -162,8 +162,27 @@ export default function TopicList({
   // 6. 渲染
   if (displayLoading) {
     return (
-      <div className='content-card'>
-        <Loading text='加载中...' className='py-16' />
+      <div className='flex flex-col gap-2.5' aria-busy='true' aria-label='加载话题列表中'>
+        {Array.from({ length: 6 }).map((_, idx) => (
+          <div
+            key={idx}
+            className='card-base flex items-start gap-3.5 px-4 py-3.5 animate-pulse'
+          >
+            <div className='h-8 w-8 rounded-full bg-muted shrink-0 mt-0.5' />
+            <div className='flex-1 min-w-0 space-y-2.5'>
+              <div className='h-4 w-3/4 rounded bg-muted' />
+              <div className='flex items-center gap-2'>
+                <div className='h-3 w-16 rounded bg-muted' />
+                <div className='h-3 w-20 rounded bg-muted' />
+                <div className='h-3 w-24 rounded bg-muted' />
+              </div>
+            </div>
+            <div className='hidden sm:flex items-center gap-3 shrink-0 pt-0.5'>
+              <div className='h-3.5 w-8 rounded bg-muted' />
+              <div className='h-3.5 w-10 rounded bg-muted' />
+            </div>
+          </div>
+        ))}
       </div>
     );
   }
@@ -184,6 +203,7 @@ export default function TopicList({
 
   return (
     <ListComponent
+      {...restProps}
       topics={displayTopics}
       totalTopics={displayTotal}
       currentPage={displayPage}
@@ -192,7 +212,6 @@ export default function TopicList({
       showPagination={showPagination}
       onPageChange={handlePageChange}
       itemInserts={itemInserts}
-      {...restProps}
     />
   );
 }

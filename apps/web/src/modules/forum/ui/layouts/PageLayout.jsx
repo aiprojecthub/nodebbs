@@ -11,8 +11,8 @@ export default async function PageLayout({ children }) {
 
   return (
     <>
-      {/* 三栏框架：左侧导航（桌面内联 / 移动端抽屉），右侧栏由各 View 自行决定 */}
-      <div className='container mx-auto px-4 sm:px-6 lg:px-8 flex gap-6 items-start pt-6 pb-12'>
+      {/* 三栏框架：左侧导航（桌面内联 / 移动端统一由顶栏抽屉唤起），右侧栏由各 View 自行决定 */}
+      <div className='max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 flex gap-6 items-start pt-6 pb-12'>
         <NavSidebar categories={categories} />
 
         <div className='flex-1 min-w-0'>

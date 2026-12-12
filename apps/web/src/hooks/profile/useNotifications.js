@@ -20,6 +20,7 @@ export function useNotifications() {
   const [pageSize] = useState(20);
   const [total, setTotal] = useState(0);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [readCount, setReadCount] = useState(0);
   const [filter, setFilter] = useState('all');
   const [actionLoading, setActionLoading] = useState(null);
 
@@ -31,18 +32,16 @@ export function useNotifications() {
     setError(null);
 
     try {
-      const unreadOnly = filter === 'unread';
-      const response = await notificationApi.getList(page, pageSize, unreadOnly);
+      const response = await notificationApi.getList(page, pageSize, false, filter);
 
-      let items = response.items || [];
-
-      if (filter === 'read') {
-        items = items.filter((n) => n.isRead);
-      }
-
-      setNotifications(items);
+      setNotifications(response.items || []);
       setTotal(response.total || 0);
       setUnreadCount(response.unreadCount || 0);
+      setReadCount(
+        typeof response.readCount === 'number'
+          ? response.readCount
+          : Math.max(0, (response.total || 0) - (response.unreadCount || 0))
+      );
     } catch (err) {
       console.error('获取通知失败:', err);
       setError(err.message);
@@ -65,9 +64,15 @@ export function useNotifications() {
     try {
       await notificationApi.markAsRead(id);
       setNotifications((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
+        filter === 'unread'
+          ? prev.filter((n) => n.id !== id)
+          : prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
       );
+      if (filter === 'unread') {
+        setTotal((prev) => Math.max(0, prev - 1));
+      }
       setUnreadCount((prev) => Math.max(0, prev - 1));
+      setReadCount((prev) => prev + 1);
       toast.success('已标记为已读');
     } catch (err) {
       console.error('标记已读失败:', err);
@@ -75,7 +80,7 @@ export function useNotifications() {
     } finally {
       setActionLoading(null);
     }
-  }, []);
+  }, [filter]);
 
   // ===== 全部标记为已读 =====
   const markAllAsRead = useCallback(async () => {
@@ -95,10 +100,18 @@ export function useNotifications() {
   // ===== 删除单条通知 =====
   const deleteNotification = useCallback(async (id) => {
     setActionLoading(`delete-${id}`);
+    const target = notifications.find((n) => n.id === id);
     try {
       await notificationApi.delete(id);
       setNotifications((prev) => prev.filter((n) => n.id !== id));
-      setTotal((prev) => prev - 1);
+      setTotal((prev) => Math.max(0, prev - 1));
+      if (target) {
+        if (target.isRead) {
+          setReadCount((prev) => Math.max(0, prev - 1));
+        } else {
+          setUnreadCount((prev) => Math.max(0, prev - 1));
+        }
+      }
       toast.success('通知已删除');
     } catch (err) {
       console.error('删除通知失败:', err);
@@ -106,7 +119,7 @@ export function useNotifications() {
     } finally {
       setActionLoading(null);
     }
-  }, []);
+  }, [notifications]);
 
   // ===== 删除所有已读 =====
   const deleteAllRead = useCallback(async () => {
@@ -128,10 +141,6 @@ export function useNotifications() {
     setFilter(newFilter);
     setPage(1);
   }, []);
-
-  // ===== 派生状态 =====
-  /** 已读数量 */
-  const readCount = total - unreadCount;
 
   /** 检查特定操作是否加载中 */
   const isActionLoading = useCallback((actionId) => {

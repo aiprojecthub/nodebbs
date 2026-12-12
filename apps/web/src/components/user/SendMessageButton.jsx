@@ -10,22 +10,34 @@ import { conversationApi, blockedUsersApi } from '@/lib/api';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 
-export default function SendMessageButton({ recipientId, recipientName, recipientMessagePermission = 'everyone', variant = 'outline', className = 'w-full' }) {
+export default function SendMessageButton({
+  recipientId,
+  recipientName,
+  recipientMessagePermission = 'everyone',
+  variant = 'outline',
+  className = 'w-full',
+  externalBlockStatus = null,
+}) {
   const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [content, setContent] = useState('');
   const [sending, setSending] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
-  const [checkingBlock, setCheckingBlock] = useState(true);
+  const [checkingBlock, setCheckingBlock] = useState(!externalBlockStatus);
 
-  // 检查拉黑状态
+  // 检查拉黑状态（若父组件已传入合并结果则跳过重复请求）
   useEffect(() => {
+    if (externalBlockStatus) {
+      setIsBlocked(Boolean(externalBlockStatus.isBlocked));
+      setCheckingBlock(!externalBlockStatus.checked);
+      return;
+    }
     if (isAuthenticated && user && recipientId) {
       checkBlockStatus();
     } else {
       setCheckingBlock(false);
     }
-  }, [isAuthenticated, user, recipientId]);
+  }, [isAuthenticated, user, recipientId, externalBlockStatus]);
 
   const checkBlockStatus = async () => {
     try {

@@ -3,7 +3,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 export function TopicSkeleton() {
   return (
     <div className='p-0 sm:p-2 lg:p-4'>
-      <main className='flex gap-6'>
+      <div className="flex gap-6">
         {/* 主要内容区域 */}
         <div className='flex-1 min-w-0'>
           {/* 话题标题骨架 */}
@@ -60,8 +60,8 @@ export function TopicSkeleton() {
           </div>
         </div>
 
-        {/* 右侧边栏骨架 - 只在桌面端显示 */}
-        <div className='hidden lg:block w-64 shrink-0 space-y-4'>
+        {/* 右侧边栏骨架 - 与 TopicView 的 hidden xl:block w-64 对齐 */}
+        <div className="hidden xl:block w-64 shrink-0 space-y-4">
           {/* 操作按钮 */}
           <div className="flex gap-2">
             <Skeleton className="h-8 flex-1" />
@@ -80,13 +80,10 @@ export function TopicSkeleton() {
              </div>
           </div>
 
-          {/*分类*/}
-          <Skeleton className="h-24 w-full rounded-lg" />
-          
-          {/*标签*/}
+          {/* 标签 */}
           <Skeleton className="h-32 w-full rounded-lg" />
         </div>
-      </main>
+      </div>
     </div>
   )
 }

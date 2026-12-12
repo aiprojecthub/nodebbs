@@ -20,7 +20,13 @@ import { useAuth } from '@/contexts/AuthContext';
  * 用户主页次要操作菜单 — 拉黑 / 举报
  * 以 ... 图标触发下拉菜单, 相比平铺按钮更节省空间
  */
-export default function UserMoreMenu({ userId, username, className }) {
+export default function UserMoreMenu({
+  userId,
+  username,
+  className,
+  externalBlockStatus = null,
+  onBlockChange,
+}) {
   const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
   const [isBlocked, setIsBlocked] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -29,6 +35,10 @@ export default function UserMoreMenu({ userId, username, className }) {
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
 
   useEffect(() => {
+    if (externalBlockStatus) {
+      setIsBlocked(Boolean(externalBlockStatus.blockedByMe));
+      return;
+    }
     if (!isAuthenticated || !user) return;
     let cancelled = false;
     (async () => {
@@ -40,13 +50,14 @@ export default function UserMoreMenu({ userId, username, className }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [isAuthenticated, user, userId]);
+  }, [isAuthenticated, user, userId, externalBlockStatus]);
 
   const handleBlock = async () => {
     setLoading(true);
     try {
       await blockedUsersApi.block(userId);
       setIsBlocked(true);
+      onBlockChange?.(true);
       toast.success(`已拉黑 ${username}`);
       setShowBlockDialog(false);
     } catch (err) {

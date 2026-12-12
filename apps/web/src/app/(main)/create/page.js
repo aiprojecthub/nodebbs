@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import CreateTopicContent from './components/CreateTopicContent';
 
 export const metadata = {
@@ -6,6 +7,10 @@ export const metadata = {
 };
 
 export default function CreateTopic() {
-  return <CreateTopicContent />;
+  return (
+    <Suspense fallback={null}>
+      <CreateTopicContent />
+    </Suspense>
+  );
 }
 

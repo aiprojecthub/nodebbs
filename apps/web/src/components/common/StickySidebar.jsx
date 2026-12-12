@@ -11,13 +11,12 @@ import {
   DrawerTitle,
 } from '@/components/ui/drawer';
 import { cn } from '@/lib/utils';
-import { Sidebar, X } from 'lucide-react';
-import FloatingBall from './FloatingBall';
+import { X } from 'lucide-react';
 
 /**
  * 移动端侧边栏共享协调器
- * 当页面同时存在多个 StickySidebar（例如布局左导航 + 话题右栏）时，
- * 统一由单个 FloatingBall + 单个 Drawer 托管，避免出现多个悬浮球重叠；
+ * 当页面存在一个或多个 StickySidebar（如主导航 NavSidebar、话题右栏 TopicSidebar、个人中心 ProfileSidebar）时，
+ * 统一托管到单个左侧 Drawer，并由顶栏 Header 汉堡按钮统一唤起（彻底消除悬浮球与顶栏菜单双导航冲突）；
  * 各侧边栏通过 Portal 保持在各自的 React Context 树内。
  */
 const SERVER_STORE_SNAPSHOT = Object.freeze({
@@ -100,14 +99,14 @@ function unregisterSidebar(id) {
   emitStore();
 }
 
-function setDrawerOpen(open) {
+export function setMobileSidebarDrawerOpen(open) {
   if (storeState.open === open) return;
   storeState = { ...storeState, open };
   emitStore();
 }
 
-function openDrawer() {
-  setDrawerOpen(true);
+export function openMobileSidebarDrawer() {
+  setMobileSidebarDrawerOpen(true);
 }
 
 function setActiveSidebar(id) {
@@ -123,10 +122,24 @@ function setSlotEl(el) {
 }
 
 /**
+ * 供 Header 等外部触发器读取移动端共享侧栏抽屉状态
+ */
+export function useMobileSidebarState() {
+  const store = useSyncExternalStore(
+    subscribeStore,
+    getStoreSnapshot,
+    getServerStoreSnapshot
+  );
+  return {
+    hasSidebar: store.entries.length > 0,
+    open: store.open,
+    entriesCount: store.entries.length,
+  };
+}
+
+/**
  * 自定义 useMediaQuery hook
  * 使用 useSyncExternalStore 确保 SSR 和客户端状态一致
- * @param {string} query - CSS 媒体查询字符串
- * @returns {boolean} - 是否匹配媒体查询
  */
 function useMediaQuery(query) {
   const subscribe = useCallback(
@@ -142,12 +155,10 @@ function useMediaQuery(query) {
     try {
       return window.matchMedia(query).matches;
     } catch {
-      // 如果 matchMedia 不支持，默认返回 true（桌面端行为）
       return true;
     }
   };
 
-  // SSR 时返回 true，确保服务端渲染桌面版本
   const getServerSnapshot = () => true;
 
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
@@ -155,14 +166,8 @@ function useMediaQuery(query) {
 
 /**
  * 粘性侧边栏组件
- * 桌面端（≥1024px）渲染为 sticky aside；
- * 移动端（<1024px）自动注册到共享的悬浮球 + 抽屉宿主中。
- *
- * @param {Object} props
- * @param {React.ReactNode} props.children - 侧边栏内容
- * @param {string} [props.className] - 自定义样式
- * @param {string} [props.title='侧边栏'] - 多侧边栏共存时的移动端抽屉标签名
- * @param {number} [props.priority=0] - 移动端多侧边栏共存时的排序与默认选中优先级（越大越优先）
+ * 桌面端（≥1024px）渲染为可滚动的 sticky aside；
+ * 移动端（<1024px）自动注册到共享左侧 Drawer，由 Header 汉堡菜单统一触发。
  */
 export default function StickySidebar({
   children,
@@ -171,7 +176,6 @@ export default function StickySidebar({
   priority = 0,
 }) {
   const id = useId();
-  // 使用改进的 useMediaQuery hook，SSR 时返回 true（桌面端）
   const isDesktop = useMediaQuery('(min-width: 1024px)');
   const store = useSyncExternalStore(
     subscribeStore,
@@ -179,14 +183,12 @@ export default function StickySidebar({
     getServerStoreSnapshot
   );
 
-  // 移动端注册到共享协调器，桌面端或卸载时自动注销
   useEffect(() => {
     if (isDesktop) return undefined;
     registerSidebar(id, title, priority);
     return () => {
       unregisterSidebar(id);
     };
-    // 仅在挂载/切换端时注册注销，元数据变化由下方 effect 同步
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, isDesktop]);
 
@@ -195,16 +197,19 @@ export default function StickySidebar({
     updateSidebar(id, title, priority);
   }, [id, isDesktop, title, priority]);
 
-  // 桌面端：直接渲染 sticky 侧栏（top 偏移默认 --header-offset，可被传入 className 覆盖）
   if (isDesktop) {
     return (
-      <aside className={cn('sticky top-[var(--header-offset)]', className)}>
+      <aside
+        className={cn(
+          'sticky top-[calc(var(--header-offset)+var(--sticky-bar-offset,0px))] max-h-[calc(100vh-var(--header-offset)-var(--sticky-bar-offset,0px)-1.5rem)] overflow-y-auto transition-[top] duration-200',
+          className
+        )}
+      >
         {children}
       </aside>
     );
   }
 
-  // 最早注册的实例作为宿主渲染唯一的 FloatingBall 和 Drawer（布局导航切换页面时位置不重置）
   const isHost = store.entries[0]?.id === id;
   const sortedEntries = sortEntries(store.entries);
   const effectiveActiveId = store.activeId ?? sortedEntries[0]?.id ?? null;
@@ -213,25 +218,19 @@ export default function StickySidebar({
   return (
     <>
       {isHost && (
-        <>
-          {/* 悬浮球 - 全局仅宿主挂载一个，保持位置状态 */}
-          <FloatingBall onClick={openDrawer}>
-            <Sidebar className="h-5 w-5" />
-          </FloatingBall>
-
-          <Drawer direction="left" open={store.open} onOpenChange={setDrawerOpen}>
-            <DrawerContent className="right-2 top-2 bottom-2 outline-none w-[310px]">
-              <DrawerHeader
-                className={cn(
-                  'flex-row items-center gap-2 pb-2',
-                  sortedEntries.length > 1 ? 'justify-between' : 'justify-end'
-                )}
-              >
-                <DrawerTitle className="sr-only">
-                  {sortedEntries[0]?.title || '侧边栏'}
-                </DrawerTitle>
-
-                {sortedEntries.length > 1 && (
+        <Drawer
+          direction="left"
+          open={store.open}
+          onOpenChange={setMobileSidebarDrawerOpen}
+          noBodyStyles
+        >
+          <DrawerContent className="outline-none w-[280px] max-w-[82vw] p-0">
+            <DrawerHeader className="flex-row items-center justify-between gap-2 pb-2 border-b border-border/60">
+              {sortedEntries.length > 1 ? (
+                <>
+                  <DrawerTitle className="sr-only">
+                    {sortedEntries[0]?.title || '导航菜单'}
+                  </DrawerTitle>
                   <div
                     role="tablist"
                     className="inline-flex items-center rounded-lg bg-muted p-[3px]"
@@ -257,27 +256,30 @@ export default function StickySidebar({
                       );
                     })}
                   </div>
-                )}
+                </>
+              ) : (
+                <DrawerTitle className="text-sm font-semibold text-foreground">
+                  {sortedEntries[0]?.title || '导航'}
+                </DrawerTitle>
+              )}
 
-                <DrawerClose asChild>
-                  <button
-                    type="button"
-                    aria-label="关闭侧边栏"
-                    className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
-                  >
-                    <X className="h-5 w-5" />
-                  </button>
-                </DrawerClose>
-              </DrawerHeader>
+              <DrawerClose asChild>
+                <button
+                  type="button"
+                  aria-label="关闭导航抽屉"
+                  className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </DrawerClose>
+            </DrawerHeader>
 
-              {/* Portal 插槽：各 StickySidebar 将内容渲染到此容器，保留各自的 React Context */}
-              <div ref={setSlotEl} className="flex-1 min-h-0 flex flex-col" />
-            </DrawerContent>
-          </Drawer>
-        </>
+            {/* Portal 插槽：各 StickySidebar 将内容渲染到此容器，保留各自的 React Context */}
+            <div ref={setSlotEl} className="flex-1 min-h-0 flex flex-col" />
+          </DrawerContent>
+        </Drawer>
       )}
 
-      {/* 移动端覆盖样式：flex-1 + min-h-0 让内容区在抽屉内可纵向滚动 */}
       {store.slotEl &&
         createPortal(
           <div
@@ -289,7 +291,7 @@ export default function StickySidebar({
             onClick={(e) => {
               const link = e.target.closest('a');
               if (link) {
-                setDrawerOpen(false);
+                setMobileSidebarDrawerOpen(false);
               }
             }}
           >
@@ -300,4 +302,3 @@ export default function StickySidebar({
     </>
   );
 }
-

@@ -36,10 +36,10 @@ export const categories = pgTable(
     }),
     position: integer('position').notNull().default(0),
     isPrivate: boolean('is_private').notNull().default(false),
+    allowedRoleIds: jsonb('allowed_role_ids').notNull().default([]), // 私有分类允许访问的角色 ID 列表（空数组表示仅管理者可见）
     isFeatured: boolean('is_featured').notNull().default(false),
   },
   (table) => [
-    index('categories_slug_idx').on(table.slug),
     index('categories_parent_idx').on(table.parentId),
     index('categories_is_featured_idx').on(table.isFeatured),
   ]
@@ -71,12 +71,16 @@ export const topics = pgTable(
     viewCount: integer('view_count').notNull().default(0),
     postCount: integer('post_count').notNull().default(0),
     isPinned: boolean('is_pinned').notNull().default(false),
+    pinScope: varchar('pin_scope', { length: 20 }).notNull().default('global'), // 'global' | 'category'
     isClosed: boolean('is_closed').notNull().default(false),
     isDeleted: boolean('is_deleted').notNull().default(false),
     approvalStatus: varchar('approval_status', { length: 20 })
       .notNull()
       .default('approved'), // 'pending' (待审核), 'approved' (已通过), 'rejected' (已拒绝)
-    lastPostAt: timestamp('last_post_at'),
+    acceptedPostId: integer('accepted_post_id'), // Q&A 最佳答案帖子 ID（删除帖子时业务层置空，避免循环 FK）
+    solvedAt: timestamp('solved_at', { withTimezone: true }),
+    slowModeSeconds: integer('slow_mode_seconds').notNull().default(0), // 慢速模式间隔秒数（0 表示关闭）
+    lastPostAt: timestamp('last_post_at', { withTimezone: true }),
     lastPostUserId: integer('last_post_user_id').references(() => users.id, {
       onDelete: 'set null',
     }),
@@ -87,6 +91,8 @@ export const topics = pgTable(
     index('topics_user_idx').on(table.userId),
     index('topics_created_at_idx').on(table.createdAt),
     index('topics_last_post_at_idx').on(table.lastPostAt),
+    index('topics_feed_idx').on(table.isDeleted, table.approvalStatus, table.isPinned, table.lastPostAt),
+    index('topics_category_feed_idx').on(table.categoryId, table.isDeleted, table.approvalStatus, table.isPinned, table.lastPostAt),
   ]
 );
 
@@ -124,19 +130,21 @@ export const posts = pgTable(
     content: text('content').notNull(),
     rawContent: text('raw_content').notNull(),
     postNumber: integer('post_number').notNull(), // Position in topic
-    replyToPostId: integer('reply_to_post_id').references(() => posts.id),
+    replyToPostId: integer('reply_to_post_id').references(() => posts.id, { onDelete: 'set null' }),
     likeCount: integer('like_count').notNull().default(0),
     isDeleted: boolean('is_deleted').notNull().default(false),
     approvalStatus: varchar('approval_status', { length: 20 })
       .notNull()
       .default('approved'), // 'pending' (待审核), 'approved' (已通过), 'rejected' (已拒绝)
-    deletedAt: timestamp('deleted_at'),
-    deletedBy: integer('deleted_by').references(() => users.id),
-    editedAt: timestamp('edited_at'),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    deletedBy: integer('deleted_by').references(() => users.id, { onDelete: 'set null' }),
+    editedAt: timestamp('edited_at', { withTimezone: true }),
     editCount: integer('edit_count').notNull().default(0),
   },
   (table) => [
+    uniqueIndex('posts_topic_post_number_uidx').on(table.topicId, table.postNumber),
     index('posts_topic_idx').on(table.topicId),
+    index('posts_topic_user_idx').on(table.topicId, table.userId, table.postNumber),
     index('posts_user_idx').on(table.userId),
     index('posts_created_at_idx').on(table.createdAt),
     index('posts_reply_to_idx').on(table.replyToPostId),
@@ -171,10 +179,7 @@ export const tags = pgTable(
     description: text('description'),
     topicCount: integer('topic_count').notNull().default(0),
   },
-  (table) => [
-    index('tags_slug_idx').on(table.slug),
-    index('tags_name_idx').on(table.name),
-  ]
+  () => []
 );
 
 export const tagsRelations = relations(tags, ({ many }) => ({
@@ -282,6 +287,7 @@ export const subscriptions = pgTable(
     topicId: integer('topic_id')
       .notNull()
       .references(() => topics.id, { onDelete: 'cascade' }),
+    level: varchar('level', { length: 20 }).notNull().default('watching'), // 'watching' | 'tracking' | 'normal' | 'muted'
   },
   (table) => [
     unique().on(table.userId, table.topicId),
@@ -574,4 +580,111 @@ export const attachmentPurchasesRelations = relations(attachmentPurchases, ({ on
     references: [topicAttachments.id],
   }),
   user: one(users, { fields: [attachmentPurchases.userId], references: [users.id] }),
+}));
+
+// ============ Topic User Reads (用户阅读进度 / 未读追踪) ============
+export const topicUserReads = pgTable(
+  'topic_user_reads',
+  {
+    ...$defaults,
+    topicId: integer('topic_id')
+      .notNull()
+      .references(() => topics.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    lastReadPostNumber: integer('last_read_post_number').notNull().default(1),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('topic_user_reads_topic_user_uidx').on(table.topicId, table.userId),
+    index('topic_user_reads_user_idx').on(table.userId),
+  ]
+);
+
+export const topicUserReadsRelations = relations(topicUserReads, ({ one }) => ({
+  topic: one(topics, { fields: [topicUserReads.topicId], references: [topics.id] }),
+  user: one(users, { fields: [topicUserReads.userId], references: [users.id] }),
+}));
+
+// ============ Post Revisions (帖子编辑历史与 Diff 回滚) ============
+export const postRevisions = pgTable(
+  'post_revisions',
+  {
+    ...$defaults,
+    postId: integer('post_id')
+      .notNull()
+      .references(() => posts.id, { onDelete: 'cascade' }),
+    topicId: integer('topic_id')
+      .notNull()
+      .references(() => topics.id, { onDelete: 'cascade' }),
+    editorId: integer('editor_id').references(() => users.id, { onDelete: 'set null' }),
+    version: integer('version').notNull(),
+    previousTitle: varchar('previous_title', { length: 255 }),
+    newTitle: varchar('new_title', { length: 255 }),
+    previousContent: text('previous_content').notNull(),
+    newContent: text('new_content').notNull(),
+    reason: varchar('reason', { length: 255 }),
+  },
+  (table) => [
+    index('post_revisions_post_version_idx').on(table.postId, table.version),
+    index('post_revisions_topic_idx').on(table.topicId),
+  ]
+);
+
+export const postRevisionsRelations = relations(postRevisions, ({ one }) => ({
+  post: one(posts, { fields: [postRevisions.postId], references: [posts.id] }),
+  topic: one(topics, { fields: [postRevisions.topicId], references: [topics.id] }),
+  editor: one(users, { fields: [postRevisions.editorId], references: [users.id] }),
+}));
+
+// ============ Topic Drafts (服务端草稿自动保存) ============
+export const topicDrafts = pgTable(
+  'topic_drafts',
+  {
+    ...$defaults,
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    draftKey: varchar('draft_key', { length: 100 }).notNull(), // e.g. 'new_topic' | 'reply:123'
+    draftType: varchar('draft_type', { length: 20 }).notNull().default('topic'), // 'topic' | 'reply'
+    topicId: integer('topic_id').references(() => topics.id, { onDelete: 'cascade' }),
+    title: varchar('title', { length: 255 }),
+    content: text('content').notNull().default(''),
+    categoryId: integer('category_id'),
+    tags: jsonb('tags'),
+  },
+  (table) => [
+    uniqueIndex('topic_drafts_user_key_uidx').on(table.userId, table.draftKey),
+    index('topic_drafts_user_idx').on(table.userId),
+  ]
+);
+
+export const topicDraftsRelations = relations(topicDrafts, ({ one }) => ({
+  user: one(users, { fields: [topicDrafts.userId], references: [users.id] }),
+  topic: one(topics, { fields: [topicDrafts.topicId], references: [topics.id] }),
+}));
+
+// ============ Post Reactions (多态 Emoji 表情反应) ============
+export const postReactions = pgTable(
+  'post_reactions',
+  {
+    ...$defaults,
+    postId: integer('post_id')
+      .notNull()
+      .references(() => posts.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    emoji: varchar('emoji', { length: 16 }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('post_reactions_post_user_emoji_uidx').on(table.postId, table.userId, table.emoji),
+    index('post_reactions_post_idx').on(table.postId),
+  ]
+);
+
+export const postReactionsRelations = relations(postReactions, ({ one }) => ({
+  post: one(posts, { fields: [postReactions.postId], references: [posts.id] }),
+  user: one(users, { fields: [postReactions.userId], references: [users.id] }),
 }));

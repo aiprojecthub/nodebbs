@@ -13,15 +13,17 @@ const DEFAULT_FORM = {
   parentId: null,
   position: 0,
   isPrivate: false,
+  allowedRoleIds: [],
   isFeatured: false,
 };
 
 /**
  * 分类管理 Hook（独立，不使用 useAdminList）
- * 管理分类的 CRUD、层级展示和精选排序
+ * 管理分类的 CRUD、层级展示、角色级私有访问控制与全版块排序
  */
 export function useCategoryManagement() {
   const [categories, setCategories] = useState([]);
+  const [assignableRoles, setAssignableRoles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showDialog, setShowDialog] = useState(false);
   const [dialogMode, setDialogMode] = useState('create');
@@ -32,14 +34,10 @@ export function useCategoryManagement() {
   const [formData, setFormData] = useState(DEFAULT_FORM);
 
   // ===== 数据获取 =====
-  useEffect(() => {
-    fetchCategories();
-  }, []);
-
   const fetchCategories = useCallback(async () => {
     try {
       const data = await categoryApi.getAll();
-      setCategories(data);
+      setCategories(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error('获取分类失败:', err);
       toast.error('获取分类失败');
@@ -47,6 +45,21 @@ export function useCategoryManagement() {
       setLoading(false);
     }
   }, []);
+
+  const fetchAssignableRoles = useCallback(async () => {
+    try {
+      const data = await categoryApi.getAssignableRoles();
+      setAssignableRoles(Array.isArray(data) ? data : []);
+    } catch (err) {
+      console.error('获取可分配角色失败:', err);
+      setAssignableRoles([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchCategories();
+    fetchAssignableRoles();
+  }, [fetchCategories, fetchAssignableRoles]);
 
   // ===== 表单操作 =====
   const resetForm = useCallback(() => {
@@ -70,8 +83,9 @@ export function useCategoryManagement() {
       color: category.color || '#3B82F6',
       parentId: category.parentId || null,
       position: category.position !== undefined ? category.position : 0,
-      isPrivate: category.isPrivate || false,
-      isFeatured: category.isFeatured || false,
+      isPrivate: Boolean(category.isPrivate),
+      allowedRoleIds: Array.isArray(category.allowedRoleIds) ? category.allowedRoleIds : [],
+      isFeatured: Boolean(category.isFeatured),
     });
     setShowDialog(true);
   }, []);
@@ -83,13 +97,19 @@ export function useCategoryManagement() {
       return;
     }
 
+    const payload = {
+      ...formData,
+      isFeatured: formData.isPrivate ? false : Boolean(formData.isFeatured),
+      allowedRoleIds: formData.isPrivate ? (formData.allowedRoleIds || []) : [],
+    };
+
     setSubmitting(true);
     try {
       if (dialogMode === 'create') {
-        await categoryApi.create(formData);
+        await categoryApi.create(payload);
         toast.success('分类创建成功');
       } else {
-        await categoryApi.update(selectedCategory.id, formData);
+        await categoryApi.update(selectedCategory.id, payload);
         toast.success('分类更新成功');
       }
       setShowDialog(false);
@@ -106,13 +126,20 @@ export function useCategoryManagement() {
   // ===== 删除 =====
   const handleDeleteClick = useCallback(
     async (e, category) => {
+      const hasChildren = categories.some((c) => c.parentId === category.id);
+      const blocked = category.topicCount > 0 || hasChildren;
       const confirmed = await confirm(e, {
         title: '确认删除？',
         description: (
           <>
             确定要删除分类 &quot;{category.name}&quot; 吗？此操作不可撤销。
+            {hasChildren && (
+              <span className="block mt-2 text-destructive">
+                注意：该分类下存在子分类，请先移除或迁移子分类后再删除。
+              </span>
+            )}
             {category.topicCount > 0 && (
-              <span className='block mt-2 text-destructive'>
+              <span className="block mt-2 text-destructive">
                 注意：该分类下有 {category.topicCount} 个话题，无法删除。
               </span>
             )}
@@ -120,7 +147,7 @@ export function useCategoryManagement() {
         ),
         confirmText: '删除',
         variant: 'destructive',
-        confirmDisabled: category.topicCount > 0,
+        confirmDisabled: blocked,
         className: 'w-96',
       });
 
@@ -139,10 +166,10 @@ export function useCategoryManagement() {
         setSubmitting(false);
       }
     },
-    [fetchCategories]
+    [categories, fetchCategories]
   );
 
-  // ===== 层级展开 =====
+  // ===== 层级展开（与前台目录一致：精选优先 → position → 名称） =====
   const flattenCategories = useCallback((cats) => {
     const result = [];
     const categoryMap = new Map();
@@ -158,7 +185,12 @@ export function useCategoryManagement() {
       return 1 + calculateLevel(cat.parentId, visited);
     };
 
-    const sortByName = (a, b) => a.name.localeCompare(b.name);
+    const sortCategories = (a, b) => {
+      const featDiff = (b.isFeatured ? 1 : 0) - (a.isFeatured ? 1 : 0);
+      if (featDiff !== 0) return featDiff;
+      const posDiff = (a.position ?? 0) - (b.position ?? 0);
+      return posDiff !== 0 ? posDiff : a.name.localeCompare(b.name);
+    };
 
     const addCategoryAndChildren = (parentId) => {
       const children = cats
@@ -167,7 +199,7 @@ export function useCategoryManagement() {
             ? cat.parentId === null || cat.parentId === undefined
             : cat.parentId === parentId
         )
-        .sort(sortByName);
+        .sort(sortCategories);
 
       children.forEach((cat) => {
         const level = calculateLevel(cat.id);
@@ -189,11 +221,25 @@ export function useCategoryManagement() {
     () =>
       categories
         .filter((c) => c.isFeatured)
-        .sort((a, b) => (a.position || 0) - (b.position || 0)),
+        .sort((a, b) => {
+          const posDiff = (a.position ?? 0) - (b.position ?? 0);
+          return posDiff !== 0 ? posDiff : a.name.localeCompare(b.name);
+        }),
     [categories]
   );
 
-  // ===== 精选排序 =====
+  const regularRootCategories = useMemo(
+    () =>
+      categories
+        .filter((c) => !c.isFeatured && !c.parentId)
+        .sort((a, b) => {
+          const posDiff = (a.position ?? 0) - (b.position ?? 0);
+          return posDiff !== 0 ? posDiff : a.name.localeCompare(b.name);
+        }),
+    [categories]
+  );
+
+  // ===== 拖拽排序 =====
   const handleReorder = useCallback(
     async (newOrder) => {
       setReordering(true);
@@ -215,8 +261,10 @@ export function useCategoryManagement() {
   return {
     // 数据
     categories,
+    assignableRoles,
     flatCategories,
     featuredCategories,
+    regularRootCategories,
     loading,
     // Tab
     activeTab,

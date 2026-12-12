@@ -10,7 +10,7 @@ import {
 } from '../../ledger/schema.js';
 import { DEFAULT_CURRENCY_CODE } from '../../ledger/constants.js';
 import { users, userItems, shopItems } from '../../../db/schema.js';
-import { eq, sql, desc, ilike, and, inArray, ne, count } from 'drizzle-orm';
+import { eq, sql, desc, ilike, and, inArray, ne, count, gt } from 'drizzle-orm';
 import { getPassiveEffects } from '../../badges/services/badgeService.js';
 import { EVENTS } from '../../../constants/events.js';
 
@@ -321,4 +321,59 @@ export async function getCreditRanking(options = {}) {
     console.error('[奖励] 积分排行查询失败:', error);
     throw error;
   }
+}
+
+/**
+ * 获取指定用户在排行榜中的当前名次（排除已删除/封禁/管理员，与主榜口径一致）
+ */
+export async function getUserCreditRank(userId, type = 'balance') {
+  if (!userId) return null;
+  const orderField = type === 'totalEarned' ? sysAccounts.totalEarned : sysAccounts.balance;
+
+  const [myRow] = await db
+    .select({
+      userId: sysAccounts.userId,
+      username: users.username,
+      name: users.name,
+      avatar: users.avatar,
+      role: users.role,
+      isDeleted: users.isDeleted,
+      isBanned: users.isBanned,
+      balance: sysAccounts.balance,
+      totalEarned: sysAccounts.totalEarned,
+    })
+    .from(sysAccounts)
+    .innerJoin(users, eq(sysAccounts.userId, users.id))
+    .where(and(
+      eq(sysAccounts.userId, userId),
+      eq(sysAccounts.currencyCode, DEFAULT_CURRENCY_CODE)
+    ))
+    .limit(1);
+
+  if (!myRow || myRow.isDeleted || myRow.isBanned || myRow.role === 'admin') {
+    return null;
+  }
+
+  const myValue = type === 'totalEarned' ? myRow.totalEarned : myRow.balance;
+  const [{ count: higherCount }] = await db
+    .select({ count: count() })
+    .from(sysAccounts)
+    .innerJoin(users, eq(sysAccounts.userId, users.id))
+    .where(and(
+      eq(sysAccounts.currencyCode, DEFAULT_CURRENCY_CODE),
+      eq(users.isDeleted, false),
+      eq(users.isBanned, false),
+      ne(users.role, 'admin'),
+      gt(orderField, myValue)
+    ));
+
+  return {
+    rank: Number(higherCount) + 1,
+    userId: myRow.userId,
+    username: myRow.username,
+    name: myRow.name,
+    avatar: myRow.avatar,
+    balance: myRow.balance,
+    totalEarned: myRow.totalEarned,
+  };
 }

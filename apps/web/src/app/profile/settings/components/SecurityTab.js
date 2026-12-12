@@ -52,18 +52,18 @@ export function SecurityTab() {
   return (
     <div className='space-y-6'>
       {/* 邮箱管理 */}
-      <div className='bg-card border border-border rounded-lg overflow-hidden'>
-        <div className='px-4 py-3 bg-muted border-b border-border'>
+      <div className='card-base overflow-hidden'>
+        <div className='px-4 py-3 bg-muted/60 border-b border-border'>
           <h3 className='text-sm font-medium text-card-foreground'>
             邮箱管理
           </h3>
         </div>
-        <div className='p-6'>
-          <div className='flex items-center justify-between'>
-            <div className='flex-1 mr-4'>
+        <div className='p-4 sm:p-6'>
+          <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
+            <div className='flex-1 min-w-0'>
               <div className='flex items-center space-x-2 mb-1'>
-                <Mail className='h-4 w-4 text-muted-foreground' />
-                <Label className='text-sm font-medium text-card-foreground'>
+                <Mail className='h-4 w-4 text-muted-foreground shrink-0' />
+                <Label className='text-sm font-medium text-card-foreground break-all'>
                   {hasEmail ? user.email : '未绑定邮箱'}
                 </Label>
               </div>
@@ -75,16 +75,16 @@ export function SecurityTab() {
                   : '绑定邮箱后可用于登录和接收通知'}
               </p>
             </div>
-            <div className='flex items-center gap-2'>
+            <div className='flex items-center flex-wrap gap-2 shrink-0'>
               {hasEmail ? (
                 <>
                   {user.isEmailVerified ? (
-                    <Badge variant='success' className='bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'>
+                    <Badge variant='secondary' className='bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'>
                       已验证
                     </Badge>
                   ) : (
                     <>
-                      <Badge variant='warning' className='bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400'>
+                      <Badge variant='secondary' className='bg-amber-500/15 text-amber-700 dark:text-amber-400'>
                         未验证
                       </Badge>
                       <Button
@@ -128,18 +128,18 @@ export function SecurityTab() {
 
       {/* 手机号管理 */}
       {(hasPhone || settings.phone_login_enabled?.value) && (
-        <div className='bg-card border border-border rounded-lg overflow-hidden'>
-          <div className='px-4 py-3 bg-muted border-b border-border'>
+        <div className='card-base overflow-hidden'>
+          <div className='px-4 py-3 bg-muted/60 border-b border-border'>
             <h3 className='text-sm font-medium text-card-foreground'>
               手机号管理
             </h3>
           </div>
-          <div className='p-6'>
-            <div className='flex items-center justify-between'>
-              <div className='flex-1 mr-4'>
+          <div className='p-4 sm:p-6'>
+            <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
+              <div className='flex-1 min-w-0'>
                 <div className='flex items-center space-x-2 mb-1'>
-                  <Phone className='h-4 w-4 text-muted-foreground' />
-                  <Label className='text-sm font-medium text-card-foreground'>
+                  <Phone className='h-4 w-4 text-muted-foreground shrink-0' />
+                  <Label className='text-sm font-medium text-card-foreground break-all'>
                     {hasPhone ? user.phone : '未绑定手机号'}
                   </Label>
                 </div>
@@ -149,11 +149,11 @@ export function SecurityTab() {
                     : '绑定手机号后可用于登录和接收通知'}
                 </p>
               </div>
-              <div className='flex items-center gap-2'>
+              <div className='flex items-center flex-wrap gap-2 shrink-0'>
                 {hasPhone ? (
                   <>
                     {user.isPhoneVerified && (
-                      <Badge variant='success' className='bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'>
+                      <Badge variant='secondary' className='bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'>
                         已验证
                       </Badge>
                     )}
@@ -188,20 +188,22 @@ export function SecurityTab() {
 
       {/* 修改密码 */}
       <form onSubmit={handleSubmit} className='space-y-6'>
-        <div className='bg-card border border-border rounded-lg overflow-hidden'>
-          <div className='px-4 py-3 bg-muted border-b border-border'>
+        <div className='card-base overflow-hidden'>
+          <div className='px-4 py-3 bg-muted/60 border-b border-border'>
             <h3 className='text-sm font-medium text-card-foreground'>
               {user.hasPassword === false ? '设置密码' : '修改密码'}
             </h3>
           </div>
-          <div className='p-6 space-y-4'>
+          <div className='p-4 sm:p-6 space-y-4'>
             {user.hasPassword !== false && (
-              <div>
-                <Label className='text-sm font-medium text-card-foreground block mb-2'>
-                  当前密码 *
+              <div className='max-w-md'>
+                <Label htmlFor='settings-current-password' className='text-sm font-medium text-card-foreground block mb-2'>
+                  当前密码 <span className='text-destructive'>*</span>
                 </Label>
                 <Input
+                  id='settings-current-password'
                   type='password'
+                  autoComplete='current-password'
                   value={passwordData.currentPassword}
                   onChange={(e) => updateField('currentPassword', e.target.value)}
                   placeholder='请输入当前密码'
@@ -209,24 +211,28 @@ export function SecurityTab() {
               </div>
             )}
 
-            <div>
-              <Label className='text-sm font-medium text-card-foreground block mb-2'>
-                新密码 *
+            <div className='max-w-md'>
+              <Label htmlFor='settings-new-password' className='text-sm font-medium text-card-foreground block mb-2'>
+                新密码 <span className='text-destructive'>*</span>
               </Label>
               <Input
+                id='settings-new-password'
                 type='password'
+                autoComplete='new-password'
                 value={passwordData.newPassword}
                 onChange={(e) => updateField('newPassword', e.target.value)}
                 placeholder='请输入新密码（至少6位）'
               />
             </div>
 
-            <div>
-              <Label className='text-sm font-medium text-card-foreground block mb-2'>
-                确认新密码 *
+            <div className='max-w-md'>
+              <Label htmlFor='settings-confirm-password' className='text-sm font-medium text-card-foreground block mb-2'>
+                确认新密码 <span className='text-destructive'>*</span>
               </Label>
               <Input
+                id='settings-confirm-password'
                 type='password'
+                autoComplete='new-password'
                 value={passwordData.confirmPassword}
                 onChange={(e) => updateField('confirmPassword', e.target.value)}
                 placeholder='请再次输入新密码'
@@ -299,9 +305,9 @@ export function SecurityTab() {
                 危险操作
               </h3>
             </div>
-            <div className='p-6'>
-              <div className='flex items-center justify-between'>
-                <div className='flex-1 mr-4'>
+            <div className='p-4 sm:p-6'>
+              <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
+                <div className='flex-1 min-w-0'>
                   <p className='text-sm text-card-foreground font-medium mb-1'>
                     注销账号
                   </p>

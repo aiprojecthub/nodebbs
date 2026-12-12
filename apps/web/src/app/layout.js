@@ -26,8 +26,6 @@ export async function generateMetadata({ params }) {
 export const viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
 };
 
 function AppLayout({ children, apiInfo }) {
@@ -45,7 +43,7 @@ export default async function RootLayout({ children }) {
   const analyticsScript = settings?.site_analytics_scripts?.value || '';
 
   return (
-    <html lang='en' suppressHydrationWarning className='overflow-y-scroll'>
+    <html lang="zh-CN" suppressHydrationWarning className="overflow-y-scroll">
       <head>
         <script dangerouslySetInnerHTML={{ __html: initScript }} />
       </head>

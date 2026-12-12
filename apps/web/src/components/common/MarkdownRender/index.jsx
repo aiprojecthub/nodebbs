@@ -53,8 +53,20 @@ const REMARK_PLUGINS = [
 
 // 自定义组件映射（模块级常量，所有组件函数均为纯函数，不捕获外部变量）
 const COMPONENTS = {
-  a: ({ node, ...props }) => (
-    <Link {...props} target='_blank' rel='noopener noreferrer' />
+  a: ({ node, href, ...props }) => {
+    const isExternal = typeof href === 'string' && /^https?:\/\//i.test(href);
+    return (
+      <Link
+        href={href || '#'}
+        {...props}
+        {...(isExternal ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+      />
+    );
+  },
+  table: ({ node, children, ...props }) => (
+    <div className="my-4 w-full overflow-x-auto">
+      <table {...props}>{children}</table>
+    </div>
   ),
   img: ({ node, src, alt, ...props }) => (
     <ContentImage src={src} alt={alt} {...props} />
@@ -70,7 +82,7 @@ const COMPONENTS = {
     return (
       <code
         {...rest}
-        className={cn("not-prose bg-muted px-1.5 py-0.5 rounded-sm font-bold", className)}
+        className={cn('not-prose font-mono text-[0.875em] font-medium bg-muted px-1.5 py-0.5 rounded-sm', className)}
       >
         {children}
       </code>

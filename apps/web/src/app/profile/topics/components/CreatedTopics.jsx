@@ -3,7 +3,6 @@
 import { useState, useEffect, Suspense } from 'react';
 import Link from '@/components/common/Link';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import {
   Select,
   SelectContent,
@@ -14,17 +13,27 @@ import {
 import { TopicList } from '@/modules/forum/components/topic/TopicList';
 import { topicApi } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { MessageSquare } from 'lucide-react';
+import { AlertCircle, MessageSquare } from 'lucide-react';
 import { Loading } from '@/components/common/Loading';
 import { Pager } from '@/components/common/Pagination';
+import { cn } from '@/lib/utils';
+
+const STATUS_FILTERS = [
+  { value: 'all', label: '全部' },
+  { value: 'pinned', label: '置顶' },
+  { value: 'closed', label: '已关闭' },
+  { value: 'pending', label: '待审核' },
+  { value: 'rejected', label: '已拒绝' },
+];
 
 export function CreatedTopics() {
   const { user } = useAuth();
-  
+
   const [topics, setTopics] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [filter, setFilter] = useState('all'); // all, pinned, closed, pending
-  const [sortBy, setSortBy] = useState('latest'); // latest, popular, trending
+  const [error, setError] = useState(null);
+  const [filter, setFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('latest');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
@@ -34,10 +43,12 @@ export function CreatedTopics() {
     if (user?.id) {
       fetchTopics();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, filter, sortBy, page]);
 
   const fetchTopics = async () => {
     setIsLoading(true);
+    setError(null);
     try {
       const params = {
         userId: user.id,
@@ -52,14 +63,17 @@ export function CreatedTopics() {
         params.isClosed = true;
       } else if (filter === 'pending') {
         params.approvalStatus = 'pending';
+      } else if (filter === 'rejected') {
+        params.approvalStatus = 'rejected';
       }
 
       const data = await topicApi.getList(params);
       setTopics(data.items || []);
       setTotalCount(data.total || 0);
       setTotalPages(Math.ceil((data.total || 0) / limit));
-    } catch (error) {
-      console.error('Error fetching topics:', error);
+    } catch (err) {
+      console.error('Error fetching topics:', err);
+      setError(err?.message || '获取话题列表失败，请稍后重试');
     } finally {
       setIsLoading(false);
     }
@@ -82,64 +96,69 @@ export function CreatedTopics() {
     }
   };
 
+  const emptyTitleMap = {
+    all: '还没有发布话题',
+    pinned: '没有置顶的话题',
+    closed: '没有已关闭的话题',
+    pending: '没有待审核的话题',
+    rejected: '没有被拒绝的话题',
+  };
+
   return (
-    <div className='space-y-4'>
+    <div className="space-y-4">
       {/* 筛选和排序 */}
-      <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4'>
-        {/* 快速筛选 */}
-        <div className='flex items-center space-x-2 flex-wrap'>
-          <Badge
-            variant={filter === 'all' ? 'default' : 'outline'}
-            className='cursor-pointer'
-            onClick={() => handleFilterChange('all')}
-          >
-            全部
-          </Badge>
-          <Badge
-            variant={filter === 'pinned' ? 'default' : 'outline'}
-            className='cursor-pointer'
-            onClick={() => handleFilterChange('pinned')}
-          >
-            置顶
-          </Badge>
-          <Badge
-            variant={filter === 'closed' ? 'default' : 'outline'}
-            className='cursor-pointer'
-            onClick={() => handleFilterChange('closed')}
-          >
-            已关闭
-          </Badge>
-          <Badge
-            variant={filter === 'pending' ? 'default' : 'outline'}
-            className='cursor-pointer'
-            onClick={() => handleFilterChange('pending')}
-          >
-            待审核
-          </Badge>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {STATUS_FILTERS.map((item) => {
+            const active = filter === item.value;
+            return (
+              <button
+                key={item.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => handleFilterChange(item.value)}
+                className={cn(
+                  'px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  active
+                    ? 'bg-primary text-primary-foreground border-primary'
+                    : 'bg-card text-muted-foreground border-border hover:text-foreground hover:bg-muted/60'
+                )}
+              >
+                {item.label}
+              </button>
+            );
+          })}
         </div>
 
-        {/* 排序选择 */}
-        <div className='flex items-center gap-2'>
-          <span className='text-sm text-muted-foreground'>排序:</span>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted-foreground">排序：</span>
           <Select value={sortBy} onValueChange={handleSortChange}>
-            <SelectTrigger className='w-35'>
+            <SelectTrigger className="w-32 h-8 text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value='latest'>最新发布</SelectItem>
-              <SelectItem value='popular'>最多回复</SelectItem>
-              <SelectItem value='trending'>最多浏览</SelectItem>
+              <SelectItem value="latest">最新回复</SelectItem>
+              <SelectItem value="newest">最新发布</SelectItem>
+              <SelectItem value="trending">热门话题</SelectItem>
+              <SelectItem value="popular">精华话题</SelectItem>
             </SelectContent>
           </Select>
         </div>
       </div>
 
-      {/* 加载状态 */}
       {isLoading ? (
-        <Loading text='加载中...' className='py-12' />
+        <Loading text="加载中..." className="py-12" />
+      ) : error ? (
+        <div className="card-base p-10 text-center space-y-3">
+          <AlertCircle className="h-10 w-10 text-destructive mx-auto" />
+          <p className="text-sm text-muted-foreground">{error}</p>
+          <Button variant="outline" size="sm" onClick={fetchTopics}>
+            重试
+          </Button>
+        </div>
       ) : topics.length > 0 ? (
         <>
-          <Suspense fallback={<Loading text='加载中...' />}>
+          <Suspense fallback={<Loading text="加载中..." />}>
             <TopicList data={topics} />
           </Suspense>
 
@@ -153,24 +172,20 @@ export function CreatedTopics() {
           )}
         </>
       ) : (
-        <div className='bg-card border border-border rounded-lg p-12 text-center'>
-          <MessageSquare className='h-12 w-12 text-muted-foreground mx-auto mb-4 opacity-50' />
-          <h3 className='text-lg font-medium text-card-foreground mb-2'>
-            {filter === 'all'
-              ? '还没有发布话题'
-              : filter === 'pinned'
-              ? '没有置顶的话题'
-              : filter === 'closed'
-              ? '没有已关闭的话题'
-              : '没有待审核的话题'}
+        <div className="card-base p-12 text-center">
+          <MessageSquare className="h-12 w-12 text-muted-foreground/40 mx-auto mb-3" />
+          <h3 className="text-base font-semibold text-card-foreground mb-1">
+            {emptyTitleMap[filter] || '暂无话题'}
           </h3>
-          <p className='text-muted-foreground mb-4'>
-            {filter === 'all' && '开始你的第一个话题，与社区分享你的想法'}
-          </p>
           {filter === 'all' && (
-            <Link href='/create'>
-              <Button>发布新话题</Button>
-            </Link>
+            <>
+              <p className="text-sm text-muted-foreground mb-4">
+                开始你的第一个话题，与社区分享你的想法
+              </p>
+              <Link href="/create">
+                <Button size="sm">发布新话题</Button>
+              </Link>
+            </>
           )}
         </div>
       )}

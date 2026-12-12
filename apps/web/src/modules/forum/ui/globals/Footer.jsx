@@ -16,13 +16,14 @@ export default function Footer({ version }) {
   const currentYear = new Date().getFullYear();
 
   const defaultLinks = [
+    { label: 'RSS', href: '/rss.xml', external: true },
     { label: 'API 文档', href: '/reference' },
     { label: '关于', href: '/about' },
   ];
 
   return (
     <footer className='border-t border-border/60 mt-8'>
-      <div className='container mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-muted-foreground/70'>
+      <div className='max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-muted-foreground'>
         {/* 版权 + 链接 */}
         <div className='flex flex-wrap items-center justify-center gap-x-2 gap-y-1'>
           <span>© {currentYear} {settings?.site_name?.value || 'NodeBBS'}</span>
@@ -35,9 +36,15 @@ export default function Footer({ version }) {
             defaultLinks.map((link) => (
               <span key={link.href} className='flex items-center gap-2'>
                 <span>·</span>
-                <Link href={link.href} className='hover:text-foreground transition-colors'>
-                  {link.label}
-                </Link>
+                {link.external ? (
+                  <a href={link.href} target='_blank' rel='noopener noreferrer' className='hover:text-foreground transition-colors'>
+                    {link.label}
+                  </a>
+                ) : (
+                  <Link href={link.href} className='hover:text-foreground transition-colors'>
+                    {link.label}
+                  </Link>
+                )}
               </span>
             ))
           )}

@@ -65,7 +65,7 @@ export default function PollDialog({ open, onOpenChange, onCreated, topicId, onC
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-lg" onCloseAutoFocus={onCloseAutoFocus}>
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>
             {editingDraft ? `编辑草稿 #${editingDraft.id}` : '插入投票'}

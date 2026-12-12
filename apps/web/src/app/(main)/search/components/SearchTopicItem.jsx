@@ -21,7 +21,7 @@ export function SearchTopicItem({ topic, keyword }) {
       <div className='flex items-start gap-3 w-full'>
         {/* 头像 */}
         <div className='shrink-0 mt-0.5'>
-          <Link href={`/users/${topic.username}`}>
+          <Link href={`/users/${topic.username}`} className='relative z-10 inline-block'>
             <UserAvatar
               url={topic.userAvatar}
               name={topic.userName || topic.username}
@@ -35,10 +35,10 @@ export function SearchTopicItem({ topic, keyword }) {
         {/* 内容区域 */}
         <div className='flex-1 min-w-0'>
           {/* 标题（关键词高亮） */}
-          <div className='mb-1.5 leading-snug relative'>
+          <div className='mb-1.5 leading-snug'>
             <Link
               href={`/topic/${topic.id}`}
-              className='text-base font-medium align-middle break-all before:absolute before:inset-0 before:z-0 text-foreground group-hover:text-primary'
+              className='text-base font-medium align-middle wrap-break-word before:absolute before:inset-0 before:z-0 text-foreground group-hover:text-primary'
             >
               <HighlightText text={topic.title} keyword={keyword} />
             </Link>

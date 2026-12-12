@@ -95,7 +95,7 @@ export default function MessagesPage() {
   const isInitialLoading = loading && conversations.length === 0;
 
   return (
-    <div className="space-y-6">
+    <div>
       <PageHeader
         title="站内信"
         description="查看你的私信会话"
@@ -118,93 +118,97 @@ export default function MessagesPage() {
         </div>
       ) : conversations.length > 0 ? (
         /* 会话列表 */
-        <div className="bg-card border border-border rounded-lg divide-y divide-border overflow-hidden">
-          {conversations.map((conversation) => {
-            const {
-              user: otherUser,
-              latestMessage,
-              unreadCount,
-            } = conversation;
-            const hasUnread = unreadCount > 0;
+        <div className="space-y-4">
+          <div className="card-base divide-y divide-border overflow-hidden">
+            {conversations.map((conversation) => {
+              const {
+                user: otherUser,
+                latestMessage,
+                unreadCount,
+              } = conversation;
+              const hasUnread = unreadCount > 0;
 
-            return (
-              <div
-                key={otherUser.id}
-                className={`group relative overflow-hidden transition duration-300 hover:shadow-md ${
-                  hasUnread ? 'bg-primary/5 hover:bg-primary/10' : 'bg-card hover:bg-muted/50'
-                }`}
-              >
-                {/* 左侧装饰条 (未读时显示) */}
-                {hasUnread && (
+              return (
+                <div
+                  key={otherUser.id}
+                  className={`group relative overflow-hidden transition-colors ${
+                    hasUnread ? 'bg-primary/[0.04] hover:bg-primary/[0.08]' : 'hover:bg-muted/40'
+                  }`}
+                >
+                  {/* 左侧装饰条 (未读时显示) */}
+                  {hasUnread && (
                     <div className="absolute left-0 top-0 bottom-0 w-1 bg-primary" />
-                )}
+                  )}
 
-                <div className='p-4 pl-5'>
-                  <div className='flex items-start space-x-4'>
-                    {/* 用户头像 */}
-                    <Link href={`/profile/messages/${otherUser.id}`} className="shrink-0">
-                      <UserAvatar
-                        url={otherUser.avatar}
-                        name={otherUser.name || otherUser.username}
-                        size='md'
-                        className="border-2 border-background shadow-sm transition-transform group-hover:scale-105"
-                      />
-                    </Link>
+                  <div className="p-4 pl-5">
+                    <div className="flex items-start space-x-3.5">
+                      {/* 用户头像 */}
+                      <Link href={`/profile/messages/${otherUser.id}`} className="shrink-0">
+                        <UserAvatar
+                          url={otherUser.avatar}
+                          name={otherUser.name || otherUser.username}
+                          size="md"
+                          className="border-2 border-background shadow-xs"
+                        />
+                      </Link>
 
-                    <Link
-                      href={`/profile/messages/${otherUser.id}`}
-                      className='flex-1 min-w-0'
-                    >
-                      <div className='flex items-center justify-between mb-1'>
-                        <div className='flex items-center gap-2 max-w-[70%]'>
-                          <span className={`text-base font-semibold truncate ${
-                               hasUnread ? 'text-primary' : 'text-foreground'
-                          }`}>
+                      <Link
+                        href={`/profile/messages/${otherUser.id}`}
+                        className="flex-1 min-w-0"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span
+                            className={`text-sm sm:text-base font-semibold truncate ${
+                              hasUnread ? 'text-primary' : 'text-foreground'
+                            }`}
+                          >
                             {otherUser.name || otherUser.username}
                           </span>
+                          <span className="text-xs text-muted-foreground shrink-0">
+                            <Time date={latestMessage?.createdAt} fromNow />
+                          </span>
                         </div>
-                        <span className='text-xs text-muted-foreground shrink-0'>
-                           <Time date={latestMessage?.createdAt} fromNow />
-                        </span>
-                      </div>
 
-                      <div className="flex items-center justify-between gap-4">
-                          <p className={`text-sm line-clamp-1 flex-1 ${
-                             hasUnread ? 'text-foreground font-medium' : 'text-muted-foreground'
-                          }`}>
-                          {latestMessage?.isSentByMe && (
-                              <span className='text-muted-foreground mr-1'>
-                                你:
-                              </span>
+                        <div className="flex items-center justify-between gap-3">
+                          <p
+                            className={`text-sm line-clamp-1 flex-1 ${
+                              hasUnread ? 'text-foreground font-medium' : 'text-muted-foreground'
+                            }`}
+                          >
+                            {latestMessage?.isSentByMe && (
+                              <span className="text-muted-foreground mr-1">你:</span>
                             )}
                             {latestMessage?.content}
                           </p>
-                          
-                          {/* 未读气泡 */}
-                          {hasUnread && (
-                             <Badge variant="default" className="h-5 w-auto min-w-5 px-1 flex items-center justify-center rounded-full text-[10px] shrink-0">
-                                {unreadCount}
-                             </Badge>
-                          )}
-                      </div>
-                    </Link>
 
-                    {/* 操作菜单 - 仅悬浮显示或在移动端显示 */}
-                    <div className="opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                          {hasUnread && (
+                            <Badge
+                              variant="default"
+                              className="h-5 min-w-5 px-1.5 flex items-center justify-center rounded-full text-xs tabular-nums shrink-0"
+                            >
+                              {unreadCount > 99 ? '99+' : unreadCount}
+                            </Badge>
+                          )}
+                        </div>
+                      </Link>
+
+                      {/* 操作菜单：移动端与键盘焦点常显 */}
+                      <div className="opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity shrink-0">
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
-                              variant='ghost'
-                              size='icon'
-                              className='h-8 w-8 text-muted-foreground hover:text-foreground'
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`更多操作（${otherUser.name || otherUser.username}）`}
+                              className="h-8 w-8 text-muted-foreground hover:text-foreground"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <MoreVertical className='h-4 w-4' />
+                              <MoreVertical className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align='end'>
+                          <DropdownMenuContent align="end">
                             <DropdownMenuItem
-                              className='text-destructive focus:text-destructive cursor-pointer'
+                              className="text-destructive focus:text-destructive cursor-pointer"
                               disabled={deletingUserId === otherUser.id}
                               onClick={(e) => {
                                 handleDeleteConversation(
@@ -216,39 +220,40 @@ export default function MessagesPage() {
                             >
                               {deletingUserId === otherUser.id ? (
                                 <>
-                                  <Loader2 className='h-4 w-4 animate-spin' />
+                                  <Loader2 className="h-4 w-4 animate-spin" />
                                   删除...
                                 </>
                               ) : (
                                 <>
-                                  <Trash2 className='h-4 w-4' />
+                                  <Trash2 className="h-4 w-4" />
                                   删除会话
                                 </>
                               )}
                             </DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
 
-          {/* 分页 */}
           {total > pageSize && (
-            <div className='p-4'>
-              <Pager
-                total={total}
-                page={page}
-                pageSize={pageSize}
-                onPageChange={(newPage) => setPage(newPage)}
-              />
-            </div>
+            <Pager
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              onPageChange={(newPage) => {
+                setPage(newPage);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
           )}
         </div>
       ) : (
-        <div className='bg-card border border-border rounded-lg p-16 text-center'>
+        <div className="card-base p-16 text-center">
           <MessageSquare className='h-16 w-16 text-muted-foreground/50 mx-auto mb-4' />
           <h3 className='text-lg font-semibold text-foreground mb-2'>
             暂无会话

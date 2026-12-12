@@ -1,8 +1,6 @@
-import { and, eq } from 'drizzle-orm';
-import db from '#core/db/index.js';
 import { EVENTS } from '#core/constants/events.js';
-import { DEFAULT_CURRENCY_CODE } from '#core/extensions/ledger/constants.js';
-import { sysTransactions } from '#core/extensions/ledger/schema.js';
+
+const DEFAULT_CURRENCY_CODE = 'credits';
 
 /**
  * 论坛业务事件激励与勋章联动监听器
@@ -33,13 +31,7 @@ export function registerForumEconomyListeners(fastify) {
         if (!isCurrencyActive) return;
 
         const refId = `post_topic_${topic.id}`;
-        const [existingTx] = await db
-          .select({ id: sysTransactions.id })
-          .from(sysTransactions)
-          .where(and(eq(sysTransactions.type, 'post_topic'), eq(sysTransactions.referenceId, refId)))
-          .limit(1);
-
-        if (existingTx) return;
+        if (await fastify.ledger.hasTransaction({ type: 'post_topic', referenceId: refId })) return;
 
         await fastify.ledger.grant({
           userId: topic.userId,
@@ -77,13 +69,7 @@ export function registerForumEconomyListeners(fastify) {
         if (!isCurrencyActive) return;
 
         const refId = `post_reply_${post.id}`;
-        const [existingTx] = await db
-          .select({ id: sysTransactions.id })
-          .from(sysTransactions)
-          .where(and(eq(sysTransactions.type, 'post_reply'), eq(sysTransactions.referenceId, refId)))
-          .limit(1);
-
-        if (existingTx) return;
+        if (await fastify.ledger.hasTransaction({ type: 'post_reply', referenceId: refId })) return;
 
         await fastify.ledger.grant({
           userId: post.userId,
@@ -122,13 +108,7 @@ export function registerForumEconomyListeners(fastify) {
         if (!isCurrencyActive) return;
 
         const refId = `receive_like_${postId}_${userId}`;
-        const [existingTx] = await db
-          .select({ id: sysTransactions.id })
-          .from(sysTransactions)
-          .where(and(eq(sysTransactions.type, 'receive_like'), eq(sysTransactions.referenceId, refId)))
-          .limit(1);
-
-        if (existingTx) return;
+        if (await fastify.ledger.hasTransaction({ type: 'receive_like', referenceId: refId })) return;
 
         await fastify.ledger.grant({
           userId: postAuthorId,

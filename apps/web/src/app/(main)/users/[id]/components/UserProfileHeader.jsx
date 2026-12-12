@@ -1,19 +1,61 @@
 'use client';
 
-import { useMemo } from 'react';
-import { MapPin } from 'lucide-react';
+import { useMemo, useEffect, useState } from 'react';
+import Link from '@/components/common/Link';
+import { MapPin, Settings } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import Time from '@/components/common/Time';
 import UserAvatar from '@/components/user/UserAvatar';
 import { UserRoleBadge, UserBadgesList } from '@/components/user/UserIdentityBadges';
 import SendMessageButton from '@/components/user/SendMessageButton';
 import UserMoreMenu from '@/components/user/UserMoreMenu';
+import { useAuth } from '@/contexts/AuthContext';
+import { blockedUsersApi } from '@/lib/api';
 
 /**
  * 用户主页身份头部（整宽 hero）
- * 头像 + 名称/角色/简介 + 统计 + 操作；在所有可见性下都展示，
- * 内容区（话题/回复 或 受限提示）由 UserView 在其下方渲染。
+ * - 查看本人主页时展示「编辑资料」快捷入口
+ * - 查看他人主页时合并一次 blockedUsersApi.check，避免 SendMessageButton 与 UserMoreMenu 重复请求
  */
 export default function UserProfileHeader({ user }) {
+  const { user: currentUser, isAuthenticated } = useAuth();
+  const isSelf = Boolean(currentUser?.id && currentUser.id === user.id);
+
+  const [blockStatus, setBlockStatus] = useState({
+    checked: false,
+    isBlocked: false,
+    blockedByMe: false,
+  });
+
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser || isSelf || !user?.id) {
+      setBlockStatus({ checked: true, isBlocked: false, blockedByMe: false });
+      return;
+    }
+
+    let cancelled = false;
+    blockedUsersApi
+      .check(user.id)
+      .then((res) => {
+        if (!cancelled) {
+          setBlockStatus({
+            checked: true,
+            isBlocked: Boolean(res?.isBlocked),
+            blockedByMe: Boolean(res?.blockedByMe),
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBlockStatus({ checked: true, isBlocked: false, blockedByMe: false });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, currentUser, isSelf, user?.id]);
+
   const badges = useMemo(() => user.badges || [], [user.badges]);
 
   const stats = [
@@ -22,7 +64,7 @@ export default function UserProfileHeader({ user }) {
   ];
 
   return (
-    <header className="border-b border-border pb-8 mb-8">
+    <header className="border-b border-border pb-7 mb-7">
       <div className="flex flex-col items-center text-center gap-5 sm:flex-row sm:items-start sm:text-left sm:gap-6">
         {/* 头像 */}
         <UserAvatar
@@ -39,7 +81,7 @@ export default function UserProfileHeader({ user }) {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 sm:justify-start">
-                <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight break-words">
+                <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight wrap-break-word">
                   {user.name || user.username}
                 </h1>
                 <UserRoleBadge user={user} max={Infinity} />
@@ -47,20 +89,40 @@ export default function UserProfileHeader({ user }) {
               <p className="text-sm text-muted-foreground">@{user.username}</p>
             </div>
 
-            {/* 操作区（自己/未登录时按钮各自隐藏） */}
+            {/* 操作区 */}
             <div className="flex items-center justify-center gap-2 shrink-0">
-              <SendMessageButton
-                recipientId={user.id}
-                recipientName={user.name || user.username}
-                recipientMessagePermission={user.messagePermission}
-                variant="outline"
-                className=""
-              />
-              <UserMoreMenu
-                userId={user.id}
-                username={user.name || user.username}
-                className="shrink-0 text-muted-foreground hover:text-foreground"
-              />
+              {isSelf ? (
+                <Link href="/profile/settings">
+                  <Button variant="outline" size="sm" className="h-9 gap-1.5">
+                    <Settings className="h-4 w-4" />
+                    编辑资料
+                  </Button>
+                </Link>
+              ) : (
+                <>
+                  <SendMessageButton
+                    recipientId={user.id}
+                    recipientName={user.name || user.username}
+                    recipientMessagePermission={user.messagePermission}
+                    variant="outline"
+                    className=""
+                    externalBlockStatus={blockStatus}
+                  />
+                  <UserMoreMenu
+                    userId={user.id}
+                    username={user.name || user.username}
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    externalBlockStatus={blockStatus}
+                    onBlockChange={(blockedByMe) =>
+                      setBlockStatus((prev) => ({
+                        ...prev,
+                        isBlocked: blockedByMe || prev.isBlocked,
+                        blockedByMe,
+                      }))
+                    }
+                  />
+                </>
+              )}
             </div>
           </div>
 
@@ -77,12 +139,12 @@ export default function UserProfileHeader({ user }) {
           {user.location && (
             <div className="flex items-center justify-center gap-1 text-sm text-muted-foreground sm:justify-start">
               <MapPin className="h-3.5 w-3.5 shrink-0" />
-              <span className="break-words">{user.location}</span>
+              <span className="wrap-break-word">{user.location}</span>
             </div>
           )}
 
           {/* 统计簇 + 加入时间 */}
-          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 pt-1 text-sm sm:justify-start">
+          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 pt-1 text-sm sm:justify-start tabular-nums">
             {stats.map((s) => (
               <span key={s.label} className="flex items-center gap-1.5">
                 <span className="font-semibold text-foreground">{s.value}</span>
@@ -94,9 +156,9 @@ export default function UserProfileHeader({ user }) {
             </span>
           </div>
 
-          {/* 简介（完整展示，保留换行）— 置于头部最下方 */}
+          {/* 简介 */}
           {user.bio && (
-            <p className="max-w-2xl mx-auto whitespace-pre-line break-words text-sm leading-relaxed text-foreground/80 sm:mx-0">
+            <p className="max-w-2xl mx-auto whitespace-pre-line wrap-break-word text-sm leading-relaxed text-foreground/80 sm:mx-0">
               {user.bio}
             </p>
           )}

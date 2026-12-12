@@ -44,8 +44,13 @@ export function useReplyItem({
   const [quoteExpanded, setQuoteExpanded] = useState(false);
   const [quoteContent, setQuoteContent] = useState(null);
   const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState(false);
 
   // ===== Effects =====
+  useEffect(() => {
+    setLocalReply(reply);
+  }, [reply]);
+
   useEffect(() => {
     setLocalRewardStats(rewardStats || { totalCount: 0, totalAmount: 0 });
   }, [rewardStats]);
@@ -98,8 +103,10 @@ export function useReplyItem({
   };
 
   const handleSubmitReplyToPost = async (replyToPostId) => {
+    if (submitting) return;
     if (!replyToContent.trim()) { toast.error('请输入回复内容'); return; }
     if (!isAuthenticated) return openLoginDialog();
+    if (isBanned) { toast.error('账号已被封禁，无法发表回复'); return; }
     setSubmitting(true);
     try {
       const response = await postApi.create({ topicId, content: replyToContent, replyToPostId });
@@ -138,6 +145,7 @@ export function useReplyItem({
   const handleCancelEdit = () => { setIsEditing(false); setEditContent(''); };
 
   const handleSubmitEdit = async () => {
+    if (isSubmittingEdit) return;
     if (!editContent.trim()) { toast.error('内容不能为空'); return; }
     if (!canEdit) { toast.error('没有编辑权限'); return; }
     setIsSubmittingEdit(true);
@@ -160,15 +168,32 @@ export function useReplyItem({
     onRewardSuccess?.(localReply.id, amount);
   };
 
-  const handleQuoteToggle = async () => {
-    if (quoteExpanded) { setQuoteExpanded(false); return; }
-    setQuoteExpanded(true);
-    if (quoteContent !== null) return;
+  const fetchQuoteContent = async () => {
     setQuoteLoading(true);
+    setQuoteError(false);
     try {
       const post = await postApi.getById(localReply.replyToPost.id);
       setQuoteContent(post.content);
-    } catch { setQuoteContent(''); } finally { setQuoteLoading(false); }
+    } catch {
+      setQuoteError(true);
+    } finally {
+      setQuoteLoading(false);
+    }
+  };
+
+  const handleQuoteToggle = async () => {
+    if (quoteExpanded) {
+      setQuoteExpanded(false);
+      return;
+    }
+    setQuoteExpanded(true);
+    if (quoteContent !== null && !quoteError) return;
+    await fetchQuoteContent();
+  };
+
+  const handleQuoteRetry = async () => {
+    setQuoteExpanded(true);
+    await fetchQuoteContent();
   };
 
   return {
@@ -183,10 +208,10 @@ export function useReplyItem({
     rewardListOpen, setRewardListOpen,
     isEditing, editContent, setEditContent, isSubmittingEdit,
     origin,
-    quoteExpanded, quoteContent, quoteLoading,
+    quoteExpanded, quoteContent, quoteLoading, quoteError,
     isPending, isRejected, isOwnReply, canEdit, canDelete, canInteract,
     handleTogglePostLike, handleDeletePost, handleSubmitReplyToPost,
     handleStartEdit, handleCancelEdit, handleSubmitEdit,
-    handleRewardSuccess, handleQuoteToggle,
+    handleRewardSuccess, handleQuoteToggle, handleQuoteRetry,
   };
 }

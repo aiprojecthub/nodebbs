@@ -99,6 +99,9 @@ export default function FeaturedCategorySortable({
   categories,
   onReorder,
   loading = false,
+  description = '拖拽分类卡片调整显示顺序，与首页侧栏保持一致',
+  emptyTitle = '暂无精选分类',
+  emptyDescription = '在分类编辑中开启「精选分类」选项即可添加',
 }) {
   const [items, setItems] = useState(categories);
 
@@ -141,18 +144,18 @@ export default function FeaturedCategorySortable({
 
   if (categories.length === 0) {
     return (
-      <div className="text-center py-12 text-muted-foreground">
-        <p>暂无精选分类</p>
-        <p className="text-sm mt-2">在分类编辑中开启"精选分类"选项即可添加</p>
+      <div className="text-center py-8 text-muted-foreground rounded-lg border border-dashed border-border">
+        <p className="text-sm">{emptyTitle}</p>
+        <p className="text-xs mt-1.5">{emptyDescription}</p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* 提示信息 */}
       <div className="flex items-center justify-between text-sm text-muted-foreground">
-        <p>拖拽分类卡片调整显示顺序，与首页侧栏保持一致</p>
+        <p>{description}</p>
         {loading && (
           <div className="flex items-center gap-2 text-primary">
             <Loader2 className="h-4 w-4 animate-spin" />

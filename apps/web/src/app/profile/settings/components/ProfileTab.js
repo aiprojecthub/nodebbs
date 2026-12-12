@@ -59,18 +59,18 @@ export function ProfileTab({ onGoToSecurity }) {
     <>
       <form onSubmit={handleSubmit} className='space-y-6'>
         {/* 个人资料 */}
-        <div className='bg-card border border-border rounded-lg overflow-hidden'>
-          <div className='px-4 py-3 bg-muted border-b border-border'>
+        <div className='card-base overflow-hidden'>
+          <div className='px-4 py-3 bg-muted/60 border-b border-border'>
             <h3 className='text-sm font-medium text-card-foreground'>
               个人资料
             </h3>
           </div>
-          <div className='p-6 space-y-6'>
+          <div className='p-4 sm:p-6 space-y-6'>
             {/* 头像 */}
-            <div className={`flex space-x-4`}>
+            <div className='flex flex-col sm:flex-row sm:items-center gap-4'>
               <UserAvatar url={formData.avatar} name={user.name || user.username} size="xl" />
               {canUploadAvatar ? (
-                <div className='flex-1'>
+                <div className='flex-1 min-w-0'>
                   <Label className='text-sm font-medium text-card-foreground block mb-2'>
                     头像
                   </Label>
@@ -78,19 +78,20 @@ export function ProfileTab({ onGoToSecurity }) {
                     onUpload={updateAvatar}
                   />
                   {pending?.avatar && (
-                    <p className='text-xs text-amber-600 mt-1'>头像审核中，通过后生效</p>
+                    <p className='text-xs text-amber-600 dark:text-amber-400 mt-1'>头像审核中，通过后生效</p>
                   )}
                 </div>
               ) : null}
             </div>
 
             {/* 用户名 */}
-            <div>
-              <Label className='text-sm font-medium text-card-foreground block mb-2'>
+            <div className='max-w-md'>
+              <Label htmlFor='settings-username' className='text-sm font-medium text-card-foreground block mb-2'>
                 用户名
               </Label>
               <div className='flex items-center gap-2'>
                 <Input
+                  id='settings-username'
                   type='text'
                   value={user.username}
                   disabled
@@ -137,11 +138,17 @@ export function ProfileTab({ onGoToSecurity }) {
             </div>
 
             {/* 昵称 */}
-            <div>
-              <Label className='text-sm font-medium text-card-foreground block mb-2'>
-                昵称 *
-              </Label>
+            <div className='max-w-md'>
+              <div className='flex items-center justify-between mb-2'>
+                <Label htmlFor='settings-name' className='text-sm font-medium text-card-foreground'>
+                  昵称 <span className='text-destructive'>*</span>
+                </Label>
+                <span className='text-xs text-muted-foreground tabular-nums'>
+                  {(formData.name || '').length} / 30
+                </span>
+              </div>
               <Input
+                id='settings-name'
                 type='text'
                 value={formData.name}
                 onChange={(e) => updateField('name', e.target.value)}
@@ -150,18 +157,19 @@ export function ProfileTab({ onGoToSecurity }) {
                 required
               />
               {pending?.name && (
-                <p className='text-xs text-amber-600 mt-1'>
+                <p className='text-xs text-amber-600 dark:text-amber-400 mt-1'>
                   审核中：<span className='font-medium'>{pending.name.value}</span>（通过后对外显示）
                 </p>
               )}
             </div>
 
             {/* 个人简介 */}
-            <div>
-              <Label className='text-sm font-medium text-card-foreground block mb-2'>
+            <div className='max-w-xl'>
+              <Label htmlFor='settings-bio' className='text-sm font-medium text-card-foreground block mb-2'>
                 个人简介
               </Label>
               <Textarea
+                id='settings-bio'
                 value={formData.bio}
                 onChange={(e) => updateField('bio', e.target.value)}
                 rows={3}
@@ -169,7 +177,7 @@ export function ProfileTab({ onGoToSecurity }) {
                 className='resize-none'
               />
               {pending?.bio && (
-                <p className='text-xs text-amber-600 mt-1'>简介修改审核中，通过后生效</p>
+                <p className='text-xs text-amber-600 dark:text-amber-400 mt-1'>简介修改审核中，通过后生效</p>
               )}
             </div>
           </div>

@@ -18,17 +18,23 @@ export function TopicSortTabs({ defaultValue = 'latest', className }) {
 
   const handleValueChange = (value) => {
     const params = new URLSearchParams(searchParams.toString());
-    params.set('sort', value);
+    if (value === defaultValue) {
+      params.delete('sort');
+    } else {
+      params.set('sort', value);
+    }
     // 切换排序时重置分页到第一页
     params.delete('p');
-    router.push(`${pathname}?${params.toString()}`, { scroll: false });
+    const query = params.toString();
+    router.push(query ? `${pathname}?${query}` : pathname, { scroll: false });
   };
 
   return (
     <Tabs value={currentSort} onValueChange={handleValueChange} className={className}>
       <TabsList>
-        <TabsTrigger value='latest'>最新回复</TabsTrigger>
-        <TabsTrigger value='newest'>最新发布</TabsTrigger>
+        <TabsTrigger value="latest">最新回复</TabsTrigger>
+        <TabsTrigger value="newest">最新发布</TabsTrigger>
+        <TabsTrigger value="trending">热门</TabsTrigger>
       </TabsList>
     </Tabs>
   );

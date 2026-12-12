@@ -13,13 +13,29 @@ export default async function searchRoutes(fastify, options) {
         properties: {
           q: { type: 'string', minLength: 1 },
           type: { type: 'string', enum: ['topics', 'posts', 'users'], default: 'topics' },
-          page: { type: 'number', default: 1 },
-          limit: { type: 'number', default: 20, maximum: 100 },
+          page: { type: 'number', minimum: 1, default: 1 },
+          limit: { type: 'number', minimum: 1, default: 20, maximum: 100 },
+          categoryId: { type: 'number' },
+          tag: { type: 'string' },
+          author: { type: 'string' },
+          sort: { type: 'string', enum: ['relevance', 'latest'], default: 'relevance' },
         },
       },
     },
   }, async (request) => {
-    const { query: { q, type, page, limit }, user } = request;
-    return search({ keyword: q, type, page, limit, userId: user?.id });
+    const { query: { q, type, page, limit, categoryId, tag, author, sort }, user } = request;
+    return search({
+      keyword: q,
+      type,
+      page,
+      limit,
+      userId: user?.id,
+      request,
+      permission: fastify.permission,
+      categoryId,
+      tag,
+      author,
+      sort,
+    });
   });
 }

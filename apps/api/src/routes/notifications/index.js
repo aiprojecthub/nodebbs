@@ -17,13 +17,14 @@ export default async function notificationRoutes(fastify, options) {
           page: { type: 'number', default: 1 },
           limit: { type: 'number', default: 20, maximum: 100 },
           unreadOnly: { type: 'boolean', default: false },
+          readStatus: { type: 'string', enum: ['all', 'unread', 'read'] },
           search: { type: 'string' },
           cursor: { type: 'string' }
         }
       }
     }
   }, async (request, reply) => {
-    const { unreadOnly = false, search } = request.query;
+    const { unreadOnly = false, readStatus, search } = request.query;
     const paginator = createPaginator(request.query, { cursorKeys: ['createdAt', 'id'] });
 
     // 构建查询条件
@@ -34,9 +35,11 @@ export default async function notificationRoutes(fastify, options) {
       conditions.push(like(notifications.message, `%${search.trim()}%`));
     }
 
-    // 添加未读筛选
-    if (unreadOnly) {
+    // 添加已读/未读筛选（兼容旧版 unreadOnly）
+    if (readStatus === 'unread' || (!readStatus && unreadOnly)) {
       conditions.push(eq(notifications.isRead, false));
+    } else if (readStatus === 'read') {
+      conditions.push(eq(notifications.isRead, true));
     }
 
     // 处理 Cursor 模式下的分页 WHERE 条件
@@ -97,21 +100,31 @@ export default async function notificationRoutes(fastify, options) {
       totalCount = Number(tc);
     }
 
-    // 获取未读数量
-    const [{ count: unreadCount }] = await db
-      .select({ count: count() })
-      .from(notifications)
-      .where(and(
-        eq(notifications.userId, request.user.id),
-        eq(notifications.isRead, false)
-      ));
+    // 获取未读与已读数量
+    const [[{ count: unreadCount }], [{ count: readCount }]] = await Promise.all([
+      db
+        .select({ count: count() })
+        .from(notifications)
+        .where(and(
+          eq(notifications.userId, request.user.id),
+          eq(notifications.isRead, false)
+        )),
+      db
+        .select({ count: count() })
+        .from(notifications)
+        .where(and(
+          eq(notifications.userId, request.user.id),
+          eq(notifications.isRead, true)
+        )),
+    ]);
 
     return {
       items,
       page: paginator.page,
       limit: paginator.limit,
       total: totalCount,
-      unreadCount,
+      unreadCount: Number(unreadCount),
+      readCount: Number(readCount),
       nextCursor: nextCursor || undefined,
     };
   });

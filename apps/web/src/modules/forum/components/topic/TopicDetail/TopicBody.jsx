@@ -9,7 +9,7 @@ import MarkdownRender from '@/components/common/MarkdownRender';
  */
 export default function TopicBody({ content }) {
   return (
-    <article className='max-w-none prose prose-stone dark:prose-invert break-all'>
+    <article className="max-w-none prose prose-stone dark:prose-invert wrap-break-word">
       <MarkdownRender content={content} />
     </article>
   );

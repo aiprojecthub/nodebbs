@@ -1,34 +1,62 @@
+import { Suspense } from 'react';
 import { getStatsData } from '@/modules/forum/server';
 import { AdSlot } from '@/extensions/ads/components';
 import RightSidebar from '../components/RightSidebar';
 
+async function RightSidebarContent() {
+  const stats = await getStatsData();
+  return <RightSidebar stats={stats} />;
+}
+
+function RightSidebarSkeleton() {
+  return (
+    <div className="flex flex-col gap-4 w-full animate-pulse" aria-hidden="true">
+      <div className="card-base p-4 space-y-2.5">
+        <div className="h-4 w-20 rounded bg-muted" />
+        <div className="h-3 w-full rounded bg-muted" />
+        <div className="h-3 w-4/5 rounded bg-muted" />
+      </div>
+      <div className="card-base p-4 space-y-3">
+        <div className="h-4 w-20 rounded bg-muted" />
+        <div className="grid grid-cols-3 gap-2">
+          <div className="h-10 rounded bg-muted" />
+          <div className="h-10 rounded bg-muted" />
+          <div className="h-10 rounded bg-muted" />
+        </div>
+        <div className="pt-3 border-t border-border/50">
+          <div className="h-3.5 w-28 rounded bg-muted" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /**
  * SidebarLayout（服务端组件）
  * 负责右栏(stats/关于社区) + 主体横幅广告。
- * 列表型 View(Home/Category/Tag/Categories/Rank) 通过它接入默认右栏。
- * 详情/特殊 View(Topic/User/Tags/Search) 自行布局,不走本 layout。
- *
- * 用法:
- *   <SidebarLayout>                       → 默认右栏 + 侧栏广告
+ * 列表型 View(Home/Category/Categories/Tags/Tag/Rank) 通过它接入默认右栏。
+ * 详情/特殊 View(Topic/User/Search) 自行布局，不走本 layout。
+ * 右栏在 xl(1280px+) 显示，保证 lg(1024px) 笔电端主列表拥有充裕阅读宽度。
+ * stats 通过 Suspense 流式加载，避免阻塞路由组 layout 切换时的即时渲染。
  */
-export default async function SidebarLayout({ children }) {
-  const stats = await getStatsData();
-
+export default function SidebarLayout({ children }) {
   return (
-    <div className='flex flex-col gap-6'>
-      <AdSlot slotCode='home_header_banner' className='rounded-lg' />
-      <div className='flex gap-6 items-start'>
-        <main className='flex-1 min-w-0 flex flex-col gap-6'>
+    <div className="flex flex-col gap-6">
+      <AdSlot slotCode="home_header_banner" className="rounded-lg" />
+      <div className="flex gap-6 items-start">
+        <div className="flex-1 min-w-0 flex flex-col gap-6">
           {children}
-        </main>
+        </div>
 
-        <aside className='hidden lg:flex flex-col w-64 shrink-0 sticky top-[var(--header-offset)] gap-4'>
-          <AdSlot slotCode='home_sidebar_top' />
-          <RightSidebar stats={stats} />
-          <AdSlot slotCode='home_sidebar_bottom' />
+        <aside className="hidden xl:flex flex-col w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-(--header-offset) max-h-[calc(100vh-var(--header-offset)-1.5rem)] overflow-y-auto gap-4">
+          <AdSlot slotCode="home_sidebar_top" />
+          <Suspense fallback={<RightSidebarSkeleton />}>
+            <RightSidebarContent />
+          </Suspense>
+          <AdSlot slotCode="home_sidebar_bottom" />
         </aside>
       </div>
-      <AdSlot slotCode='home_footer_banner' className='rounded-lg' />
+      <AdSlot slotCode="home_footer_banner" className="rounded-lg" />
     </div>
   );
 }

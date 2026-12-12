@@ -3,16 +3,22 @@
 import TopicActions from './TopicActions';
 import TopicAuthorCard from './TopicAuthorCard';
 import TopicMeta from './TopicMeta';
+import TopicReadingProgress from '@/modules/forum/components/topic/TopicDetail/TopicReadingProgress';
 
 /**
- * 话题侧边栏组件 — 组合操作按钮、作者卡片、元信息
- * 模板可以直接使用此组件，也可以单独引用 TopicActions/TopicAuthorCard/TopicMeta 自由组合
+ * 话题侧边栏组件 — 组合操作按钮、作者卡片、元信息、阅读进度
  */
-export default function TopicSidebar() {
+export default function TopicSidebar({ totalPosts = 0, currentPage = 1, totalPages = 1, limit = 20 }) {
   return (
-    <div className='space-y-4'>
+    <div className="space-y-4">
       <TopicActions />
       <TopicAuthorCard />
+      <TopicReadingProgress
+        totalPosts={totalPosts}
+        currentPage={currentPage}
+        totalPages={totalPages}
+        limit={limit}
+      />
       <TopicMeta />
     </div>
   );

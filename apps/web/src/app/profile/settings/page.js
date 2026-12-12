@@ -1,58 +1,78 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PageHeader } from '@/components/common/PageHeader';
 import { User, Lock, Shield } from 'lucide-react';
 
-// 导入 Tab 组件（各自内部管理状态）
 import { ProfileTab } from './components/ProfileTab';
 import { PrivacyTab } from './components/PrivacyTab';
 import { SecurityTab } from './components/SecurityTab';
 
-/**
- * 设置页面
- * 简洁入口，各 Tab 内部自管理状态
- */
-export default function SettingsPage() {
-  // 受控 tab：无密码用户在「关联账号」里点「去设置密码」需要跳到安全设置
-  const [activeTab, setActiveTab] = useState('profile');
+const ALLOWED_TABS = new Set(['profile', 'privacy', 'security']);
+
+function SettingsContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const activeTab = ALLOWED_TABS.has(rawTab) ? rawTab : 'profile';
+
+  const handleTabChange = (nextTab) => {
+    if (!ALLOWED_TABS.has(nextTab)) return;
+    const params = new URLSearchParams(searchParams.toString());
+    if (nextTab === 'profile') {
+      params.delete('tab');
+    } else {
+      params.set('tab', nextTab);
+    }
+    const query = params.toString();
+    router.replace(query ? `/profile/settings?${query}` : '/profile/settings', { scroll: false });
+  };
 
   return (
-    <div>
+    <div className="w-full">
       <PageHeader
-        title='个人设置'
-        description='管理你的账户信息和偏好设置'
+        title="个人设置"
+        description="管理你的账户信息和偏好设置"
       />
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className='space-y-6'>
-        <TabsList className='grid grid-cols-3'>
-          <TabsTrigger value='profile'>
-            <User className='h-4 w-4' />
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full space-y-5">
+        <TabsList className="inline-flex w-fit">
+          <TabsTrigger value="profile" className="gap-1.5 px-3">
+            <User className="h-4 w-4 hidden sm:inline" />
             个人资料
           </TabsTrigger>
-          <TabsTrigger value='privacy'>
-            <Shield className='h-4 w-4' />
+          <TabsTrigger value="privacy" className="gap-1.5 px-3">
+            <Shield className="h-4 w-4 hidden sm:inline" />
             隐私设置
           </TabsTrigger>
-          <TabsTrigger value='security'>
-            <Lock className='h-4 w-4' />
+          <TabsTrigger value="security" className="gap-1.5 px-3">
+            <Lock className="h-4 w-4 hidden sm:inline" />
             安全设置
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value='profile'>
-          <ProfileTab onGoToSecurity={() => setActiveTab('security')} />
+        <TabsContent value="profile">
+          <ProfileTab onGoToSecurity={() => handleTabChange('security')} />
         </TabsContent>
 
-        <TabsContent value='privacy'>
+        <TabsContent value="privacy">
           <PrivacyTab />
         </TabsContent>
 
-        <TabsContent value='security'>
+        <TabsContent value="security">
           <SecurityTab />
         </TabsContent>
       </Tabs>
     </div>
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <Suspense fallback={null}>
+      <SettingsContent />
+    </Suspense>
   );
 }

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useLedger, useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
 import { extensionRegistry } from '@/extensions';
+import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
 const PROFILE_EXT_ICON_MAP = {

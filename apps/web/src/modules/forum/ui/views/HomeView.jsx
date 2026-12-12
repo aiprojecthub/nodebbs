@@ -1,26 +1,23 @@
 import { TopicList } from '@/modules/forum/components/topic/TopicList';
 import { TopicSortTabs } from '@/modules/forum/components/topic/TopicSortTabs';
 import { AdSlot } from '@/extensions/ads/components';
-import SidebarLayout from '../layouts/SidebarLayout';
 import TopicFeed from '../components/TopicFeed';
 
 /**
- * 首页视图
+ * 首页视图（右侧栏由 app/(main)/(sidebar)/layout.js 常驻承载）
  */
 export default function HomeView({ title, description, sort, data, page, totalPages, limit }) {
-
   return (
-    <SidebarLayout>
-      <div>
+    <div>
         {/* 顶部过滤条 */}
-        <div className='flex justify-between items-center gap-3 mb-4'>
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-3 mb-5">
           <div>
-            <h1 className='text-xl font-bold text-foreground'>{title}</h1>
+            <h1 className="text-2xl font-bold text-foreground tracking-tight">{title}</h1>
             {description && (
-              <p className='text-sm text-muted-foreground mt-0.5'>{description}</p>
+              <p className="text-sm text-muted-foreground mt-1">{description}</p>
             )}
           </div>
-          <TopicSortTabs defaultValue={sort} className='w-auto' />
+          <TopicSortTabs defaultValue={sort} className="w-auto self-start sm:self-auto" />
         </div>
 
         <TopicList
@@ -37,6 +34,5 @@ export default function HomeView({ title, description, sort, data, page, totalPa
           }}
         />
       </div>
-    </SidebarLayout>
   );
 }

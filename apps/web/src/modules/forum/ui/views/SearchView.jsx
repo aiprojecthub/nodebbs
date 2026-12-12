@@ -12,7 +12,12 @@ export default function SearchView() {
     searchQuery,
     searchType,
     setSearchType,
+    filters,
+    updateFilters,
+    resetFilters,
     loading,
+    error,
+    retry,
     searchResults,
     loadTypePage,
   } = useSearch();
@@ -23,7 +28,12 @@ export default function SearchView() {
         searchQuery={searchQuery}
         searchType={searchType}
         onSearchTypeChange={setSearchType}
+        filters={filters}
+        onUpdateFilters={updateFilters}
+        onResetFilters={resetFilters}
         loading={loading}
+        error={error}
+        onRetry={retry}
         searchResults={searchResults}
         onLoadPage={loadTypePage}
       />

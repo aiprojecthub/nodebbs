@@ -1,14 +1,8 @@
-import SidebarLayout from '../layouts/SidebarLayout';
 import TagsGrid from '../components/TagsGrid';
 
 /**
- * 标签列表页（服务端组件）
+ * 标签列表页（右侧栏由 app/(main)/(sidebar)/layout.js 常驻承载）
  */
 export default function TagsView({ tags = [] }) {
-
-  return (
-    <SidebarLayout>
-      <TagsGrid tags={tags} />
-    </SidebarLayout>
-  );
+  return <TagsGrid tags={tags} />;
 }

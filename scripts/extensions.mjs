@@ -46,7 +46,7 @@ const EXTENSION_CATALOG = {
     dependencies: ['ledger'],
     apiDir: 'apps/api/src/extensions/rewards',
     webDir: 'apps/web/src/extensions/rewards',
-    webRoutes: ['apps/web/src/app/(main)/rank'],
+    webRoutes: ['apps/web/src/app/(main)/(sidebar)/rank'],
   },
   ads: {
     scope: 'fullstack',

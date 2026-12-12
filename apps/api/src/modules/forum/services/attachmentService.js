@@ -9,11 +9,13 @@ import {
 } from '#modules/forum/db/schema.js';
 import { files } from '#core/db/schema.js';
 import { and, asc, desc, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
-import { DEFAULT_CURRENCY_CODE } from '#core/extensions/ledger/constants.js';
 import {
   extractAttachmentIds,
   stripAttachmentDirectives,
 } from '../utils/extractAttachmentIds.js';
+import { checkCategoryAccess } from './visibilityService.js';
+
+const DEFAULT_CURRENCY_CODE = 'credits';
 
 /**
  * 话题附件业务模块
@@ -287,28 +289,36 @@ export async function createAttachment(data, userId) {
 export async function updateDraft(attachmentId, data, userId) {
   validateAttachmentData(data);
 
-  const group = await findGroup(attachmentId);
-  if (!group) {
-    throw Object.assign(new Error('附件不存在'), { statusCode: 404 });
-  }
-  if (group.userId !== userId) {
-    throw Object.assign(new Error('没有权限修改此附件'), { statusCode: 403 });
-  }
-  // 已发布的附件若还能改策略，已付费用户的权益会被架空，故与投票一致：只允许改草稿
-  if (group.topicId !== null) {
-    throw Object.assign(new Error('已发布的附件不允许修改'), { statusCode: 400 });
-  }
+  return await db.transaction(async (tx) => {
+    const [group] = await tx
+      .select()
+      .from(topicAttachments)
+      .where(eq(topicAttachments.id, attachmentId))
+      .for('update')
+      .limit(1);
 
-  await db
-    .update(topicAttachments)
-    .set({
-      title: data.title ? String(data.title).slice(0, 255) : null,
-      description: data.description ? String(data.description).slice(0, 2000) : null,
-      ...normalizePolicyFields(data),
-    })
-    .where(eq(topicAttachments.id, attachmentId));
+    if (!group) {
+      throw Object.assign(new Error('附件不存在'), { statusCode: 404 });
+    }
+    if (group.userId !== userId) {
+      throw Object.assign(new Error('没有权限修改此附件'), { statusCode: 403 });
+    }
+    // 已发布的附件若还能改策略，已付费用户的权益会被架空，故与投票一致：只允许改草稿
+    if (group.topicId !== null) {
+      throw Object.assign(new Error('已发布的附件不允许修改'), { statusCode: 400 });
+    }
 
-  return { success: true };
+    await tx
+      .update(topicAttachments)
+      .set({
+        title: data.title ? String(data.title).slice(0, 255) : null,
+        description: data.description ? String(data.description).slice(0, 2000) : null,
+        ...normalizePolicyFields(data),
+      })
+      .where(eq(topicAttachments.id, attachmentId));
+
+    return { success: true };
+  });
 }
 
 /**
@@ -580,26 +590,18 @@ export async function resolveDownloadAccess({ attachment, user, permission }) {
   const userId = user?.id ?? null;
   const isAuthor = userId !== null && userId === topic.userId;
 
-  // 分类作用域条件只在带上 categoryId 时才生效；
-  // 私密分类对作者也要判定，故这里不按 isAuthor 短路
-  const canManage = userId
-    ? await permission.hasPermission(userId, 'dashboard.topics', {
-        categoryId: topic.categoryId,
-      })
-    : false;
-
-  // 私密分类仅管理者可穿透
-  if (topic.categoryIsPrivate && !canManage) {
-    return notFound();
-  }
-
-  // 分类读权限（RBAC topic.read 的 categories 条件）
-  const canRead = await permission.hasPermission(userId, 'topic.read', {
+  // 统一经 visibilityService 校验分类访问权（含祖先私有继承、allowedRoleIds 角色授权、管理者与 RBAC topic.read）
+  const categoryAccess = await checkCategoryAccess({
     categoryId: topic.categoryId,
+    user: user ?? null,
+    permission,
   });
-  if (!canRead) {
+
+  if (!categoryAccess.allowed) {
     return notFound();
   }
+
+  const canManage = categoryAccess.canManageTopics;
 
   // 待审核话题只对作者与管理者可见
   if (topic.approvalStatus !== 'approved' && !isAuthor && !canManage) {

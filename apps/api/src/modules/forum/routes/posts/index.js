@@ -1,14 +1,28 @@
 import db from '#core/db/index.js';
 import { posts, topics, likes, subscriptions } from '#modules/forum/db/schema.js';
-import { users, blockedUsers, userItems, shopItems } from '#core/db/schema.js';
-import { eq, sql, desc, and, inArray, ne, like, or, not, count, lt, gt } from 'drizzle-orm';
+import { users, blockedUsers } from '#core/db/schema.js';
+import { eq, sql, desc, and, inArray, ne, ilike, or, not, count, lt, gt } from 'drizzle-orm';
 import { createPaginator } from '#core/utils/pagination.js';
 import { userEnricher } from '#core/services/user/index.js';
-import { sysCurrencies, sysAccounts } from '#core/extensions/ledger/schema.js';
-import { DEFAULT_CURRENCY_CODE } from '#core/extensions/ledger/constants.js';
-import { getPassiveEffects } from '#core/extensions/badges/services/badgeService.js';
 import { applyUserInfoVisibility, shouldHideUserInfo } from '#core/utils/visibility.js';
 import { EVENTS } from '#core/constants/events.js';
+import {
+  checkTopicVisibility,
+  escapeLike,
+  getReadableCategoryIds,
+  hasUserRepliedToTopic,
+  redactProtectedContent,
+} from '../../services/visibilityService.js';
+import { dispatchMentionNotifications } from '../../services/mentionService.js';
+import {
+  listPostRevisions,
+  recordPostRevision,
+  restorePostRevision,
+} from '../../services/revisionService.js';
+import { getReactionsByPostIds, togglePostReaction } from '../../services/reactionService.js';
+import { publishTopicEvent } from '../../services/topicStreamService.js';
+
+const DEFAULT_CURRENCY_CODE = 'credits';
 
 // 辅助函数：检查两个用户之间是否存在拉黑关系（双向检查）
 async function isBlocked(userId1, userId2) {
@@ -106,13 +120,13 @@ export default async function postRoutes(fastify, options) {
     }
 
     if (topic) {
-      // 只有管理员和版主可以查看已删除话题的回复
-      if (topic.isDeleted && !canManagePosts) {
-        return reply.code(404).send({ error: '话题不存在' });
-      }
-
-      // 检查用户是否有权限查看该话题的分类（基于 RBAC topic.read）
-      if (!await fastify.permission.can(request, 'topic.read', { categoryId: topic.categoryId })) {
+      const topicVis = await checkTopicVisibility({
+        topicId: topic.id,
+        user: request.user ?? null,
+        permission: fastify.permission,
+        allowDeleted: true,
+      });
+      if (!topicVis.visible && !(topic.isDeleted && canManagePosts)) {
         return reply.code(404).send({ error: '话题不存在' });
       }
     }
@@ -246,23 +260,27 @@ export default async function postRoutes(fastify, options) {
         whereConditions.push(eq(users.isBanned, false));
       }
 
-      // 如果没有指定 topicId，需要基于 topic.read 权限过滤分类
-      // （指定 topicId 时已在上面单独检查过）
+      // 如果没有指定 topicId（例如按 userId 查询），必须确保所属话题未删、已审核且分类可读
       if (!topicId) {
-        const allowedCategoryIds = await fastify.permission.getAllowedCategories(request);
-
-        if (allowedCategoryIds !== null) {
-          if (allowedCategoryIds.length === 0) {
-            return { items: [], page: paginator.page, limit: paginator.limit, total: 0 };
-          }
-          whereConditions.push(inArray(topics.categoryId, allowedCategoryIds));
+        whereConditions.push(eq(topics.isDeleted, false));
+        if (!canManagePosts) {
+          whereConditions.push(eq(topics.approvalStatus, 'approved'));
         }
+        const readableCategoryIds = await getReadableCategoryIds({
+          request,
+          permission: fastify.permission,
+          includePrivateForManager: true,
+        });
+        if (readableCategoryIds.length === 0) {
+          return { items: [], page: paginator.page, limit: paginator.limit, total: 0 };
+        }
+        whereConditions.push(inArray(topics.categoryId, readableCategoryIds));
       }
     }
 
-    // 添加搜索条件（所有模式通用）
+    // 添加搜索条件（所有模式通用，转义通配符并使用 rawContent 命中 pg_trgm 索引）
     if (search && search.trim()) {
-      whereConditions.push(like(posts.content, `%${search.trim()}%`));
+      whereConditions.push(ilike(posts.rawContent, `%${escapeLike(search.trim())}%`));
     }
 
     // 获取帖子
@@ -453,6 +471,17 @@ export default async function postRoutes(fastify, options) {
     // 分页处理：提取游标并裁剪探测数据
     const { items, nextCursor } = paginator.paginate(postsList);
 
+    // 批量补充多态 Emoji 表情反应（单次聚合 SQL，无 N+1）
+    if (items.length > 0) {
+      const reactionsMap = await getReactionsByPostIds(
+        items.map((p) => p.id),
+        request.user?.id ?? null
+      );
+      items.forEach((p) => {
+        p.reactions = reactionsMap.get(p.id) || [];
+      });
+    }
+
     // 非游标模式下查询总数
     let total = 0;
     if (!paginator.hasCursor) {
@@ -500,13 +529,26 @@ export default async function postRoutes(fastify, options) {
     const { id } = request.params;
     const { topicId, limit = 20 } = request.query;
 
-    const canManagePosts = await fastify.permission.can(request, 'dashboard.posts');
-
     // 检查查看权限 (post.read)
     const canRead = await fastify.permission.hasPermission(request.user?.id, 'post.read');
     if (!canRead) {
       return reply.code(404).send({ error: '回复不存在' });
     }
+
+    // 校验所属话题可见性（isDeleted / isPrivate / topic.read / approvalStatus）
+    const topicVis = await checkTopicVisibility({
+      topicId,
+      user: request.user ?? null,
+      permission: fastify.permission,
+      allowDeleted: true,
+    });
+    if (!topicVis.visible) {
+      return reply.code(404).send({ error: '回复不存在' });
+    }
+
+    const canManagePosts = await fastify.permission.can(request, 'dashboard.posts', {
+      categoryId: topicVis.topic.categoryId,
+    });
 
     // 1. 验证帖子存在
     const [post] = await db
@@ -521,6 +563,11 @@ export default async function postRoutes(fastify, options) {
 
     if (post.topicId !== topicId) {
       return reply.code(400).send({ error: '回复不属于该话题' });
+    }
+
+    const isPostAuthor = request.user && request.user.id === post.userId;
+    if (post.approvalStatus !== 'approved' && !canManagePosts && !isPostAuthor) {
+      return reply.code(404).send({ error: '回复不存在' });
     }
 
     // 2. 构建与列表查询相同的过滤条件
@@ -618,8 +665,6 @@ export default async function postRoutes(fastify, options) {
   }, async (request, reply) => {
     const { id } = request.params;
 
-    const canManagePosts = await fastify.permission.can(request, 'dashboard.posts');
-
     // 检查查看权限 (post.read)
     const canRead = await fastify.permission.hasPermission(request.user?.id, 'post.read');
     if (!canRead) {
@@ -642,6 +687,7 @@ export default async function postRoutes(fastify, options) {
         postNumber: posts.postNumber,
         replyToPostId: posts.replyToPostId,
         likeCount: posts.likeCount,
+        approvalStatus: posts.approvalStatus,
         editedAt: posts.editedAt,
         editCount: posts.editCount,
         createdAt: posts.createdAt
@@ -656,9 +702,38 @@ export default async function postRoutes(fastify, options) {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
-    // 检查用户是否有权限查看该话题的分类（基于 RBAC topic.read）
-    if (!await fastify.permission.can(request, 'topic.read', { categoryId: post.categoryId })) {
+    // 统一校验话题可见性（isDeleted / isPrivate / topic.read / topic.approvalStatus）
+    const topicVis = await checkTopicVisibility({
+      topicId: post.topicId,
+      user: request.user ?? null,
+      permission: fastify.permission,
+      allowDeleted: true,
+    });
+    if (!topicVis.visible) {
       return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    const canManagePosts = await fastify.permission.can(request, 'dashboard.posts', {
+      categoryId: post.categoryId,
+    });
+    const isPostAuthor = request.user && request.user.id === post.userId;
+
+    // 校验回复自身审核状态
+    if (post.approvalStatus !== 'approved' && !canManagePosts && !isPostAuthor) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    // 首帖（postNumber=1）执行与 GET /api/topics/:id 完全一致的 :::protected 脱敏，防止绕过回复可见锁
+    if (post.postNumber === 1) {
+      const redacted = await redactProtectedContent({
+        content: post.content,
+        topicId: post.topicId,
+        userId: request.user?.id ?? null,
+        isAuthor: !!topicVis.isAuthor,
+        canManage: !!(topicVis.canManage || canManagePosts),
+      });
+      post.content = redacted.content;
+      post.rawContent = redacted.content;
     }
 
     // 如果用户被封禁且访问者不是管理员/版主，隐藏头像
@@ -696,7 +771,7 @@ export default async function postRoutes(fastify, options) {
         required: ['topicId', 'content'],
         properties: {
           topicId: { type: 'number' },
-          content: { type: 'string', minLength: 1 },
+          content: { type: 'string', minLength: 1, maxLength: 50000 },
           replyToPostId: { type: 'number' }
         }
       }
@@ -704,15 +779,18 @@ export default async function postRoutes(fastify, options) {
   }, async (request, reply) => {
     const { topicId, content, replyToPostId } = request.body;
 
-    // 验证话题是否存在且未关闭
-    const [topic] = await db.select().from(topics).where(eq(topics.id, topicId)).limit(1);
-
-    if (!topic || topic.isDeleted) {
+    // 统一校验话题存在、未软删、非私密（或有管理权限）、具备 topic.read 权限
+    const topicVis = await checkTopicVisibility({
+      topicId,
+      user: request.user,
+      permission: fastify.permission,
+    });
+    if (!topicVis.visible) {
       return reply.code(404).send({ error: '话题不存在' });
     }
 
-    // 检查用户是否有权限访问该话题的分类
-    if (!await fastify.permission.can(request, 'topic.read', { categoryId: topic.categoryId })) {
+    const [topic] = await db.select().from(topics).where(eq(topics.id, topicId)).limit(1);
+    if (!topic || topic.isDeleted) {
       return reply.code(404).send({ error: '话题不存在' });
     }
 
@@ -732,180 +810,263 @@ export default async function postRoutes(fastify, options) {
       return reply.code(403).send({ error: '话题已被拒绝，无法回复' });
     }
 
-    // 获取下一个楼层号
-    const [{ maxPostNumber }] = await db
-      .select({ maxPostNumber: sql`COALESCE(MAX(${posts.postNumber}), 0)` })
-      .from(posts)
-      .where(eq(posts.topicId, topicId));
+    // 慢速模式检查（版主/管理员豁免）
+    if (topic.slowModeSeconds > 0) {
+      const canBypassSlowMode = await fastify.permission.can(request, 'dashboard.posts', {
+        categoryId: topic.categoryId,
+      });
+      if (!canBypassSlowMode) {
+        const [lastUserPost] = await db
+          .select({ createdAt: posts.createdAt })
+          .from(posts)
+          .where(
+            and(
+              eq(posts.topicId, topicId),
+              eq(posts.userId, request.user.id),
+              gt(posts.postNumber, 1),
+              eq(posts.isDeleted, false)
+            )
+          )
+          .orderBy(desc(posts.createdAt))
+          .limit(1);
 
-    const postNumber = Number(maxPostNumber) + 1;
+        if (lastUserPost) {
+          const elapsedSec = Math.floor((Date.now() - new Date(lastUserPost.createdAt).getTime()) / 1000);
+          if (elapsedSec < topic.slowModeSeconds) {
+            const waitSec = topic.slowModeSeconds - elapsedSec;
+            return reply.code(429).send({
+              error: `本话题已开启慢速模式，请等待 ${waitSec} 秒后再回复`,
+              retryAfter: waitSec,
+            });
+          }
+        }
+      }
+    }
+
+    // 校验 replyToPostId 必须属于当前话题且未删除，防止跨话题关联与骚扰通知
+    let replyToPost = null;
+    if (replyToPostId) {
+      const [targetPost] = await db
+        .select({ id: posts.id, topicId: posts.topicId, userId: posts.userId, isDeleted: posts.isDeleted })
+        .from(posts)
+        .where(eq(posts.id, replyToPostId))
+        .limit(1);
+      if (!targetPost || targetPost.isDeleted || targetPost.topicId !== topicId) {
+        return reply.code(400).send({ error: '所引用的回复不存在或不属于当前话题' });
+      }
+      replyToPost = targetPost;
+    }
 
     // ============ 积分扣除逻辑 (Reply Cost) ============
-    // 4. 检查积分扣除 (如果配置为负数)
-    if (postNumber > 1) {
+    let deductedReplyCost = 0;
+    let deductRefId = null;
+    if (fastify.ledger) {
       try {
-        const replyCreditChange = await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'post_reply_amount', 2); // 默认值2，表示回复奖励2积分
+        const replyCreditChange = await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'post_reply_amount', 2);
         const replyCost = replyCreditChange < 0 ? Math.abs(Number(replyCreditChange)) : 0;
-        
-        if (replyCost > 0) {
-           const effects = await getPassiveEffects(request.user.id);
-           let finalCost = Number(replyCost);
 
-           // Apply discount
-           if (effects.replyCostReductionPercent) {
-             const discount = Math.floor(finalCost * (effects.replyCostReductionPercent / 100));
-             finalCost = Math.max(0, finalCost - discount);
-           }
-           
-           // Deduct credits via Ledger
-           if (fastify.ledger) {
-              await fastify.ledger.deduct({
-                  userId: request.user.id,
-                  currencyCode: DEFAULT_CURRENCY_CODE,
-                  amount: finalCost,
-                  type: 'post_reply',
-                  referenceType: 'topic',
-                  referenceId: String(topicId),
-                  description: `发布回复扣费 (原价: ${replyCost}, 减免: ${replyCost - finalCost})`,
-                  metadata: {
-                    topicId,
-                    originalCost: replyCost,
-                    discountPercent: effects.replyCostReductionPercent || 0
-                  }
-              });
-           }
+        if (replyCost > 0) {
+          const effects = fastify.badges?.getPassiveEffects
+            ? await fastify.badges.getPassiveEffects(request.user.id).catch(() => ({}))
+            : {};
+          let finalCost = Number(replyCost);
+
+          if (effects.replyCostReductionPercent) {
+            const discount = Math.floor(finalCost * (effects.replyCostReductionPercent / 100));
+            finalCost = Math.max(0, finalCost - discount);
+          }
+
+          if (finalCost > 0) {
+            deductRefId = `post_reply_${topicId}_${request.user.id}_${Date.now()}`;
+            await fastify.ledger.deduct({
+              userId: request.user.id,
+              currencyCode: DEFAULT_CURRENCY_CODE,
+              amount: finalCost,
+              type: 'post_reply',
+              referenceType: 'topic',
+              referenceId: deductRefId,
+              description: `发布回复扣费 (原价: ${replyCost}, 减免: ${replyCost - finalCost})`,
+              metadata: {
+                topicId,
+                originalCost: replyCost,
+                discountPercent: effects.replyCostReductionPercent || 0
+              }
+            });
+            deductedReplyCost = finalCost;
+          }
         }
       } catch (error) {
-        // 如果是余额不足，返回 400
-        if (error.message.includes('余额不足') || error.message.includes('Insufficient funds')) {
-           const currencyName = await fastify.ledger.getCurrencyName(DEFAULT_CURRENCY_CODE).catch(() => DEFAULT_CURRENCY_CODE);
-           const cost = Math.abs(await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'post_reply_amount', 0));
-           return reply.code(400).send({ error: `${currencyName}余额不足，发表回复需要 ${cost} ${currencyName}` });
+        if (error?.message?.includes('余额不足') || error?.message?.includes('Insufficient')) {
+          const currencyName = await fastify.ledger.getCurrencyName(DEFAULT_CURRENCY_CODE).catch(() => DEFAULT_CURRENCY_CODE);
+          const cost = Math.abs(await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'post_reply_amount', 0));
+          return reply.code(400).send({ error: `${currencyName}余额不足，发表回复需要 ${cost} ${currencyName}` });
         }
-        // 其他积分系统错误（如未启用），记录日志但允许发帖（或者也可以选择拦截）
-        // 这里选择允许发帖，避免积分系统故障影响核心功能，除非是余额不足这种明确的业务限制
-        console.error('[奖励] 回复积分扣除失败:', error);
+        fastify.log.error(error, '[奖励] 回复积分扣除失败');
       }
     }
     // ===============================================
 
-    // 创建帖子
-    const [newPost] = await db.insert(posts).values({
-      topicId,
-      userId: request.user.id,
-      content,
-      rawContent: content,
-      postNumber,
-      replyToPostId
-    }).returning();
+    // 事务内加话题级咨询锁分配 postNumber 并更新话题统计，彻底消除并发楼层号冲突
+    let newPost;
+    try {
+      newPost = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(7001, ${topicId}::int)`);
 
-    // 更新话题统计
-    await db.update(topics).set({
-      postCount: sql`${topics.postCount} + 1`,
-      lastPostAt: new Date(),
-      lastPostUserId: request.user.id,
-      updatedAt: sql`${topics.updatedAt}` // Explicitly keep same to avoid $onUpdate trigger
-    }).where(eq(topics.id, topicId));
+        const [{ maxPostNumber }] = await tx
+          .select({ maxPostNumber: sql`COALESCE(MAX(${posts.postNumber}), 0)` })
+          .from(posts)
+          .where(eq(posts.topicId, topicId));
 
-    // 如果不是回复自己的话题，为话题所有者创建通知
-    // 检查是否存在拉黑关系
-    if (topic.userId !== request.user.id) {
-      const blocked = await isBlocked(request.user.id, topic.userId);
-      if (!blocked) {
-        await fastify.notification.send({
-          userId: topic.userId,
-          type: 'reply',
-          triggeredByUserId: request.user.id,
+        const postNumber = Number(maxPostNumber) + 1;
+
+        const [inserted] = await tx.insert(posts).values({
           topicId,
-          postId: newPost.id,
-          message: `${request.user.username} 回复了你的话题`
-        });
+          userId: request.user.id,
+          content,
+          rawContent: content,
+          postNumber,
+          replyToPostId
+        }).returning();
+
+        await tx.update(topics).set({
+          postCount: sql`${topics.postCount} + 1`,
+          lastPostAt: new Date(),
+          lastPostUserId: request.user.id,
+          updatedAt: sql`${topics.updatedAt}`
+        }).where(eq(topics.id, topicId));
+
+        return inserted;
+      });
+    } catch (insertErr) {
+      // 写库失败时自动退还已扣除的回复积分
+      if (deductedReplyCost > 0 && fastify.ledger && deductRefId) {
+        await fastify.ledger.grant({
+          userId: request.user.id,
+          currencyCode: DEFAULT_CURRENCY_CODE,
+          amount: deductedReplyCost,
+          type: 'post_reply_refund',
+          referenceType: 'topic',
+          referenceId: `${deductRefId}_rollback`,
+          description: '回复发布失败自动退还积分',
+          metadata: { topicId },
+        }).catch((rbErr) => fastify.log.error(rbErr, '[奖励] 回复失败退还积分异常'));
       }
+      throw insertErr;
     }
 
-    // 如果是回复特定帖子，也通知该用户
-    if (replyToPostId) {
-      const [replyToPost] = await db.select().from(posts).where(eq(posts.id, replyToPostId)).limit(1);
-      if (replyToPost && replyToPost.userId !== request.user.id && replyToPost.userId !== topic.userId) {
-        // 检查是否存在拉黑关系
-        const blocked = await isBlocked(request.user.id, replyToPost.userId);
-        if (!blocked) {
-          await fastify.notification.send({
-            userId: replyToPost.userId,
-            type: 'reply',
-            triggeredByUserId: request.user.id,
-            topicId,
-            postId: newPost.id,
-            message: `${request.user.username} 回复了你`
-          });
+    // 异步扇出通知（尊重 4 级关注：仅通知 watching 订阅者，跳过 muted 用户，并解析 @mention）
+    const dispatchReplyNotifications = async () => {
+      try {
+        const allSubRows = await db
+          .select({ userId: subscriptions.userId, level: subscriptions.level })
+          .from(subscriptions)
+          .where(eq(subscriptions.topicId, topicId));
+
+        const mutedUserIds = new Set(
+          allSubRows.filter((s) => s.level === 'muted').map((s) => s.userId)
+        );
+        const notifiedUserIds = new Set([request.user.id]);
+
+        if (topic.userId !== request.user.id && !mutedUserIds.has(topic.userId)) {
+          const blocked = await isBlocked(request.user.id, topic.userId);
+          if (!blocked) {
+            notifiedUserIds.add(topic.userId);
+            await fastify.notification.send({
+              userId: topic.userId,
+              type: 'reply',
+              triggeredByUserId: request.user.id,
+              topicId,
+              postId: newPost.id,
+              message: `${request.user.username} 回复了你的话题`
+            });
+          }
         }
-      }
-    }
 
-    // 通知该话题的所有订阅者（除回复者和话题所有者外）
-    const subscribers = await db
-      .select({ userId: subscriptions.userId })
-      .from(subscriptions)
-      .where(
-        and(
-          eq(subscriptions.topicId, topicId),
-          ne(subscriptions.userId, request.user.id),
-          ne(subscriptions.userId, topic.userId)
-        )
-      );
+        if (
+          replyToPost &&
+          replyToPost.userId !== request.user.id &&
+          replyToPost.userId !== topic.userId &&
+          !mutedUserIds.has(replyToPost.userId)
+        ) {
+          const blocked = await isBlocked(request.user.id, replyToPost.userId);
+          if (!blocked) {
+            notifiedUserIds.add(replyToPost.userId);
+            await fastify.notification.send({
+              userId: replyToPost.userId,
+              type: 'reply',
+              triggeredByUserId: request.user.id,
+              topicId,
+              postId: newPost.id,
+              message: `${request.user.username} 回复了你`
+            });
+          }
+        }
 
-    if (subscribers.length > 0) {
-      // 优化：批量查询 blockedUsers 表来过滤被拉黑的订阅者
-      // 我们需要排除：
-      // 1. 我拉黑的订阅者 (blockedUsers.userId = me, blockedUsers.blockedUserId = subscriber)
-      // 2. 拉黑我的订阅者 (blockedUsers.userId = subscriber, blockedUsers.blockedUserId = me)
-      
-      const subscriberIds = subscribers.map(s => s.userId);
-      
-      // 只有当有订阅者时才查询
-      let blockedSubscriberIds = new Set();
-      
-      if (subscriberIds.length > 0) {
-        const blocks = await db
-          .select()
-          .from(blockedUsers)
-          .where(
-            or(
-              and(
-                 eq(blockedUsers.userId, request.user.id),
-                 inArray(blockedUsers.blockedUserId, subscriberIds)
-              ),
-              and(
-                 inArray(blockedUsers.userId, subscriberIds),
-                 eq(blockedUsers.blockedUserId, request.user.id)
+        // 仅给 level='watching' 的订阅者发新回复通知
+        const watchingSubscribers = allSubRows.filter(
+          (s) => s.level === 'watching' && !notifiedUserIds.has(s.userId)
+        );
+
+        if (watchingSubscribers.length > 0) {
+          const subscriberIds = watchingSubscribers.map((s) => s.userId);
+          const blockedSubscriberIds = new Set();
+
+          const blocks = await db
+            .select()
+            .from(blockedUsers)
+            .where(
+              or(
+                and(
+                  eq(blockedUsers.userId, request.user.id),
+                  inArray(blockedUsers.blockedUserId, subscriberIds)
+                ),
+                and(
+                  inArray(blockedUsers.userId, subscriberIds),
+                  eq(blockedUsers.blockedUserId, request.user.id)
+                )
               )
-            )
-          );
-          
-         blocks.forEach(block => {
-           if (block.userId === request.user.id) {
-             blockedSubscriberIds.add(block.blockedUserId);
-           } else {
-             blockedSubscriberIds.add(block.userId); 
-           }
-         });
-      }
+            );
 
-      const validSubscribers = subscribers.filter(sub => !blockedSubscriberIds.has(sub.userId));
+          blocks.forEach((block) => {
+            if (block.userId === request.user.id) {
+              blockedSubscriberIds.add(block.blockedUserId);
+            } else {
+              blockedSubscriberIds.add(block.userId);
+            }
+          });
 
-      if (validSubscribers.length > 0) {
-        const notificationList = validSubscribers.map(sub => ({
-          userId: sub.userId,
-          type: 'topic_reply',
-          triggeredByUserId: request.user.id,
+          const validSubscribers = watchingSubscribers.filter((sub) => !blockedSubscriberIds.has(sub.userId));
+          if (validSubscribers.length > 0) {
+            validSubscribers.forEach((sub) => notifiedUserIds.add(sub.userId));
+            const notificationList = validSubscribers.map((sub) => ({
+              userId: sub.userId,
+              type: 'topic_reply',
+              triggeredByUserId: request.user.id,
+              topicId,
+              postId: newPost.id,
+              message: `${request.user.username} 在 "${topic.title}" 中回复了`
+            }));
+            await fastify.notification.sendBatch(notificationList);
+          }
+        }
+
+        // 解析 @mention 并通知被提及用户（跳过已通知与 muted 用户，并校验私密分类可读权）
+        await dispatchMentionNotifications({
+          notification: fastify.notification,
+          content,
+          authorId: request.user.id,
+          authorUsername: request.user.username,
           topicId,
+          topicTitle: topic.title,
+          categoryId: topic.categoryId,
+          permission: fastify.permission,
           postId: newPost.id,
-          message: `${request.user.username} 在 "${topic.title}" 中回复了`
-        }));
-
-        await fastify.notification.sendBatch(notificationList);
+          excludeUserIds: [...notifiedUserIds, ...mutedUserIds],
+        });
+      } catch (notifyErr) {
+        fastify.log.error(notifyErr, '发送回复通知失败');
       }
-    }
+    };
 
     // 通用审核：按配置决定是否转入待审；未开启则直接通过并触发 POST_CREATED（发积分等，仅限楼层>1，由适配器判断）
     const moderation = await fastify.moderation.submit({
@@ -919,6 +1080,17 @@ export default async function postRoutes(fastify, options) {
       },
     });
     newPost.approvalStatus = moderation.status;
+
+    // 仅在回复审核通过后发送站内通知与 SSE 广播，防止待审核内容提前泄露给楼主/订阅者/被提及人
+    if (moderation.status === 'approved') {
+      dispatchReplyNotifications();
+      publishTopicEvent(topicId, 'new_post', {
+        postId: newPost.id,
+        postNumber: newPost.postNumber,
+        userId: request.user.id,
+        username: request.user.username,
+      });
+    }
 
     const requiresApproval = moderation.status === 'pending';
     const message = requiresApproval
@@ -950,13 +1122,14 @@ export default async function postRoutes(fastify, options) {
         type: 'object',
         required: ['content'],
         properties: {
-          content: { type: 'string', minLength: 1 }
+          content: { type: 'string', minLength: 1, maxLength: 50000 },
+          editReason: { type: 'string', maxLength: 255 }
         }
       }
     }
   }, async (request, reply) => {
     const { id } = request.params;
-    const { content } = request.body;
+    const { content, editReason } = request.body;
 
     const [post] = await db.select().from(posts).where(eq(posts.id, id)).limit(1);
 
@@ -1019,6 +1192,16 @@ export default async function postRoutes(fastify, options) {
         needsReapproval = false;
       }
     }
+
+    // 记录编辑历史快照（用于 Diff 与回滚）
+    await recordPostRevision({
+      postId: id,
+      topicId: post.topicId,
+      editorId: request.user.id,
+      previousContent: post.content,
+      newContent: content,
+      reason: editReason || null,
+    }).catch((revErr) => fastify.log.error(revErr, '记录回复编辑历史失败'));
 
     const [updatedPost] = await db
       .update(posts)
@@ -1145,47 +1328,54 @@ export default async function postRoutes(fastify, options) {
       }
     }
 
-    if (permanent) {
-      // 彻底删除 - 从数据库中移除
-      // 首先删除相关数据
-      await db.delete(likes).where(eq(likes.postId, id));
+    await db.transaction(async (tx) => {
+      const [lockedPost] = await tx
+        .select({ id: posts.id, isDeleted: posts.isDeleted, topicId: posts.topicId })
+        .from(posts)
+        .where(eq(posts.id, id))
+        .for('update')
+        .limit(1);
 
-      // 删除对此帖子的回复（将 replyToPostId 设置为 null）
-      await db.update(posts).set({
-        replyToPostId: null,
-      }).where(eq(posts.replyToPostId, id));
+      if (!lockedPost) return;
 
-      // 然后删除帖子
-      await db.delete(posts).where(eq(posts.id, id));
-
-      // 更新话题帖子计数（仅当尚未逻辑删除时）
-      // 如果帖子已经逻辑删除，则 postCount 已经减少过
-      if (!post.isDeleted) {
-        await db.update(topics).set({
-          postCount: sql`${topics.postCount} - 1`,
-          updatedAt: sql`${topics.updatedAt}`
-        }).where(eq(topics.id, post.topicId));
+      if (permanent) {
+        await tx.delete(likes).where(eq(likes.postId, id));
+        await tx.update(posts).set({ replyToPostId: null }).where(eq(posts.replyToPostId, id));
+        await tx.delete(posts).where(eq(posts.id, id));
+      } else if (!lockedPost.isDeleted) {
+        await tx.update(posts).set({
+          isDeleted: true,
+          deletedAt: new Date(),
+          deletedBy: request.user.id,
+        }).where(eq(posts.id, id));
       }
 
-      return { message: '回复已彻底删除' };
-    } else {
-      // 逻辑删除
-      await db.update(posts).set({
-        isDeleted: true,
-        deletedAt: new Date(),
-        deletedBy: request.user.id,
-      }).where(eq(posts.id, id));
+      if (!lockedPost.isDeleted) {
+        // 重新计算该话题最新一条未删除帖子的时间与作者
+        const [latestPost] = await tx
+          .select({ createdAt: posts.createdAt, userId: posts.userId })
+          .from(posts)
+          .where(and(eq(posts.topicId, lockedPost.topicId), eq(posts.isDeleted, false)))
+          .orderBy(desc(posts.postNumber))
+          .limit(1);
 
-      // 更新话题帖子计数（仅当尚未删除时）
-      if (!post.isDeleted) {
-        await db.update(topics).set({
-          postCount: sql`${topics.postCount} - 1`,
-          updatedAt: sql`${topics.updatedAt}`
-        }).where(eq(topics.id, post.topicId));
+        await tx.update(topics).set({
+          postCount: sql`GREATEST(${topics.postCount} - 1, 1)`,
+          ...(latestPost && {
+            lastPostAt: latestPost.createdAt,
+            lastPostUserId: latestPost.userId,
+          }),
+          // 若被删除的回复曾是最佳答案，自动清除最佳答案引用
+          acceptedPostId: sql`CASE WHEN ${topics.acceptedPostId} = ${id} THEN NULL ELSE ${topics.acceptedPostId} END`,
+          solvedAt: sql`CASE WHEN ${topics.acceptedPostId} = ${id} THEN NULL ELSE ${topics.solvedAt} END`,
+          updatedAt: sql`${topics.updatedAt}`,
+        }).where(eq(topics.id, lockedPost.topicId));
       }
+    });
 
-      return { message: '回复删除成功' };
-    }
+    publishTopicEvent(post.topicId, 'post_deleted', { postId: id });
+
+    return { message: permanent ? '回复已彻底删除' : '回复删除成功' };
   });
 
   // 点赞帖子
@@ -1208,38 +1398,36 @@ export default async function postRoutes(fastify, options) {
 
     const [post] = await db.select().from(posts).where(eq(posts.id, id)).limit(1);
 
-    if (!post || post.isDeleted) {
+    if (!post || post.isDeleted || post.approvalStatus !== 'approved') {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
-    // 检查分类权限
-    const [topic] = await db.select({ categoryId: topics.categoryId })
-      .from(topics).where(eq(topics.id, post.topicId)).limit(1);
-    if (!await fastify.permission.can(request, 'topic.read', { categoryId: topic?.categoryId })) {
-      return reply.code(404).send({ error: '帖子不存在' });
-    }
-
-    // 检查是否已点赞
-    const [existing] = await db
-      .select()
-      .from(likes)
-      .where(and(eq(likes.userId, request.user.id), eq(likes.postId, id)))
-      .limit(1);
-
-    if (existing) {
-      return reply.code(400).send({ error: '帖子已点赞' });
-    }
-
-    // 创建点赞
-    await db.insert(likes).values({
-      userId: request.user.id,
-      postId: id
+    // 统一校验所属话题可见性（isDeleted / isPrivate / topic.read / approvalStatus）
+    const topicVis = await checkTopicVisibility({
+      topicId: post.topicId,
+      user: request.user,
+      permission: fastify.permission,
     });
+    if (!topicVis.visible) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
 
-    // 更新帖子点赞数
-    await db.update(posts).set({
-      likeCount: sql`${posts.likeCount} + 1`
-    }).where(eq(posts.id, id));
+    try {
+      await db.transaction(async (tx) => {
+        await tx.insert(likes).values({
+          userId: request.user.id,
+          postId: id
+        });
+        await tx.update(posts).set({
+          likeCount: sql`${posts.likeCount} + 1`
+        }).where(eq(posts.id, id));
+      });
+    } catch (err) {
+      if (err.code === '23505' || err.cause?.code === '23505') {
+        return reply.code(400).send({ error: '帖子已点赞' });
+      }
+      throw err;
+    }
 
     // 为帖子所有者创建通知
     if (post.userId !== request.user.id) {
@@ -1295,26 +1483,470 @@ export default async function postRoutes(fastify, options) {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
-    // 检查分类权限
-    const [topic] = await db.select({ categoryId: topics.categoryId })
-      .from(topics).where(eq(topics.id, post.topicId)).limit(1);
-    if (!await fastify.permission.can(request, 'topic.read', { categoryId: topic?.categoryId })) {
+    const topicVis = await checkTopicVisibility({
+      topicId: post.topicId,
+      user: request.user,
+      permission: fastify.permission,
+    });
+    if (!topicVis.visible) {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
-    // 删除点赞
-    const deleted = await db
-      .delete(likes)
-      .where(and(eq(likes.userId, request.user.id), eq(likes.postId, id)))
-      .returning();
+    await db.transaction(async (tx) => {
+      const deleted = await tx
+        .delete(likes)
+        .where(and(eq(likes.userId, request.user.id), eq(likes.postId, id)))
+        .returning();
 
-    if (deleted.length > 0) {
-      // 更新帖子点赞数
-      await db.update(posts).set({
-        likeCount: sql`${posts.likeCount} - 1`
-      }).where(eq(posts.id, id));
-    }
+      if (deleted.length > 0) {
+        await tx.update(posts).set({
+          likeCount: sql`GREATEST(${posts.likeCount} - 1, 0)`
+        }).where(eq(posts.id, id));
+      }
+    });
 
     return { message: 'Like removed successfully' };
+  });
+
+  // 批量删除回复（需要 dashboard.posts 权限）
+  fastify.post('/batch-delete', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['posts'],
+      description: '批量删除回复（需要 dashboard.posts 权限）',
+      security: [{ bearerAuth: [] }],
+      body: {
+        type: 'object',
+        required: ['ids'],
+        properties: {
+          ids: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 1,
+            maxItems: 100,
+          },
+          permanent: { type: 'boolean', default: false },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const { ids, permanent = false } = request.body;
+
+    const { conditions } = await fastify.permission.check(request, 'dashboard.posts');
+    if (permanent && !conditions?.allowPermanent) {
+      return reply.code(403).send({ error: '没有彻底删除的权限' });
+    }
+
+    const postList = await db
+      .select({
+        id: posts.id,
+        topicId: posts.topicId,
+        postNumber: posts.postNumber,
+        isDeleted: posts.isDeleted,
+        categoryId: topics.categoryId,
+      })
+      .from(posts)
+      .innerJoin(topics, eq(posts.topicId, topics.id))
+      .where(inArray(posts.id, ids));
+
+    const deletable = postList.filter((p) => p.postNumber > 1);
+    if (deletable.length === 0) {
+      return reply.code(404).send({ error: '未找到可删除的回复' });
+    }
+
+    const allowedCategoryIds = await fastify.permission.getAllowedCategories(request, 'dashboard.posts');
+    if (allowedCategoryIds !== null) {
+      const allowedSet = new Set(allowedCategoryIds);
+      if (deletable.some((p) => !allowedSet.has(p.categoryId))) {
+        return reply.code(403).send({ error: '包含您无权管理的分类下的回复' });
+      }
+    }
+
+    const targetIds = deletable.map((p) => p.id);
+    const affectedTopicIds = [...new Set(deletable.map((p) => p.topicId))];
+
+    await db.transaction(async (tx) => {
+      const activeByTopic = new Map();
+      for (const p of deletable) {
+        if (!p.isDeleted) {
+          activeByTopic.set(p.topicId, (activeByTopic.get(p.topicId) || 0) + 1);
+        }
+      }
+
+      if (permanent) {
+        await tx.delete(likes).where(inArray(likes.postId, targetIds));
+        await tx.update(posts).set({ replyToPostId: null }).where(inArray(posts.replyToPostId, targetIds));
+        await tx.delete(posts).where(inArray(posts.id, targetIds));
+      } else {
+        const activeIds = deletable.filter((p) => !p.isDeleted).map((p) => p.id);
+        if (activeIds.length > 0) {
+          await tx
+            .update(posts)
+            .set({
+              isDeleted: true,
+              deletedAt: new Date(),
+              deletedBy: request.user.id,
+            })
+            .where(inArray(posts.id, activeIds));
+        }
+      }
+
+      // 若批量删除的帖子中包含某些话题的已采纳最佳答案，同步清空 acceptedPostId / solvedAt
+      await tx
+        .update(topics)
+        .set({ acceptedPostId: null, solvedAt: null })
+        .where(inArray(topics.acceptedPostId, targetIds));
+
+      for (const tId of affectedTopicIds) {
+        const dec = activeByTopic.get(tId) || 0;
+        const [latestPost] = await tx
+          .select({ createdAt: posts.createdAt, userId: posts.userId })
+          .from(posts)
+          .where(and(eq(posts.topicId, tId), eq(posts.isDeleted, false)))
+          .orderBy(desc(posts.postNumber))
+          .limit(1);
+
+        await tx
+          .update(topics)
+          .set({
+            ...(dec > 0 && { postCount: sql`GREATEST(${topics.postCount} - ${dec}, 1)` }),
+            ...(latestPost && {
+              lastPostAt: latestPost.createdAt,
+              lastPostUserId: latestPost.userId,
+            }),
+            updatedAt: sql`${topics.updatedAt}`,
+          })
+          .where(eq(topics.id, tId));
+      }
+    });
+
+    return {
+      message: permanent ? '回复已批量彻底删除' : '回复已批量删除',
+      count: targetIds.length,
+    };
+  });
+
+  // 恢复已软删除的回复（需要 dashboard.posts 权限）
+  fastify.post('/:id/restore', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['posts'],
+      description: '恢复已软删除的回复（需要 dashboard.posts 权限）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'number' },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const { id } = request.params;
+    const [post] = await db
+      .select({
+        id: posts.id,
+        topicId: posts.topicId,
+        postNumber: posts.postNumber,
+        isDeleted: posts.isDeleted,
+        categoryId: topics.categoryId,
+      })
+      .from(posts)
+      .innerJoin(topics, eq(posts.topicId, topics.id))
+      .where(eq(posts.id, id))
+      .limit(1);
+
+    if (!post) {
+      return reply.code(404).send({ error: '回复不存在' });
+    }
+
+    await fastify.permission.check(request, 'dashboard.posts', {
+      categoryId: post.categoryId,
+    });
+
+    if (!post.isDeleted) {
+      return { message: '回复未处于删除状态' };
+    }
+
+    await db.transaction(async (tx) => {
+      const restored = await tx
+        .update(posts)
+        .set({ isDeleted: false, deletedAt: null, deletedBy: null })
+        .where(and(eq(posts.id, id), eq(posts.isDeleted, true)))
+        .returning({ id: posts.id });
+
+      if (restored.length > 0 && post.postNumber > 1) {
+        const [latestPost] = await tx
+          .select({ createdAt: posts.createdAt, userId: posts.userId })
+          .from(posts)
+          .where(and(eq(posts.topicId, post.topicId), eq(posts.isDeleted, false)))
+          .orderBy(desc(posts.postNumber))
+          .limit(1);
+
+        await tx
+          .update(topics)
+          .set({
+            postCount: sql`${topics.postCount} + 1`,
+            ...(latestPost && {
+              lastPostAt: latestPost.createdAt,
+              lastPostUserId: latestPost.userId,
+            }),
+            updatedAt: sql`${topics.updatedAt}`,
+          })
+          .where(eq(topics.id, post.topicId));
+      }
+    });
+
+    return { message: '回复已恢复' };
+  });
+
+  // 获取帖子编辑历史（Diff 对比）
+  fastify.get('/:id/revisions', {
+    preHandler: [fastify.optionalAuth],
+    schema: {
+      tags: ['posts'],
+      description: '获取帖子编辑历史记录',
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: { id: { type: 'number' } },
+      },
+    },
+  }, async (request, reply) => {
+    const { id } = request.params;
+    const [post] = await db
+      .select({
+        id: posts.id,
+        topicId: posts.topicId,
+        userId: posts.userId,
+        postNumber: posts.postNumber,
+        isDeleted: posts.isDeleted,
+        approvalStatus: posts.approvalStatus,
+      })
+      .from(posts)
+      .where(eq(posts.id, id))
+      .limit(1);
+
+    if (!post || post.isDeleted) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    const topicVis = await checkTopicVisibility({
+      topicId: post.topicId,
+      user: request.user ?? null,
+      permission: fastify.permission,
+    });
+    if (!topicVis.visible) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    const canManage = await fastify.permission.can(request, 'dashboard.posts', {
+      categoryId: topicVis.topic.categoryId,
+    });
+    const isPostAuthor = request.user && request.user.id === post.userId;
+    if (post.approvalStatus !== 'approved' && !canManage && !isPostAuthor) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    let revisions = await listPostRevisions(id, 50);
+
+    // 首帖历史版本同样执行 :::protected 脱敏（预查一次 hasReplied 复用，避免 N+1 查库）
+    if (post.postNumber === 1 && revisions.length > 0) {
+      const canBypassProtected = Boolean(topicVis.isAuthor || topicVis.canManage || canManage);
+      const precomputedHasReplied = canBypassProtected
+        ? true
+        : await hasUserRepliedToTopic({
+            topicId: post.topicId,
+            userId: request.user?.id ?? null,
+          });
+
+      revisions = await Promise.all(
+        revisions.map(async (rev) => {
+          const [prevRedacted, nextRedacted] = await Promise.all([
+            redactProtectedContent({
+              content: rev.previousContent,
+              topicId: post.topicId,
+              userId: request.user?.id ?? null,
+              isAuthor: !!topicVis.isAuthor,
+              canManage: !!(topicVis.canManage || canManage),
+              precomputedHasReplied,
+            }),
+            redactProtectedContent({
+              content: rev.newContent,
+              topicId: post.topicId,
+              userId: request.user?.id ?? null,
+              isAuthor: !!topicVis.isAuthor,
+              canManage: !!(topicVis.canManage || canManage),
+              precomputedHasReplied,
+            }),
+          ]);
+          return {
+            ...rev,
+            previousContent: prevRedacted.content,
+            newContent: nextRedacted.content,
+          };
+        })
+      );
+    }
+
+    return {
+      items: revisions,
+      canRestore: Boolean(canManage || isPostAuthor),
+    };
+  });
+
+  // 回滚帖子至指定历史版本（仅作者或版主/管理员）
+  fastify.post('/:id/revisions/:revisionId/restore', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['posts'],
+      description: '回滚帖子到指定历史版本',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id', 'revisionId'],
+        properties: {
+          id: { type: 'number' },
+          revisionId: { type: 'number' },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const { id, revisionId } = request.params;
+    const [post] = await db
+      .select({
+        id: posts.id,
+        topicId: posts.topicId,
+        userId: posts.userId,
+        postNumber: posts.postNumber,
+        approvalStatus: posts.approvalStatus,
+        isDeleted: posts.isDeleted,
+      })
+      .from(posts)
+      .where(eq(posts.id, id))
+      .limit(1);
+
+    if (!post || post.isDeleted) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    const topicVis = await checkTopicVisibility({
+      topicId: post.topicId,
+      user: request.user,
+      permission: fastify.permission,
+    });
+    if (!topicVis.visible) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    const canManage = await fastify.permission.can(request, 'dashboard.posts', {
+      categoryId: topicVis.topic.categoryId,
+    });
+    const isOwner = request.user.id === post.userId;
+    if (!canManage && !isOwner) {
+      return reply.code(403).send({ error: '没有权限回滚该帖子' });
+    }
+
+    if (topicVis.topic.isClosed && !canManage) {
+      return reply.code(403).send({ error: '话题已关闭，无法回滚帖子' });
+    }
+
+    // 与普通编辑一致：内容审核开启时，非管理者回滚需重新进入审核，防止绕过复审
+    const contentModerationEnabled = await fastify.settings.get('content_moderation_enabled');
+    const requiresReapproval = Boolean(
+      contentModerationEnabled &&
+        isOwner &&
+        !canManage &&
+        (post.approvalStatus === 'approved' || post.approvalStatus === 'rejected')
+    );
+
+    try {
+      const result = await restorePostRevision(id, revisionId, request.user.id, {
+        nextApprovalStatus: requiresReapproval ? 'pending' : null,
+      });
+
+      if (requiresReapproval) {
+        await fastify.moderation.submitForReview({
+          targetType: post.postNumber === 1 ? 'topic' : 'post',
+          targetId: post.postNumber === 1 ? post.topicId : id,
+          submittedBy: request.user.id,
+          snapshot: {
+            preview: result.post?.content ? result.post.content.slice(0, 200) : null,
+            topicId: post.topicId,
+            reason: '历史版本回滚重审',
+          },
+        });
+      }
+
+      return {
+        message: requiresReapproval ? '已回滚到选定版本，等待重新审核后公开' : '已回滚到选定版本',
+        requiresApproval: requiresReapproval,
+        ...result,
+      };
+    } catch (err) {
+      if (err.statusCode) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  // 切换帖子多态 Emoji 表情反应
+  fastify.post('/:id/reactions', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['posts'],
+      description: '添加或取消帖子的 Emoji 表情反应',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: { id: { type: 'number' } },
+      },
+      body: {
+        type: 'object',
+        required: ['emoji'],
+        properties: {
+          emoji: { type: 'string', minLength: 1, maxLength: 16 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const { id } = request.params;
+    const { emoji } = request.body;
+
+    const [post] = await db
+      .select({ id: posts.id, topicId: posts.topicId, isDeleted: posts.isDeleted, approvalStatus: posts.approvalStatus })
+      .from(posts)
+      .where(eq(posts.id, id))
+      .limit(1);
+
+    if (!post || post.isDeleted || post.approvalStatus !== 'approved') {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    const topicVis = await checkTopicVisibility({
+      topicId: post.topicId,
+      user: request.user,
+      permission: fastify.permission,
+    });
+    if (!topicVis.visible) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+
+    try {
+      const result = await togglePostReaction(id, request.user.id, emoji);
+      publishTopicEvent(post.topicId, 'reaction_updated', {
+        postId: id,
+        emoji,
+        added: result.added,
+      });
+      return result;
+    } catch (err) {
+      if (err.statusCode) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      throw err;
+    }
   });
 }

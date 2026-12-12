@@ -77,8 +77,8 @@ export default async function pollRoutes(fastify, options) {
         querystring: {
           type: 'object',
           properties: {
-            page: { type: 'number', default: 1 },
-            limit: { type: 'number', default: 20, maximum: 100 },
+            page: { type: 'number', minimum: 1, default: 1 },
+            limit: { type: 'number', minimum: 1, default: 20, maximum: 100 },
           },
         },
       },
@@ -108,8 +108,7 @@ export default async function pollRoutes(fastify, options) {
       },
     },
     async (request, reply) => {
-      const userId = request.user?.id ?? null;
-      const result = await getPoll(request.params.id, userId);
+      const result = await getPoll(request.params.id, request.user ?? null, fastify.permission);
       if (!result) {
         return reply.code(404).send({ error: '投票不存在' });
       }
@@ -148,8 +147,9 @@ export default async function pollRoutes(fastify, options) {
       try {
         const result = await castVote(
           request.params.id,
-          request.user.id,
-          request.body.optionIds
+          request.user,
+          request.body.optionIds,
+          fastify.permission
         );
         return result;
       } catch (err) {
@@ -180,8 +180,8 @@ export default async function pollRoutes(fastify, options) {
           required: ['optionId'],
           properties: {
             optionId: { type: 'number' },
-            page: { type: 'number', default: 1 },
-            limit: { type: 'number', default: 20, maximum: 100 },
+            page: { type: 'number', minimum: 1, default: 1 },
+            limit: { type: 'number', minimum: 1, default: 20, maximum: 100 },
           },
         },
       },
@@ -191,7 +191,9 @@ export default async function pollRoutes(fastify, options) {
         const result = await listVoters(
           request.params.id,
           request.query.optionId,
-          { page: request.query.page, limit: request.query.limit }
+          { page: request.query.page, limit: request.query.limit },
+          request.user,
+          fastify.permission
         );
         return result;
       } catch (err) {

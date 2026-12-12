@@ -1,13 +1,25 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
-import { 
-  Eye, EyeOff, Type,
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  Eye,
+  Code2,
+  Columns2,
+  Type,
+  Terminal,
+  Table2,
+  Quote,
+  ListChecks,
+  Minus,
+  Lock,
+  Loader2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import UserAvatar from '@/components/user/UserAvatar';
 import MarkdownRender from '@/components/common/MarkdownRender';
+import { apiClient } from '@/lib/api';
 import { useEditorCore } from './hooks/useEditorCore';
 import { ToolRegistry } from './tools';
 import { useImageUpload } from './tools/image/useImageUpload';
@@ -23,57 +35,222 @@ const DEFAULT_TOOLBAR = [
   '|',
   'horizontalRule',
   '|',
-  'link', 'image', 'video', 'audio', 'table', 'emoji'
+  'link', 'image', 'video', 'audio', 'table', 'emoji',
+];
+
+const SLASH_COMMANDS = [
+  { id: 'code', label: '代码块', hint: '/code', icon: Terminal, snippet: '```js\n\n```', caretOffset: 6 },
+  { id: 'table', label: '表格', hint: '/table', icon: Table2, snippet: '| 列 1 | 列 2 |\n| --- | --- |\n| 内容 | 内容 |', caretOffset: 2 },
+  { id: 'quote', label: '引用块', hint: '/quote', icon: Quote, snippet: '> ', caretOffset: 2 },
+  { id: 'checklist', label: '任务列表', hint: '/checklist', icon: ListChecks, snippet: '- [ ] ', caretOffset: 6 },
+  { id: 'hr', label: '分割线', hint: '/hr', icon: Minus, snippet: '\n---\n', caretOffset: 5 },
+  { id: 'protected', label: '回复可见块', hint: '/protected', icon: Lock, snippet: ':::protected{type="reply"}\n\n:::', caretOffset: 27 },
 ];
 
 /**
- * MarkdownEditor - 模块化重构版
+ * 检测光标前是否处于 @mention 或 /slash 触发上下文
  */
-export default function MarkdownEditor({ 
-  value = '', 
-  onChange, 
-  className, 
+function detectTrigger(text, caretPos) {
+  const before = text.slice(0, caretPos);
+
+  // @mention：行首或空白后紧跟 @ + 1~32 位用户名字符
+  const mentionMatch = before.match(/(?:^|[\s(>\[（【,，])@([a-zA-Z0-9_.-]{1,32})$/);
+  if (mentionMatch) {
+    const query = mentionMatch[1];
+    return { type: 'mention', query, start: caretPos - query.length - 1, end: caretPos };
+  }
+
+  // /slash：行首或空白后紧跟 / + 0~16 位小写字母
+  const slashMatch = before.match(/(?:^|\n)\/([a-zA-Z]{0,16})$/);
+  if (slashMatch) {
+    const query = slashMatch[1].toLowerCase();
+    return { type: 'slash', query, start: caretPos - query.length - 1, end: caretPos };
+  }
+
+  return null;
+}
+
+/**
+ * MarkdownEditor - 企业级社区编辑器
+ * 支持：源码/分屏/预览三视图、Cmd+B/I/K 快捷键、@mention 自动补全、/ 斜杠命令、保留撤销栈的富文本插入
+ */
+export default function MarkdownEditor({
+  value = '',
+  onChange,
+  className,
   editorClassName,
-  placeholder = '开始编辑...',
+  placeholder = '开始编辑... 输入 @ 提及成员，行首输入 / 插入组件',
   toolbar = DEFAULT_TOOLBAR,
   disabled = false,
   minimal = false,
   onUpload,
   uploadType = 'topics',
   topicId,
+  onSearchUsers,
+  onKeyDown: externalOnKeyDown,
   ...props
 }) {
-  const [isPreviewMode, setIsPreviewMode] = useState(false);
+  // 'edit' | 'split' | 'preview'
+  const [viewMode, setViewMode] = useState('edit');
   const [isExpanded, setIsExpanded] = useState(!minimal);
   const textareaRef = useRef(null);
 
-  // 初始化核心编辑能力
+  // @mention / /slash 弹层状态
+  const [trigger, setTrigger] = useState(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [mentionUsers, setMentionUsers] = useState([]);
+  const [mentionLoading, setMentionLoading] = useState(false);
+
   const editorCore = useEditorCore(onChange, textareaRef);
 
-  // 初始化全局级的上传处理 (主要用于处理粘贴和拖拽事件)
-  // 注意：工具栏按钮的上传逻辑封装在 ImageTool 内部，这里处理的是编辑器的全局事件
   const { handlePaste, handleDrop } = useImageUpload({
     onUpload,
     uploadType,
     insertBlock: editorCore.insertBlock,
     onChange,
-    textareaRef
+    textareaRef,
   });
 
-  // 监听 minimal 属性变化
   useEffect(() => {
     if (!minimal) {
       setIsExpanded(true);
     }
   }, [minimal]);
 
+  // 监听 @mention 查询并防抖拉取匹配用户
+  useEffect(() => {
+    if (!trigger || trigger.type !== 'mention') {
+      setMentionUsers([]);
+      setMentionLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setMentionLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const items = onSearchUsers
+          ? await onSearchUsers(trigger.query)
+          : (await apiClient.get('/search', { q: trigger.query, type: 'users', page: 1, limit: 6 }))?.items || [];
+        if (!cancelled) {
+          setMentionUsers(Array.isArray(items) ? items : []);
+          setActiveIndex(0);
+        }
+      } catch {
+        if (!cancelled) setMentionUsers([]);
+      } finally {
+        if (!cancelled) setMentionLoading(false);
+      }
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [trigger?.type, trigger?.query]);
+
+  const filteredSlashCommands = trigger?.type === 'slash'
+    ? SLASH_COMMANDS.filter((cmd) => {
+        if (cmd.id === 'protected' && !toolbar.includes('protected')) return false;
+        return !trigger.query || cmd.id.includes(trigger.query) || cmd.label.includes(trigger.query);
+      })
+    : [];
+
+  const menuItems = trigger?.type === 'mention' ? mentionUsers : filteredSlashCommands;
+  const showMenu = Boolean(trigger && !disabled && (trigger.type === 'mention' ? (mentionLoading || mentionUsers.length > 0) : filteredSlashCommands.length > 0));
+
+  const applyMentionSelection = useCallback((user) => {
+    if (!trigger) return;
+    const insert = `@${user.username} `;
+    editorCore.applyEdit(trigger.start, trigger.end, insert, trigger.start + insert.length, trigger.start + insert.length);
+    setTrigger(null);
+  }, [editorCore, trigger]);
+
+  const applySlashSelection = useCallback((cmd) => {
+    if (!trigger) return;
+    const caret = trigger.start + cmd.caretOffset;
+    editorCore.applyEdit(trigger.start, trigger.end, cmd.snippet, caret, caret);
+    setTrigger(null);
+  }, [editorCore, trigger]);
+
+  const handleTextChange = (e) => {
+    const nextValue = e.target.value;
+    const caretPos = e.target.selectionStart ?? nextValue.length;
+    onChange?.(nextValue);
+    const nextTrigger = detectTrigger(nextValue, caretPos);
+    setTrigger(nextTrigger);
+    if (nextTrigger?.type === 'slash') {
+      setActiveIndex(0);
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    // 1. 弹层打开时拦截上下键、Enter、Tab、Escape
+    if (showMenu && menuItems.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setActiveIndex((prev) => (prev + 1) % menuItems.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActiveIndex((prev) => (prev - 1 + menuItems.length) % menuItems.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const chosen = menuItems[activeIndex] || menuItems[0];
+        if (trigger.type === 'mention') {
+          applyMentionSelection(chosen);
+        } else {
+          applySlashSelection(chosen);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTrigger(null);
+        return;
+      }
+    }
+
+    // 2. 常用 Markdown 快捷键（Cmd/Ctrl + B / I / K）
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+      const key = e.key.toLowerCase();
+      if (key === 'b') {
+        e.preventDefault();
+        editorCore.insertText('**', '**');
+        return;
+      }
+      if (key === 'i') {
+        e.preventDefault();
+        editorCore.insertText('*', '*');
+        return;
+      }
+      if (key === 'k') {
+        e.preventDefault();
+        const sel = editorCore.getSelection();
+        if (sel) {
+          editorCore.insertText('[', '](https://)');
+        } else {
+          editorCore.insertText('[链接文字](', ')');
+        }
+        return;
+      }
+    }
+
+    externalOnKeyDown?.(e);
+  };
+
   const showToolbar = isExpanded || !minimal;
+  const isPreviewOnly = viewMode === 'preview';
+  const isSplit = viewMode === 'split';
 
   return (
     <div className={cn('flex flex-col', className)}>
       {/* 工具栏 */}
       {showToolbar && (
-        <div className="flex items-center justify-between p-2 border border-b-0 rounded-t-lg bg-muted/30">
+        <div className="flex items-center justify-between gap-2 p-2 border border-b-0 rounded-t-lg bg-muted/30 flex-wrap">
           <div className="flex items-center gap-1 flex-wrap">
             {toolbar.map((item, index) => {
               if (item === '|') {
@@ -84,12 +261,11 @@ export default function MarkdownEditor({
               if (!ToolComponent) return null;
 
               return (
-                <ToolComponent 
+                <ToolComponent
                   key={item}
                   editor={editorCore}
-                  disabled={isPreviewMode || disabled}
+                  disabled={isPreviewOnly || disabled}
                   config={{
-                    // 传递给工具的全局配置
                     onUpload,
                     uploadType,
                     textareaRef,
@@ -101,73 +277,187 @@ export default function MarkdownEditor({
             })}
           </div>
 
-          {/* 视图切换 */}
-          <div className="flex items-center gap-1">
+          {/* 三态视图切换：源码 / 分屏 / 预览 */}
+          <div className="flex items-center gap-0.5 bg-muted/70 p-0.5 rounded-md shrink-0">
             <Button
               type="button"
-              variant={isPreviewMode ? 'secondary' : 'ghost'}
+              variant={viewMode === 'edit' ? 'secondary' : 'ghost'}
               size="sm"
-              onClick={() => setIsPreviewMode(!isPreviewMode)}
-              className="h-8 gap-2 text-xs"
+              onClick={() => setViewMode('edit')}
+              className="h-7 px-2 gap-1 text-xs"
               disabled={disabled}
+              title="源码编辑"
             >
-              {isPreviewMode ? (
-                <>
-                  <EyeOff className="h-4 w-4" /> 源码
-                </>
-              ) : (
-                <>
-                  <Eye className="h-4 w-4" /> 预览
-                </>
-              )}
+              <Code2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">源码</span>
+            </Button>
+            <Button
+              type="button"
+              variant={viewMode === 'split' ? 'secondary' : 'ghost'}
+              size="sm"
+              onClick={() => setViewMode('split')}
+              className="hidden md:inline-flex h-7 px-2 gap-1 text-xs"
+              disabled={disabled}
+              title="左右分屏实时预览"
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+              <span>分屏</span>
+            </Button>
+            <Button
+              type="button"
+              variant={viewMode === 'preview' ? 'secondary' : 'ghost'}
+              size="sm"
+              onClick={() => setViewMode('preview')}
+              className="h-7 px-2 gap-1 text-xs"
+              disabled={disabled}
+              title="纯预览模式"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">预览</span>
             </Button>
           </div>
         </div>
       )}
 
       {/* 内容区域 */}
-      <div className={cn('bg-card flex-1 relative group', showToolbar ? 'rounded-b-lg' : 'rounded-lg')} >
+      <div className={cn('bg-card flex-1 relative group', showToolbar ? 'rounded-b-lg' : 'rounded-lg')}>
         {/* 触发展开的按钮 */}
-        {(minimal && !isExpanded) && (
+        {minimal && !isExpanded && (
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="absolute top-2 right-2 z-10 h-8 w-8 text-muted-foreground hover:text-foreground opacity-50 hover:opacity-100 transition"
+            className="absolute top-2 right-2 z-10 h-8 w-8 text-muted-foreground hover:text-foreground opacity-60 hover:opacity-100 transition"
             onClick={() => setIsExpanded(true)}
-            title="使用富文本编辑器"
+            title="展开 Markdown 工具栏"
+            aria-label="展开 Markdown 工具栏"
             disabled={disabled}
           >
             <Type className="h-4 w-4" />
           </Button>
         )}
 
-        {isPreviewMode ? (
-          <article 
+        {isPreviewOnly ? (
+          <article
             className={cn(
-              'min-h-75 lg:max-h-[calc(100vh-430px)] overflow-y-auto p-4 border rounded-lg max-w-none prose prose-stone dark:prose-invert break-all',
+              'min-h-75 lg:max-h-[calc(100vh-430px)] overflow-y-auto p-4 border rounded-lg max-w-none prose prose-stone dark:prose-invert wrap-break-word',
               showToolbar && 'rounded-tl-none rounded-tr-none',
               editorClassName
             )}
           >
-            <MarkdownRender content={value || ''} />
+            {value?.trim() ? (
+              <MarkdownRender content={value} />
+            ) : (
+              <p className="text-sm text-muted-foreground">暂无可预览内容</p>
+            )}
           </article>
         ) : (
-          <Textarea
-            ref={textareaRef}
-            {...props}
-            value={value}
-            onChange={(e) => onChange?.(e.target.value)}
-            placeholder={placeholder}
-            disabled={disabled}
-            onPaste={handlePaste}
-            onDrop={handleDrop}
-            className={cn(
-              'min-h-75 max-h-[50vh] lg:max-h-[calc(100vh-430px)] resize-none overflow-y-auto field-sizing-fixed sm:field-sizing-content break-all',
-              showToolbar ? 'rounded-tl-none rounded-tr-none' : 'rounded-lg',
-              editorClassName
+          <div className={cn(isSplit && 'grid grid-cols-1 md:grid-cols-2')}>
+            <div className="relative">
+              <Textarea
+                ref={textareaRef}
+                {...props}
+                value={value}
+                onChange={handleTextChange}
+                onKeyDown={handleKeyDown}
+                onBlur={() => setTimeout(() => setTrigger(null), 150)}
+                placeholder={placeholder}
+                disabled={disabled}
+                onPaste={handlePaste}
+                onDrop={handleDrop}
+                className={cn(
+                  'min-h-75 max-h-[50vh] lg:max-h-[calc(100vh-430px)] resize-y overflow-y-auto field-sizing-fixed sm:field-sizing-content wrap-break-word',
+                  showToolbar ? 'rounded-tl-none rounded-tr-none' : 'rounded-lg',
+                  isSplit && 'md:rounded-br-none md:border-r-0',
+                  editorClassName
+                )}
+              />
+
+              {/* @mention 与 /slash 快捷弹层 */}
+              {showMenu && (
+                <div
+                  role="listbox"
+                  aria-label={trigger.type === 'mention' ? '提及用户建议' : '快捷命令'}
+                  className="absolute left-3 bottom-3 z-30 w-64 max-h-60 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-lg p-1"
+                >
+                  <div className="px-2 py-1 text-xs font-medium text-muted-foreground border-b border-border/50 mb-1">
+                    {trigger.type === 'mention' ? '提及成员（↑↓ 选择，Enter 插入）' : '快捷插入（↑↓ 选择，Enter 插入）'}
+                  </div>
+
+                  {trigger.type === 'mention' && mentionLoading && mentionUsers.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      搜索成员...
+                    </div>
+                  ) : trigger.type === 'mention' ? (
+                    mentionUsers.map((u, idx) => (
+                      <button
+                        key={u.id}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === activeIndex}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyMentionSelection(u);
+                        }}
+                        className={cn(
+                          'w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left text-xs transition-colors cursor-pointer',
+                          idx === activeIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60'
+                        )}
+                      >
+                        <UserAvatar url={u.avatar} name={u.name || u.username} size="xs" />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium truncate">{u.name || u.username}</div>
+                          <div className="text-muted-foreground truncate">@{u.username}</div>
+                        </div>
+                      </button>
+                    ))
+                  ) : (
+                    filteredSlashCommands.map((cmd, idx) => {
+                      const Icon = cmd.icon;
+                      return (
+                        <button
+                          key={cmd.id}
+                          type="button"
+                          role="option"
+                          aria-selected={idx === activeIndex}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            applySlashSelection(cmd);
+                          }}
+                          className={cn(
+                            'w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left text-xs transition-colors cursor-pointer',
+                            idx === activeIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60'
+                          )}
+                        >
+                          <span className="flex items-center gap-2 font-medium">
+                            <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                            {cmd.label}
+                          </span>
+                          <span className="font-mono text-muted-foreground">{cmd.hint}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+
+            {isSplit && (
+              <article
+                className={cn(
+                  'hidden md:block min-h-75 max-h-[50vh] lg:max-h-[calc(100vh-430px)] overflow-y-auto p-4 border rounded-br-lg bg-muted/15 max-w-none prose prose-stone dark:prose-invert wrap-break-word',
+                  editorClassName
+                )}
+              >
+                {value?.trim() ? (
+                  <MarkdownRender content={value} />
+                ) : (
+                  <p className="text-sm text-muted-foreground">实时预览将显示在此处...</p>
+                )}
+              </article>
             )}
-          />
+          </div>
         )}
       </div>
     </div>

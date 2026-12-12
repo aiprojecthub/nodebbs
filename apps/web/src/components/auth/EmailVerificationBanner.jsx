@@ -32,21 +32,21 @@ export default function EmailVerificationBanner() {
 
   return (
     <>
-      <div className='bg-yellow-50 dark:bg-yellow-900/20 border-b border-yellow-200 dark:border-yellow-800'>
-        <div className='container mx-auto px-4 py-3'>
-          <div className='flex items-center justify-between gap-4'>
-            <div className='flex items-center gap-3 flex-1'>
-              <Mail className='h-5 w-5 text-yellow-600 dark:text-yellow-500 shrink-0' />
-              <p className='text-sm text-yellow-800 dark:text-yellow-200'>
+      <div className='bg-amber-50 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800/60'>
+        <div className='max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5'>
+          <div className='flex flex-wrap items-center justify-between gap-3'>
+            <div className='flex items-center gap-2.5 flex-1 min-w-0'>
+              <Mail className='h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0' />
+              <p className='text-sm text-amber-900 dark:text-amber-200'>
                 您的邮箱 ({user.email}) 尚未验证。请验证邮箱以使用完整功能。
               </p>
             </div>
-            <div className='flex items-center gap-2'>
+            <div className='flex items-center gap-2 shrink-0'>
               <Button
                 size='sm'
                 variant='outline'
                 onClick={() => setShowDialog(true)}
-                className='border-yellow-300 dark:border-yellow-700 hover:bg-yellow-100 dark:hover:bg-yellow-900/40'
+                className='border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/40'
               >
                 <Mail className='h-4 w-4 mr-1' />
                 验证邮箱
@@ -54,8 +54,9 @@ export default function EmailVerificationBanner() {
               <Button
                 size='sm'
                 variant='ghost'
+                aria-label='关闭邮箱验证提醒'
                 onClick={() => setIsVisible(false)}
-                className='hover:bg-yellow-100 dark:hover:bg-yellow-900/40'
+                className='hover:bg-amber-100 dark:hover:bg-amber-900/40'
               >
                 <X className='h-4 w-4' />
               </Button>

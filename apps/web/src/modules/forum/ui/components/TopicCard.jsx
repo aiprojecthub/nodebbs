@@ -1,119 +1,173 @@
 'use client';
 
+import { MessageSquare, Eye, Pin, Lock, CheckCircle2 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import UserAvatar from '@/components/user/UserAvatar';
 import Time from '@/components/common/Time';
 import { Badge } from '@/components/ui/badge';
-import { MessageSquare, Eye, Pin, Lock } from 'lucide-react';
 import { cn } from '@/lib/utils';
+
+function formatCompact(num) {
+  const n = Number(num) || 0;
+  if (n >= 10000) return `${(n / 10000).toFixed(1).replace(/\.0$/, '')}w`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return String(n);
+}
 
 export default function TopicCard({ topic, sort = 'latest' }) {
   const replyCount = Math.max((topic.postCount || 1) - 1, 0);
+  const viewCount = Number(topic.viewCount) || 0;
   const isPinned = topic.isPinned;
 
-  // 根据排序模式决定显示时间
-  const displayTime = sort === 'newest'
+  const isNewestSort = sort === 'newest';
+  const displayTime = isNewestSort
     ? topic.createdAt
     : topic.lastPostAt || topic.createdAt;
+  const timePrefix = isNewestSort
+    ? '发布于'
+    : (topic.lastPostAt && replyCount > 0 ? '最后回复' : '发布于');
+
+  const allTags = Array.isArray(topic.tags) ? topic.tags : [];
+  const visibleTags = allTags.slice(0, 3);
+  const hiddenTagCount = Math.max(0, allTags.length - 3);
 
   return (
-    <div
+    <article
       className={cn(
-        'bg-card border border-border rounded-lg flex items-start gap-3 p-4 hover:bg-muted/60 transition-colors group relative',
-        isPinned && 'bg-primary/5! dark:bg-primary/10! ring-1 ring-primary/10'
+        'card-base relative flex items-start gap-3.5 px-4 py-3.5 hover:bg-muted/40 hover:border-border/80 transition-colors group',
+        isPinned && 'bg-primary/[0.03] dark:bg-primary/[0.08] border-primary/20'
       )}
     >
-      {/* 覆盖层链接：点击卡片跳转帖子详情 */}
-      <Link href={`/topic/${topic.id}`} className='absolute inset-0 z-0'>
-        <span className='sr-only'>查看帖子</span>
-      </Link>
-
-      {/* 用户头像：可独立点击跳转用户主页 */}
-      <Link href={`/users/${topic.username}`} className='relative z-10 shrink-0 mt-0.5 hover:opacity-80 transition'>
+      {/* 用户头像（z-10 保持独立可点） */}
+      <Link
+        href={`/users/${topic.username}`}
+        className="relative z-10 shrink-0 mt-0.5 hover:opacity-85 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-full"
+        aria-label={`查看 ${topic.userName || topic.username} 的主页`}
+      >
         <UserAvatar
           url={topic.userAvatar}
           name={topic.userName || topic.username}
-          size='sm'
+          size="sm"
           frameMetadata={topic.userAvatarFrame?.itemMetadata}
         />
       </Link>
 
-      <div className='flex-1 min-w-0 relative z-10 pointer-events-none'>
-        {/* 标题行：标记 + 标题 */}
-        <div className='flex items-center gap-2'>
+      {/* 主信息区 */}
+      <div className="flex-1 min-w-0">
+        {/* 标题行：徽章内联在标题流中，避免长标题换行后第二行缩进错位；标题链接拉伸覆盖整张卡片 */}
+        <h3 className="text-[15px] leading-snug wrap-break-word line-clamp-2">
           {isPinned && (
-            <span className='inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary shrink-0'>
-              <Pin className='w-3 h-3' />
-              置顶
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mr-1.5 rounded text-xs font-medium bg-primary/10 text-primary align-middle">
+              <Pin className="w-3 h-3" />
+              {topic.pinScope === 'category' ? '版块置顶' : '全站置顶'}
             </span>
           )}
           {topic.isClosed && (
-            <span className='inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground shrink-0'>
-              <Lock className='w-3 h-3' />
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mr-1.5 rounded text-xs font-medium bg-muted text-muted-foreground align-middle">
+              <Lock className="w-3 h-3" />
               已关闭
             </span>
           )}
+          {topic.acceptedPostId && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mr-1.5 rounded text-xs font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 align-middle">
+              <CheckCircle2 className="w-3 h-3" />
+              已解决
+            </span>
+          )}
+          {topic.unreadCount > 0 && (
+            <span className="inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded-full text-xs font-medium bg-primary/15 text-primary align-middle tabular-nums">
+              {topic.unreadCount} 条未读
+            </span>
+          )}
           {topic.approvalStatus === 'pending' && (
-            <Badge
-              variant='outline'
-              className='text-chart-5 border-chart-5 text-[10px] h-4 shrink-0'
-            >
+            <Badge variant="outline" className="text-chart-5 border-chart-5 text-xs mr-1.5 align-middle">
               待审核
             </Badge>
           )}
           {topic.approvalStatus === 'rejected' && (
-            <Badge
-              variant='outline'
-              className='text-destructive border-destructive text-[10px] h-4 shrink-0'
-            >
+            <Badge variant="outline" className="text-destructive border-destructive text-xs mr-1.5 align-middle">
               已拒绝
             </Badge>
           )}
-          <h3 className={cn(
-            'text-sm font-semibold text-foreground truncate group-hover:text-primary transition-colors',
-            isPinned && 'font-bold'
-          )}>
+          <Link
+            href={`/topic/${topic.id}`}
+            className={cn(
+              'font-semibold text-foreground visited:text-muted-foreground group-hover:text-primary transition-colors before:absolute before:inset-0 before:z-0 focus-visible:outline-none focus-visible:underline',
+              isPinned && 'font-bold'
+            )}
+          >
             {topic.title}
-          </h3>
-        </div>
+          </Link>
+        </h3>
 
-        {/* 元信息行：用户名 / 分类 / 时间 */}
-        <div className='flex items-center gap-2 mt-1 text-xs text-muted-foreground'>
+        {/* 元信息行：作者 · 版块（带色点） · 时间语义 · 标签 */}
+        <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-1.5 text-xs text-muted-foreground">
           <Link
             href={`/users/${topic.username}`}
-            className='text-foreground/70 font-medium hover:text-primary transition-colors pointer-events-auto'
+            className="relative z-10 text-foreground/80 font-medium hover:text-primary transition-colors truncate max-w-32"
           >
             {topic.userName || topic.username}
           </Link>
+
           {topic.categoryName && (
             <>
-              <span className='text-border/60'>/</span>
+              <span aria-hidden className="text-border">·</span>
               <Link
                 href={`/categories/${topic.categorySlug}`}
-                className='hover:text-primary transition-colors pointer-events-auto'
+                className="relative z-10 inline-flex items-center gap-1.5 hover:text-primary transition-colors"
               >
-                {topic.categoryName}
+                <span
+                  className="w-2 h-2 rounded-full shrink-0 bg-primary/60"
+                  style={topic.categoryColor ? { backgroundColor: topic.categoryColor } : undefined}
+                />
+                {topic.categoryIsPrivate && (
+                  <Lock className="w-3 h-3 text-muted-foreground shrink-0" title="私有版块" />
+                )}
+                <span className="truncate max-w-28">{topic.categoryName}</span>
               </Link>
             </>
           )}
-          <span className='text-border/60'>/</span>
-          <Time date={displayTime} fromNow className='text-[11px]' />
+
+          <span aria-hidden className="text-border">·</span>
+          <span className="inline-flex items-center gap-1">
+            <span>{timePrefix}</span>
+            <Time date={displayTime} fromNow />
+          </span>
+
+          {visibleTags.length > 0 && (
+            <div className="hidden sm:inline-flex items-center gap-1.5 ml-0.5">
+              {visibleTags.map((tag) => {
+                const tagSlug = typeof tag === 'string' ? tag : tag.slug;
+                const tagName = typeof tag === 'string' ? tag : tag.name;
+                return (
+                  <Link
+                    key={tagSlug || tagName}
+                    href={`/tags/${tagSlug}`}
+                    className="relative z-10 px-1.5 py-0.5 rounded bg-muted/70 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                  >
+                    #{tagName}
+                  </Link>
+                );
+              })}
+              {hiddenTagCount > 0 && (
+                <span className="text-muted-foreground tabular-nums">+{hiddenTagCount}</span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* 右侧统计 */}
-      <div className='flex items-center gap-3 text-xs text-muted-foreground shrink-0 pt-0.5'>
-        <span className='inline-flex items-center gap-0.5'>
-          <MessageSquare className='w-3 h-3' />
-          {replyCount}
+      {/* 右侧统计：固定宽度列纵向对齐 + 紧凑大数格式化 */}
+      <div className="flex items-center gap-3 text-xs text-muted-foreground tabular-nums shrink-0 pt-0.5">
+        <span className="inline-flex items-center gap-1 min-w-9 justify-end" title={`${replyCount} 条回复`}>
+          <MessageSquare className="w-3.5 h-3.5 opacity-75" />
+          {formatCompact(replyCount)}
         </span>
-        {topic.viewCount > 0 && (
-          <span className='hidden sm:inline-flex items-center gap-0.5'>
-            <Eye className='w-3 h-3' />
-            {topic.viewCount}
-          </span>
-        )}
+        <span className="hidden sm:inline-flex items-center gap-1 min-w-12 justify-end" title={`${viewCount} 次浏览`}>
+          <Eye className="w-3.5 h-3.5 opacity-75" />
+          {formatCompact(viewCount)}
+        </span>
       </div>
-    </div>
+    </article>
   );
 }

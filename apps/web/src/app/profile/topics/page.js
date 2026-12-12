@@ -10,40 +10,37 @@ export default function MyTopicsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  // 从 URL 获取当前 Tab，默认为 'created'
-  const currentTab = searchParams.get('tab') || 'created';
+  const rawTab = searchParams.get('tab');
+  const currentTab = rawTab === 'favorites' ? 'favorites' : 'created';
 
   const handleTabChange = (value) => {
-    const params = new URLSearchParams(searchParams);
+    const params = new URLSearchParams(searchParams.toString());
     if (value === 'created') {
       params.delete('tab');
     } else {
       params.set('tab', value);
     }
-    router.push(`/profile/topics?${params.toString()}`);
+    const query = params.toString();
+    router.push(query ? `/profile/topics?${query}` : '/profile/topics');
   };
 
   return (
-    <div className='space-y-4'>
+    <div>
       <PageHeader
-        title='我的话题'
-        description='查看发布和收藏的话题'
+        title="我的话题"
+        description="查看发布和收藏的话题"
       />
-      <Tabs
-        defaultValue='created'
-        value={currentTab}
-        onValueChange={handleTabChange}
-      >
-        <TabsList className='grid grid-cols-2 mb-2'>
-          <TabsTrigger value='created'>我的发布</TabsTrigger>
-          <TabsTrigger value='favorites'>我的收藏</TabsTrigger>
+      <Tabs value={currentTab} onValueChange={handleTabChange}>
+        <TabsList className="mb-3">
+          <TabsTrigger value="created">我的发布</TabsTrigger>
+          <TabsTrigger value="favorites">我的收藏</TabsTrigger>
         </TabsList>
 
-        <TabsContent value='created' className='mt-0'>
+        <TabsContent value="created" className="mt-0">
           <CreatedTopics />
         </TabsContent>
 
-        <TabsContent value='favorites' className='mt-0'>
+        <TabsContent value="favorites" className="mt-0">
           <FavoriteTopics />
         </TabsContent>
       </Tabs>

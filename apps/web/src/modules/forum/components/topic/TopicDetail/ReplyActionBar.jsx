@@ -1,5 +1,16 @@
 'use client';
 
+import {
+  Reply,
+  Loader2,
+  Coins,
+  MoreHorizontal,
+  Pencil,
+  Trash2,
+  Flag,
+  CheckCircle2,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -8,17 +19,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-  Reply,
-  Loader2,
-  ThumbsUp,
-  Coins,
-  MoreHorizontal,
-  Pencil,
-  Trash2,
-  Flag,
-} from 'lucide-react';
-import { toast } from 'sonner';
+import PostReactions from '@/modules/forum/components/topic/TopicDetail/PostReactions';
 
 /**
  * 回复操作栏：回复/点赞/打赏/更多菜单
@@ -67,12 +68,52 @@ export default function ReplyActionBar({
   onOpenReward,
   onOpenRewardList,
   onReport,
+  isAccepted = false,
+  canAcceptAnswer = false,
+  onToggleAcceptAnswer,
 }) {
   // 被封禁时所有写操作一律禁用（后端同样拦截），提示语与「回复不可交互」区分开
   const banTitle = '账号已被封禁，无法进行此操作';
 
   return (
-    <div className='flex items-center justify-end gap-2'>
+    <div className="flex items-center justify-between flex-wrap gap-2">
+      <PostReactions
+        postId={reply.id}
+        initialReactions={reply.reactions || []}
+        disabled={!canInteract}
+        like={{
+          count: reply.likeCount || 0,
+          isLiked: Boolean(reply.isLiked),
+          loading: likingPostIds.has(reply.id),
+          onToggle: () => {
+            if (!canInteract) {
+              toast.error('此回复暂时无法点赞');
+              return;
+            }
+            onToggleLike(reply.id, reply.isLiked);
+          },
+        }}
+      />
+
+      <div className="flex items-center gap-1 ml-auto">
+        {canAcceptAnswer && canInteract && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onToggleAcceptAnswer}
+            disabled={isBanned}
+            className={`h-8 px-2.5 gap-1.5 ${
+              isAccepted
+                ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20'
+                : 'text-muted-foreground hover:text-emerald-700 dark:hover:text-emerald-400 hover:bg-emerald-500/10'
+            }`}
+            title={isAccepted ? '取消最佳答案' : '采纳为最佳答案'}
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            <span className="text-xs hidden sm:inline">{isAccepted ? '已采纳' : '采纳'}</span>
+          </Button>
+        )}
+
       {/* 回复 */}
       <Button
         variant='ghost'
@@ -83,30 +124,10 @@ export default function ReplyActionBar({
           onReply();
         }}
         disabled={!canInteract || isBanned}
-        className='h-8 px-3 text-muted-foreground/70 hover:text-foreground hover:bg-muted/50 gap-1.5'
+        className='h-8 px-2.5 text-muted-foreground hover:text-foreground hover:bg-muted/50 gap-1.5'
         title={isBanned ? banTitle : canInteract ? '回复' : '此回复暂时无法回复'}
       >
         <Reply className='h-4 w-4' /><span className="text-xs">回复</span>
-      </Button>
-
-      {/* 点赞 */}
-      <Button
-        variant='ghost'
-        size='sm'
-        onClick={() => {
-          if (!canInteract) { toast.error('此回复暂时无法点赞'); return; }
-          onToggleLike(reply.id, reply.isLiked);
-        }}
-        disabled={!canInteract || likingPostIds.has(reply.id) || !isAuthenticated || isBanned}
-        title={isBanned ? banTitle : undefined}
-        className={`h-8 min-w-12 px-3 gap-1.5 ${reply.isLiked ? 'text-destructive hover:text-destructive/80 bg-destructive/5' : 'text-muted-foreground/70 hover:text-destructive hover:bg-destructive/5'}`}
-      >
-        {likingPostIds.has(reply.id) ? <Loader2 className='h-4 w-4 animate-spin' /> : (
-          <>
-            <ThumbsUp className={`h-4 w-4 ${reply.isLiked ? 'fill-current' : ''}`} />
-            <span className='text-xs'>{reply.likeCount > 0 ? reply.likeCount : '点赞'}</span>
-          </>
-        )}
       </Button>
 
       {/* 打赏（封禁时禁用而非隐藏：这个按钮同时承载打赏总额的公开展示） */}
@@ -171,6 +192,7 @@ export default function ReplyActionBar({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      </div>
     </div>
   );
 }

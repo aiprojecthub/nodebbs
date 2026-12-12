@@ -278,6 +278,25 @@ export class LedgerService {
   }
 
   /**
+   * 检查指定类型与关联 ID 的账本流水是否已存在（用于业务监听器的幂等保护）
+   * @param {{ type: string, referenceId: string|number }} params
+   * @returns {Promise<boolean>}
+   */
+  async hasTransaction({ type, referenceId }) {
+    const rows = await db
+      .select({ id: sysTransactions.id })
+      .from(sysTransactions)
+      .where(
+        and(
+          eq(sysTransactions.type, type),
+          eq(sysTransactions.referenceId, String(referenceId))
+        )
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  /**
    * 获取货币名称（带缓存）
    * @param {string} currencyCode - 货币代码，默认 DEFAULT_CURRENCY_CODE
    * @returns {Promise<string>} 货币名称
