@@ -163,8 +163,9 @@ function buildModifiersString(modifiers) {
 export function isLocalImage(url, basePath = '/uploads/') {
   if (!url) return false;
 
-  // SVG 不处理
-  if (url.endsWith('.svg')) return false;
+  // SVG / ICO 不走 IPX 栅格化处理（忽略大小写及 query/hash）
+  const pathname = url.split(/[?#]/, 1)[0];
+  if (/\.(?:svg|ico)$/i.test(pathname)) return false;
 
   // 相对路径且包含 basePath
   if (!url.startsWith('http://') && !url.startsWith('https://')) {
