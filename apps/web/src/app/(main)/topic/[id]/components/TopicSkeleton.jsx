@@ -24,8 +24,8 @@ export function TopicSkeleton() {
         </div>
 
         {/* 话题内容骨架 */}
-        <div className="content-card mb-5">
-          <div className="px-3 sm:px-6 py-4 sm:py-5 space-y-4">
+        <div className="card-base mb-5">
+          <div className="px-4 sm:px-6 py-4 sm:py-5 space-y-4">
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-2/3" />
@@ -41,28 +41,36 @@ export function TopicSkeleton() {
           </div>
         </div>
 
-        {/* 回复列表骨架 */}
-        <div className="space-y-4">
-          <div className="flex items-center px-1 sm:px-0">
+        {/* 回复列表骨架（统一卡片容器 + 分割线） */}
+        <div className="card-base">
+          <div className="flex items-center px-4 sm:px-6 py-3 border-b border-border/60 bg-muted/25 rounded-t-[calc(var(--radius)-1px)]">
             <Skeleton className="h-5 w-24" />
           </div>
 
-          {[1, 2, 3].map((i) => (
-            <div key={i} className="content-card p-3 sm:p-5 flex gap-3">
-              <Skeleton className="h-8 w-8 sm:h-10 sm:w-10 rounded-full shrink-0" />
-              <div className="flex-1 space-y-2 min-w-0">
-                <div className="flex justify-between items-start">
-                  <div className="space-y-1">
-                    <Skeleton className="h-4 w-24 sm:w-32" />
-                    <Skeleton className="h-3 w-16" />
+          <div className="divide-y divide-border/60">
+            {[1, 2, 3].map((i) => (
+              <div key={i} className="px-4 sm:px-6 py-4 sm:py-5">
+                <div className="flex items-start justify-between gap-3 mb-3">
+                  <div className="flex items-start gap-3">
+                    <Skeleton className="h-10 w-10 rounded-full shrink-0" />
+                    <div className="space-y-1.5 pt-0.5">
+                      <Skeleton className="h-4 w-24 sm:w-32" />
+                      <Skeleton className="h-3 w-16" />
+                    </div>
                   </div>
-                  <Skeleton className="h-4 w-8 sm:w-10" />
+                  <Skeleton className="h-4 w-8" />
                 </div>
-                <Skeleton className="h-4 w-full mt-2" />
-                <Skeleton className="h-4 w-2/3" />
+                <div className="pl-0 sm:pl-13 space-y-2.5">
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-2/3" />
+                  <div className="flex items-center justify-between pt-1">
+                    <Skeleton className="h-7 w-16 rounded-full" />
+                    <Skeleton className="h-7 w-20" />
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       </div>
 

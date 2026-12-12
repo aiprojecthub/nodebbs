@@ -446,7 +446,7 @@ html body[data-scroll-locked] {
   padding-right: 0 !important;
 }
 
-/* 帖子跳转高亮动画 */
+/* 帖子跳转高亮动画（省略 100% 关键帧，使动画自然过渡回元素原有底色，不覆盖最佳答案/审核状态底色） */
 .highlight-post {
   animation: highlight-fade 4s ease-out;
 }
@@ -454,9 +454,6 @@ html body[data-scroll-locked] {
 @keyframes highlight-fade {
   0% {
     background-color: oklch(0.769 0.188 70.08 / 0.2);
-  }
-  100% {
-    background-color: transparent;
   }
 }
 
@@ -468,9 +465,6 @@ html body[data-scroll-locked] {
 @keyframes highlight-fade-dark {
   0% {
     background-color: oklch(0.645 0.246 16.439 / 0.2);
-  }
-  100% {
-    background-color: transparent;
   }
 }
 

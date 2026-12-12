@@ -35,68 +35,68 @@ export default function ReplyHeader({
 
   return (
     <>
-    <div className='flex items-start justify-between gap-4'>
-      <div className='flex items-start gap-3'>
-        <Link href={`/users/${reply.username}`} className="shrink-0 mt-0.5">
-          <UserAvatar url={reply.userAvatar} name={reply.userName} size='md' frameMetadata={reply.userAvatarFrame?.itemMetadata} />
-        </Link>
-        <div className='flex flex-col gap-0.5 min-w-0'>
-          <div className='flex items-center gap-1.5 text-sm'>
-            <Link href={`/users/${reply.username}`} className='font-medium text-foreground hover:underline decoration-primary/50 underline-offset-4 truncate'>
-              {reply.userName || reply.userUsername}
-            </Link>
-            {(reply.userDisplayRoles?.length || reply.userDisplayRole) && (
-              <UserRoleBadge
-                user={{ displayRoles: reply.userDisplayRoles, displayRole: reply.userDisplayRole }}
-                max={2}
-                badgeClassName="px-1.5 h-4 text-[10px] font-normal rounded shrink-0"
-              />
-            )}
-            {reply.topicUserId === reply.userId && (
-              <Badge variant="secondary" className="px-1.5 h-5 text-xs font-normal bg-primary/10 text-primary border-0 rounded shrink-0">楼主</Badge>
-            )}
-            {isAccepted && (
-              <Badge variant="secondary" className="px-1.5 h-5 text-xs font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-0 rounded gap-1 shrink-0">
-                <CheckCircle2 className="h-3 w-3" />
-                最佳答案
-              </Badge>
-            )}
-          </div>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground flex-wrap leading-none">
-            <Time date={reply.createdAt} fromNow />
-            {reply.editedAt && (
-              <button
-                type="button"
-                onClick={() => setRevisionsOpen(true)}
-                className="inline-flex items-center gap-1 text-muted-foreground hover:text-primary transition-colors cursor-pointer"
-                title={`已编辑 ${reply.editCount || 1} 次，点击查看历史`}
-              >
-                <History className="h-3 w-3" />
-                已编辑
-              </button>
-            )}
-            {isPending && <Badge variant="outline" className="px-1.5 h-5 text-xs font-normal text-chart-5 border-chart-5/40 gap-1 rounded"><Clock className="h-3 w-3" /> 审核中</Badge>}
-            {isRejected && <Badge variant="outline" className="px-1.5 h-5 text-xs font-normal text-destructive border-destructive/40 gap-1 rounded"><AlertCircle className="h-3 w-3" /> 已拒绝</Badge>}
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0 flex-1">
+          <Link href={`/users/${reply.username}`} className="shrink-0 mt-0.5">
+            <UserAvatar url={reply.userAvatar} name={reply.userName} size="md" frameMetadata={reply.userAvatarFrame?.itemMetadata} />
+          </Link>
+          <div className="flex flex-col gap-1 min-w-0 flex-1">
+            <div className="flex items-center flex-wrap gap-x-1.5 gap-y-1 text-sm">
+              <Link href={`/users/${reply.username}`} className="font-medium text-foreground hover:underline decoration-primary/50 underline-offset-4 truncate max-w-full">
+                {reply.userName || reply.userUsername}
+              </Link>
+              {(reply.userDisplayRoles?.length || reply.userDisplayRole) && (
+                <UserRoleBadge
+                  user={{ displayRoles: reply.userDisplayRoles, displayRole: reply.userDisplayRole }}
+                  max={2}
+                  badgeClassName="px-1.5 h-5 text-xs font-normal rounded shrink-0"
+                />
+              )}
+              {reply.topicUserId === reply.userId && (
+                <Badge variant="secondary" className="px-1.5 h-5 text-xs font-normal bg-primary/10 text-primary border-0 rounded shrink-0">楼主</Badge>
+              )}
+              {isAccepted && (
+                <Badge variant="secondary" className="px-1.5 h-5 text-xs font-medium bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-0 rounded gap-1 shrink-0">
+                  <CheckCircle2 className="h-3 w-3" />
+                  最佳答案
+                </Badge>
+              )}
+            </div>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground flex-wrap leading-none">
+              <Time date={reply.createdAt} fromNow />
+              {reply.editedAt && (
+                <button
+                  type="button"
+                  onClick={() => setRevisionsOpen(true)}
+                  className="inline-flex items-center gap-1 text-muted-foreground hover:text-primary transition-colors cursor-pointer"
+                  title={`已编辑 ${reply.editCount || 1} 次，点击查看历史`}
+                >
+                  <History className="h-3 w-3" />
+                  已编辑
+                </button>
+              )}
+              {isPending && <Badge variant="outline" className="px-1.5 h-5 text-xs font-normal text-chart-5 border-chart-5/40 gap-1 rounded"><Clock className="h-3 w-3" /> 审核中</Badge>}
+              {isRejected && <Badge variant="outline" className="px-1.5 h-5 text-xs font-normal text-destructive border-destructive/40 gap-1 rounded"><AlertCircle className="h-3 w-3" /> 已拒绝</Badge>}
+            </div>
           </div>
         </div>
+        <div className="flex items-center shrink-0">
+          <CopyButton
+            value={`${origin}/topic/${topicId}#post-${reply.id}`}
+            className="h-8 px-2 text-xs sm:text-sm font-semibold text-muted-foreground/75 hover:text-primary hover:cursor-pointer font-mono tabular-nums hover:bg-muted/50 transition-colors"
+            variant="ghost"
+            onCopy={() => toast.success('链接已复制')}
+          >
+            {({ copied }) => (<><span className="sr-only">复制链接</span>{copied ? <Check className="h-4 w-4 text-primary" /> : <>#{reply.postNumber}</>}</>)}
+          </CopyButton>
+        </div>
       </div>
-      <div className="flex items-center">
-        <CopyButton
-          value={`${origin}/topic/${topicId}#post-${reply.id}`}
-          className="h-8 px-2 text-xs sm:text-sm font-semibold text-muted-foreground/75 hover:text-primary hover:cursor-pointer font-mono tabular-nums hover:bg-muted/50 transition-colors"
-          variant="ghost"
-          onCopy={() => toast.success('链接已复制')}
-        >
-          {({ copied }) => (<><span className="sr-only">复制链接</span>{copied ? <Check className="h-4 w-4 text-primary" /> : <>#{reply.postNumber}</>}</>)}
-        </CopyButton>
-      </div>
-    </div>
-    <PostRevisionsDialog
-      open={revisionsOpen}
-      onOpenChange={setRevisionsOpen}
-      postId={reply.id}
-      onRestored={onRestored}
-    />
+      <PostRevisionsDialog
+        open={revisionsOpen}
+        onOpenChange={setRevisionsOpen}
+        postId={reply.id}
+        onRestored={onRestored}
+      />
     </>
   );
 }

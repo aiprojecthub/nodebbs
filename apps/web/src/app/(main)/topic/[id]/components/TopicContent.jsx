@@ -55,10 +55,10 @@ export default function TopicContent() {
       {/* 话题内容 - 首帖 */}
       <div
         id={topic.firstPostId ? `post-${topic.firstPostId}` : undefined}
-        className="content-card mb-5 scroll-mt-32"
+        className="card-base mb-5 scroll-mt-32"
         data-post-number="1"
       >
-        <div className="px-3 sm:px-6 py-4 sm:py-5">
+        <div className="px-4 sm:px-6 py-4 sm:py-5">
           <TopicBody content={topic.content} />
 
           {/* <xl 屏内联标签 */}
@@ -81,7 +81,7 @@ export default function TopicContent() {
 
       {/* Q&A 最佳答案摘要卡片 */}
       {topic.acceptedPost && (
-        <div className="mb-5 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.04] p-4 space-y-2.5">
+        <div className="mb-5 rounded-lg border border-emerald-500/35 bg-emerald-500/[0.04] px-4 sm:px-6 py-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
               <CheckCircle2 className="w-4 h-4 shrink-0" />

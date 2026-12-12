@@ -1,6 +1,6 @@
 'use client';
 
-import { Reply, ChevronUp, ChevronDown, Loader2, AlertCircle, CornerUpLeft } from 'lucide-react';
+import { Quote, ChevronUp, ChevronDown, Loader2, AlertCircle, ArrowUp } from 'lucide-react';
 import MarkdownRender from '@/components/common/MarkdownRender';
 
 /**
@@ -38,7 +38,7 @@ export default function ReplyQuote({
           onClick={onToggle}
           className="text-xs text-muted-foreground flex items-center gap-1.5 bg-muted/40 px-3 py-1.5 rounded-md border border-border/60 max-w-full hover:bg-muted/70 hover:text-foreground transition-colors cursor-pointer"
         >
-          <Reply className="h-3 w-3 shrink-0 opacity-75" />
+          <Quote className="h-3 w-3 shrink-0 opacity-75" />
           <span className="shrink-0">回复</span>
           <span className="font-mono tabular-nums">#{reply.replyToPost.postNumber}</span>
           <span className="truncate max-w-37.5 sm:max-w-xs">
@@ -57,7 +57,7 @@ export default function ReplyQuote({
           aria-label={`跳转到 #${reply.replyToPost.postNumber} 楼`}
           className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors cursor-pointer shrink-0"
         >
-          <CornerUpLeft className="h-3.5 w-3.5" />
+          <ArrowUp className="h-3.5 w-3.5" />
         </button>
       </div>
       {quoteExpanded && (
