@@ -50,7 +50,7 @@ export default async function HomePage({ searchParams }) {
   const resolvedParams = await searchParams;
   const page = Math.max(1, parseInt(resolvedParams.p, 10) || 1);
   const sort = resolvedParams.sort || 'latest';
-  const LIMIT = 25;
+  const LIMIT = 50;
 
   const { title } = PAGE_OPTS[sort] || PAGE_OPTS.latest;
 
