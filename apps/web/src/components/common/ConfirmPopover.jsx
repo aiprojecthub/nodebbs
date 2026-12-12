@@ -1,12 +1,12 @@
 'use client';
 
-import { useState, useCallback, useEffect } from 'react';
-import { createPortal } from 'react-dom';
-import { Button } from '@/components/ui/button';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import { Loader2, AlertTriangle } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
@@ -70,7 +70,14 @@ function ConfirmPopoverContent({
 
 // ============= 全局状态管理（类似 sonner toast） =============
 let listeners = [];
-let memoryState = { open: false, position: { x: 0, y: 0 }, options: {}, resolve: null };
+let memoryState = {
+  id: 0,
+  open: false,
+  position: { x: 0, y: 0, width: 0, height: 0 },
+  triggerElement: null,
+  options: {},
+  resolve: null,
+};
 
 function dispatch(action) {
   memoryState = { ...memoryState, ...action };
@@ -84,6 +91,19 @@ function subscribe(listener) {
   };
 }
 
+function createVirtualRect(x, y, width = 0, height = 0) {
+  return {
+    x,
+    y,
+    width,
+    height,
+    top: y,
+    left: x,
+    right: x + width,
+    bottom: y + height,
+  };
+}
+
 /**
  * 查找持久存在的触发元素（自动检测回退机制）
  * 支持 Radix UI 的 DropdownMenu、Popover 等组件
@@ -91,10 +111,10 @@ function subscribe(listener) {
  */
 function findPersistentTrigger(element) {
   if (!element) return null;
-  
+
   // 检测 Radix Popper（DropdownMenu、Popover 等）
   const popperContent = element.closest('[data-radix-popper-content-wrapper]');
-  
+
   if (popperContent) {
     // 方法1：通过 aria-controls 找到触发器
     const popperId = popperContent.querySelector('[data-radix-menu-content]')?.id;
@@ -102,19 +122,19 @@ function findPersistentTrigger(element) {
       const trigger = document.querySelector(`[aria-controls="${popperId}"]`);
       if (trigger) return trigger;
     }
-    
+
     // 方法2：查找当前打开状态的触发器
     const openTrigger = document.querySelector('[data-state="open"][aria-haspopup="menu"]');
     if (openTrigger) return openTrigger;
   }
-  
+
   // 未检测到特殊场景，返回原元素
   return element;
 }
 
 /**
  * confirm - 函数式确认弹出层
- * 
+ *
  * @param {Event|null} event - 触发事件，用于定位弹出层
  * @param {Object} options - 配置选项
  * @param {HTMLElement} options.anchorElement - 可选，明确指定锚点元素（优先级最高）
@@ -123,11 +143,11 @@ function findPersistentTrigger(element) {
  * @param {string} options.confirmText - 确认按钮文本
  * @param {string} options.cancelText - 取消按钮文本
  * @param {'default'|'destructive'} options.variant - 样式变体
- * 
+ *
  * @example
  * // 基础用法（自动定位）
  * const confirmed = await confirm(e, { title: '确认删除' });
- * 
+ *
  * @example
  * // 指定锚点元素（推荐用于动态卸载的场景）
  * const buttonRef = useRef(null);
@@ -137,29 +157,48 @@ function findPersistentTrigger(element) {
  * });
  */
 export function confirm(event, options = {}) {
-  let x = 0, y = 0;
+  let position = { x: 0, y: 0, width: 0, height: 0 };
   let anchorElement = null;
-  
+
   // 优先级：anchorElement > 自动检测持久元素 > event.currentTarget
   if (options.anchorElement && options.anchorElement instanceof HTMLElement) {
     anchorElement = options.anchorElement;
   } else {
     anchorElement = findPersistentTrigger(event?.currentTarget);
   }
-  
+
   if (anchorElement) {
     const rect = anchorElement.getBoundingClientRect();
-    x = rect.left + rect.width / 2;
-    y = rect.top;
+    position = {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
   } else if (event?.clientX !== undefined) {
-    x = event.clientX;
-    y = event.clientY;
+    position = {
+      x: event.clientX,
+      y: event.clientY,
+      width: 0,
+      height: 0,
+    };
+  } else if (typeof window !== 'undefined') {
+    position = {
+      x: window.innerWidth / 2,
+      y: window.innerHeight / 2,
+      width: 0,
+      height: 0,
+    };
   }
 
   return new Promise((resolve) => {
+    if (memoryState.open && memoryState.resolve) {
+      memoryState.resolve(false);
+    }
     dispatch({
+      id: memoryState.id + 1,
       open: true,
-      position: { x, y },
+      position,
       triggerElement: anchorElement,
       options,
       resolve,
@@ -168,205 +207,105 @@ export function confirm(event, options = {}) {
 }
 
 // ============= Portal 组件（放在 layout 中渲染弹出层） =============
-import { useRef } from 'react';
-
+// 使用 Radix Popover (modal) + virtualRef，使其在 Dialog / Drawer 等 Radix 模态层内部
+// 自动接入同一个 DismissableLayer 与 FocusScope 栈，避免 pointer-events 锁死与焦点争夺。
 export function ConfirmPopoverPortal() {
   const [state, setState] = useState(memoryState);
   const [loading, setLoading] = useState(false);
-  const [mounted, setMounted] = useState(false);
-  const [safePosition, setSafePosition] = useState({ x: 0, y: 0 });
-  const popoverRef = useRef(null);
 
   useEffect(() => {
-    setMounted(true);
     return subscribe(setState);
   }, []);
 
-  // 计算位置的函数
-  const calculateAndSetPosition = useCallback(() => {
-    if (!state.open || !popoverRef.current) return;
-
-    let x, y;
-    const popoverWidth = popoverRef.current.offsetWidth || 288;
-    const popoverHeight = popoverRef.current.offsetHeight || 120;
-    const padding = 16; // 边缘安全距离
-
-    // 优先使用触发元素的实时位置
-    if (state.triggerElement && state.triggerElement.isConnected) {
-      const rect = state.triggerElement.getBoundingClientRect();
-      // 增加有效性校验：元素被隐藏时 rect 宽高为 0
-      if (rect.width > 0 && rect.height > 0) {
-        x = rect.left + rect.width / 2;
-        y = rect.top;
-      } else {
-        // 元素被隐藏，回退到初始位置
-        x = state.position.x;
-        y = state.position.y;
-      }
-    } else {
-      // 回退到存储的初始位置
-      x = state.position.x;
-      y = state.position.y;
-    }
-
-    // 水平边界检测
-    const minX = popoverWidth / 2 + padding;
-    const maxX = window.innerWidth - popoverWidth / 2 - padding;
-    x = Math.max(minX, Math.min(maxX, x));
-
-    // 垂直边界检测：如果上方空间不足，显示在下方
-    const spaceAbove = y - padding;
-    const showBelow = spaceAbove < popoverHeight;
-    
-    setSafePosition({ x, y, showBelow, popoverHeight });
-  }, [state.open, state.position, state.triggerElement]);
-
-  // 当状态变化时触发计算
+  // 每次打开新确认框时重置 loading，避免上一轮异步回调影响新弹窗
   useEffect(() => {
-    calculateAndSetPosition();
-  }, [calculateAndSetPosition]);
+    setLoading(false);
+  }, [state.id]);
 
-  // 焦点管理：实现真正的 focus trap 循环
-  useEffect(() => {
-    if (!state.open || !popoverRef.current) return;
-
-    const popoverElement = popoverRef.current;
-    
-    // 初始聚焦到取消按钮
-    const cancelButton = popoverElement.querySelector('button');
-    if (cancelButton) {
-      cancelButton.focus();
-    }
-
-    // Tab 循环焦点陷阱
-    const handleKeyDown = (e) => {
-      if (e.key !== 'Tab') return;
-      
-      const focusable = popoverElement.querySelectorAll('button:not([disabled])');
-      if (focusable.length === 0) return;
-      
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      
-      if (e.shiftKey && document.activeElement === first) {
-        // Shift+Tab 从第一个元素跳到最后一个
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        // Tab 从最后一个元素跳到第一个
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
-    // 监听焦点变化，当焦点移出 popover 时抢回焦点
-    // 仅在焦点移到 body 直接子元素或非 popover 内部时才抢回
-    const handleFocusIn = (e) => {
-      if (!popoverElement.contains(e.target)) {
-        // 检查是否是用户主动点击外部（此时应该关闭 popover 而非抢回焦点）
-        // 如果焦点移到了 body 或其他非交互元素，才抢回焦点
-        const cancelButton = popoverElement.querySelector('button');
-        if (cancelButton) {
-          cancelButton.focus();
+  const virtualAnchorRef = useMemo(() => {
+    const { triggerElement, position } = state;
+    const virtualElement = {
+      getBoundingClientRect() {
+        if (triggerElement && triggerElement.isConnected) {
+          const rect = triggerElement.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            return rect;
+          }
         }
-      }
+        return createVirtualRect(
+          position.x,
+          position.y,
+          position.width,
+          position.height,
+        );
+      },
     };
-
-    document.addEventListener('keydown', handleKeyDown, true);
-    document.addEventListener('focusin', handleFocusIn, true);
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown, true);
-      document.removeEventListener('focusin', handleFocusIn, true);
-    };
-  }, [state.open]);
-
-  // 监听滚动和 resizing 事件来更新位置
-  useEffect(() => {
-    if (state.open && state.triggerElement) {
-      window.addEventListener('scroll', calculateAndSetPosition, true);
-      window.addEventListener('resize', calculateAndSetPosition);
-      
-      // Request animation frame for smooth updates
-      let animationFrameId;
-      const tick = () => {
-        calculateAndSetPosition();
-        animationFrameId = requestAnimationFrame(tick);
-      };
-      // animationFrameId = requestAnimationFrame(tick); // Optional: if scroll events aren't frequent enough
-      
-      return () => {
-        window.removeEventListener('scroll', calculateAndSetPosition, true);
-        window.removeEventListener('resize', calculateAndSetPosition);
-        if (animationFrameId) cancelAnimationFrame(animationFrameId);
-      };
+    if (triggerElement && triggerElement.isConnected) {
+      virtualElement.contextElement = triggerElement;
     }
-  }, [state.open, state.triggerElement, calculateAndSetPosition]);
+    return { current: virtualElement };
+  }, [state.id, state.triggerElement, state.position]);
 
   const handleConfirm = useCallback(async () => {
-    if (loading) return;
-    
+    if (loading || !state.open) return;
+
+    const currentId = state.id;
+    const currentResolve = state.resolve;
     setLoading(true);
     try {
       if (state.options.onConfirm) {
         await state.options.onConfirm();
       }
-      state.resolve?.(true);
-      dispatch({ open: false });
+      // 仅当期间未被新的 confirm() 替换时才关闭弹窗，避免误关新确认框并悬空其 Promise
+      if (memoryState.id === currentId) {
+        currentResolve?.(true);
+        dispatch({ open: false, resolve: null });
+      }
     } catch (error) {
       console.error('ConfirmPopover onConfirm error:', error);
     } finally {
-      setLoading(false);
+      if (memoryState.id === currentId) {
+        setLoading(false);
+      }
     }
   }, [loading, state]);
 
   const handleCancel = useCallback(() => {
-    if (loading) return;
+    if (loading || !state.open) return;
     state.resolve?.(false);
-    dispatch({ open: false });
+    dispatch({ open: false, resolve: null });
   }, [loading, state]);
 
-  const handleKeyDown = useCallback((e) => {
-    if (e.key === 'Enter' && !loading) {
-      e.preventDefault();
-      handleConfirm();
-    } else if (e.key === 'Escape' && !loading) {
-      e.preventDefault();
-      handleCancel();
-    }
-  }, [handleConfirm, handleCancel, loading]);
+  const handleOpenChange = useCallback(
+    (open) => {
+      if (!open) {
+        handleCancel();
+      }
+    },
+    [handleCancel],
+  );
 
-  const handleBackdropClick = useCallback((e) => {
-    if (e.target === e.currentTarget && !loading) {
-      handleCancel();
-    }
-  }, [handleCancel, loading]);
-
-  if (!mounted || !state.open) return null;
-
-  // 使用计算好的 showBelow 值（基于 popoverHeight 动态计算）
-  const showBelow = safePosition.showBelow ?? false;
-
-  return createPortal(
-    <div 
-      className="fixed inset-0 z-50" 
-      onClick={handleBackdropClick}
-      onKeyDown={handleKeyDown}
-    >
-      <div
-        ref={popoverRef}
-        className={cn(
-          "absolute bg-popover text-popover-foreground rounded-md border p-4 shadow-lg w-72",
-          state.options?.className
-        )}
-        style={{
-          left: safePosition.x,
-          top: showBelow ? safePosition.y + 8 : safePosition.y,
-          transform: showBelow 
-            ? 'translate(-50%, 0)' 
-            : 'translate(-50%, calc(-100% - 8px))',
+  return (
+    <Popover open={state.open} onOpenChange={handleOpenChange} modal>
+      <PopoverAnchor virtualRef={virtualAnchorRef} />
+      <PopoverContent
+        side={state.options?.side || 'top'}
+        align={state.options?.align || 'center'}
+        sideOffset={state.options?.sideOffset ?? 8}
+        collisionPadding={16}
+        className={cn('z-60 w-72 p-4 shadow-lg', state.options?.className)}
+        onEscapeKeyDown={(e) => {
+          if (loading) e.preventDefault();
         }}
-        onClick={(e) => e.stopPropagation()}
+        onInteractOutside={(e) => {
+          if (loading) e.preventDefault();
+        }}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          if (state.triggerElement?.isConnected && !state.triggerElement.disabled) {
+            state.triggerElement.focus({ preventScroll: true });
+          }
+        }}
       >
         <ConfirmPopoverContent
           {...state.options}
@@ -374,16 +313,15 @@ export function ConfirmPopoverPortal() {
           onConfirm={handleConfirm}
           onCancel={handleCancel}
         />
-      </div>
-    </div>,
-    document.body
+      </PopoverContent>
+    </Popover>
   );
 }
 
 // ============= 组件式 API =============
 /**
  * ConfirmPopover - 确认弹出层组件（组件式）
- * 
+ *
  * @example
  * <ConfirmPopover title="确认删除" onConfirm={handleDelete}>
  *   <Button>删除</Button>
@@ -408,7 +346,7 @@ export function ConfirmPopover({
 
   const handleConfirm = useCallback(async () => {
     if (loading) return;
-    
+
     setLoading(true);
     try {
       await onConfirm?.();
@@ -425,7 +363,6 @@ export function ConfirmPopover({
     setOpen(false);
   }, [loading]);
 
-
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild disabled={disabled}>
@@ -435,7 +372,7 @@ export function ConfirmPopover({
         align={align}
         side={side}
         sideOffset={sideOffset}
-        className={cn('w-72 p-4', className)}
+        className={cn('z-60 w-72 p-4', className)}
       >
         <ConfirmPopoverContent
           title={title}

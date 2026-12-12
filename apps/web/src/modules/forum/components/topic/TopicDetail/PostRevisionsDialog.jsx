@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { History, RotateCcw, Loader2 } from 'lucide-react';
+import { History, RotateCcw, Loader2, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   Dialog,
@@ -72,11 +72,30 @@ export default function PostRevisionsDialog({ open, onOpenChange, postId, onRest
   const [loading, setLoading] = useState(false);
   const [revisions, setRevisions] = useState([]);
   const [canRestore, setCanRestore] = useState(false);
+  const [canDelete, setCanDelete] = useState(false);
+  const [maxRevisions, setMaxRevisions] = useState(5);
   const [restoringId, setRestoringId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const [clearing, setClearing] = useState(false);
+
+  const isBusy = Boolean(restoringId || deletingId || clearing);
 
   useEffect(() => {
-    if (!open || !postId) return;
+    if (!open || !postId) {
+      setRevisions([]);
+      setCanRestore(false);
+      setCanDelete(false);
+      setLoading(false);
+      setRestoringId(null);
+      setDeletingId(null);
+      setClearing(false);
+      return;
+    }
+
     let cancelled = false;
+    setRevisions([]);
+    setCanRestore(false);
+    setCanDelete(false);
     setLoading(true);
     postApi
       .getRevisions(postId)
@@ -84,6 +103,10 @@ export default function PostRevisionsDialog({ open, onOpenChange, postId, onRest
         if (cancelled) return;
         setRevisions(res?.items || []);
         setCanRestore(Boolean(res?.canRestore));
+        setCanDelete(Boolean(res?.canDelete));
+        if (res?.maxRevisions) {
+          setMaxRevisions(res.maxRevisions);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -100,17 +123,51 @@ export default function PostRevisionsDialog({ open, onOpenChange, postId, onRest
   }, [open, postId]);
 
   const handleRestore = async (rev) => {
-    if (restoringId) return;
+    if (isBusy) return;
     setRestoringId(rev.id);
     try {
-      await postApi.restoreRevision(postId, rev.id);
-      toast.success(`已回滚至版本 v${rev.version} 修改前的内容`);
+      const res = await postApi.restoreRevision(postId, rev.id);
+      toast.success(
+        res?.requiresApproval
+          ? res.message
+          : rev.version === 1
+            ? '已恢复至初始版本'
+            : `已恢复至 v${rev.version} 修改前的内容`,
+      );
       onOpenChange(false);
       onRestored?.();
     } catch (err) {
-      toast.error(err?.message || '回滚失败');
+      toast.error(err?.message || '恢复失败');
     } finally {
       setRestoringId(null);
+    }
+  };
+
+  const handleDelete = async (rev) => {
+    if (isBusy) return;
+    setDeletingId(rev.id);
+    try {
+      await postApi.deleteRevision(postId, rev.id);
+      setRevisions((prev) => prev.filter((item) => item.id !== rev.id));
+      toast.success(`已删除编辑历史 v${rev.version}`);
+    } catch (err) {
+      toast.error(err?.message || '删除编辑历史失败');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleClearAll = async () => {
+    if (isBusy) return;
+    setClearing(true);
+    try {
+      await postApi.clearRevisions(postId);
+      setRevisions([]);
+      toast.success('已清空该帖的编辑历史');
+    } catch (err) {
+      toast.error(err?.message || '清空编辑历史失败');
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -118,12 +175,41 @@ export default function PostRevisionsDialog({ open, onOpenChange, postId, onRest
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <History className="w-4 h-4 text-primary" />
-            编辑历史
-          </DialogTitle>
+          <div className="flex items-center justify-between gap-2 pr-6">
+            <DialogTitle className="flex items-center gap-2">
+              <History className="w-4 h-4 text-primary" />
+              编辑历史
+            </DialogTitle>
+            {canDelete && !loading && revisions.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
+                disabled={isBusy}
+                onClick={async (e) => {
+                  const ok = await confirm(e, {
+                    title: '确认清空全部编辑历史？',
+                    description: '清空后该帖的所有历史修改记录将被永久删除，无法找回，且操作会记入管理日志。',
+                    confirmText: '确认清空',
+                    variant: 'destructive',
+                  });
+                  if (ok) {
+                    handleClearAll();
+                  }
+                }}
+              >
+                {clearing ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3 h-3" />
+                )}
+                清空历史
+              </Button>
+            )}
+          </div>
           <DialogDescription>
-            查看该内容的历次修改对比（红色为删除内容，绿色为新增内容）。
+            查看该内容的历次修改对比（最多保留最近 {maxRevisions} 条记录；红色为删除内容，绿色为新增内容）。
           </DialogDescription>
         </DialogHeader>
 
@@ -165,31 +251,65 @@ export default function PostRevisionsDialog({ open, onOpenChange, postId, onRest
                       )}
                     </div>
 
-                    {canRestore && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2 text-xs"
-                        disabled={restoringId === rev.id}
-                        onClick={async (e) => {
-                          const ok = await confirm(e, {
-                            title: `确认回滚至 v${rev.version} 修改前的内容？`,
-                            description: '当前正文将被覆盖，系统会自动保留本次回滚前的版本快照。',
-                            confirmText: '确认回滚',
-                          });
-                          if (ok) {
-                            handleRestore(rev);
-                          }
-                        }}
-                      >
-                        {restoringId === rev.id ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <RotateCcw className="w-3 h-3" />
+                    {(canRestore || canDelete) && (
+                      <div className="flex items-center gap-1.5">
+                        {canRestore && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2 text-xs"
+                            disabled={isBusy}
+                            onClick={async (e) => {
+                              const ok = await confirm(e, {
+                                title:
+                                  rev.version === 1
+                                    ? '确认恢复至初始版本？'
+                                    : `确认恢复至 v${rev.version} 修改前的内容？`,
+                                description: '当前内容将被替换为此次修改前的版本，并自动保留当前内容的历史记录。',
+                                confirmText: '确认恢复',
+                              });
+                              if (ok) {
+                                handleRestore(rev);
+                              }
+                            }}
+                          >
+                            {restoringId === rev.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="w-3 h-3" />
+                            )}
+                            {rev.version === 1 ? '恢复至初始版本' : '恢复至修改前'}
+                          </Button>
                         )}
-                        回滚至此版本前
-                      </Button>
+                        {canDelete && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
+                            disabled={isBusy}
+                            onClick={async (e) => {
+                              const ok = await confirm(e, {
+                                title: `确认永久删除 v${rev.version} 的编辑历史？`,
+                                description: '删除后该条修改记录将被彻底清除且无法恢复，操作会记入管理日志。',
+                                confirmText: '确认删除',
+                                variant: 'destructive',
+                              });
+                              if (ok) {
+                                handleDelete(rev);
+                              }
+                            }}
+                          >
+                            {deletingId === rev.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3 h-3" />
+                            )}
+                            删除
+                          </Button>
+                        )}
+                      </div>
                     )}
                   </div>
 

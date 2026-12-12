@@ -12,6 +12,7 @@ import {
   drawDueLotteries,
 } from './services/lotteryService.js';
 import { cleanupExpiredDraftAttachments } from './services/attachmentService.js';
+import { cleanupExcessPostRevisions } from './services/revisionService.js';
 import { registerForumIntegrations } from './services/coreIntegrations.js';
 import { registerForumEconomyListeners } from './services/economyListeners.js';
 
@@ -41,6 +42,10 @@ async function forumModule(fastify, opts) {
     // 未绑话题的附件草稿超时回收，连同存储对象一起删，避免孤儿文件长期占空间
     fastify.cleanup.registerTask('expired-draft-attachments', () =>
       cleanupExpiredDraftAttachments(fastify.storage)
+    );
+    // 裁剪存量帖子超出单帖上限（5 条）的旧编辑历史，控制数据库体积
+    fastify.cleanup.registerTask('excess-post-revisions', () =>
+      cleanupExcessPostRevisions()
     );
     // 论坛内容（topics/posts）永久删除后，notifications 已无 FK 级联（schema 拆分时解除耦合），
     // 此任务清理指向已不存在内容的孤儿通知，替代原数据库级 ON DELETE CASCADE。

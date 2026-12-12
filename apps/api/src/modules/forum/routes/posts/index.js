@@ -6,6 +6,7 @@ import { createPaginator } from '#core/utils/pagination.js';
 import { userEnricher } from '#core/services/user/index.js';
 import { applyUserInfoVisibility, shouldHideUserInfo } from '#core/utils/visibility.js';
 import { EVENTS } from '#core/constants/events.js';
+import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '#core/constants/oplog.js';
 import {
   checkTopicVisibility,
   escapeLike,
@@ -15,6 +16,9 @@ import {
 } from '../../services/visibilityService.js';
 import { dispatchMentionNotifications } from '../../services/mentionService.js';
 import {
+  MAX_REVISIONS_PER_POST,
+  clearPostRevisions,
+  deletePostRevision,
   listPostRevisions,
   recordPostRevision,
   restorePostRevision,
@@ -1748,7 +1752,7 @@ export default async function postRoutes(fastify, options) {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
-    let revisions = await listPostRevisions(id, 50);
+    let revisions = await listPostRevisions(id);
 
     // 首帖历史版本同样执行 :::protected 脱敏（预查一次 hasReplied 复用，避免 N+1 查库）
     if (post.postNumber === 1 && revisions.length > 0) {
@@ -1792,15 +1796,17 @@ export default async function postRoutes(fastify, options) {
     return {
       items: revisions,
       canRestore: Boolean(canManage || isPostAuthor),
+      canDelete: Boolean(canManage),
+      maxRevisions: MAX_REVISIONS_PER_POST,
     };
   });
 
-  // 回滚帖子至指定历史版本（仅作者或版主/管理员）
+  // 恢复帖子至指定历史版本修改前的内容（仅作者或版主/管理员）
   fastify.post('/:id/revisions/:revisionId/restore', {
     preHandler: [fastify.authenticate],
     schema: {
       tags: ['posts'],
-      description: '回滚帖子到指定历史版本',
+      description: '恢复帖子至指定历史版本修改前的内容',
       security: [{ bearerAuth: [] }],
       params: {
         type: 'object',
@@ -1812,76 +1818,224 @@ export default async function postRoutes(fastify, options) {
       },
     },
   }, async (request, reply) => {
-    const { id, revisionId } = request.params;
-    const [post] = await db
-      .select({
-        id: posts.id,
-        topicId: posts.topicId,
-        userId: posts.userId,
-        postNumber: posts.postNumber,
-        approvalStatus: posts.approvalStatus,
-        isDeleted: posts.isDeleted,
-      })
-      .from(posts)
-      .where(eq(posts.id, id))
-      .limit(1);
-
-    if (!post || post.isDeleted) {
-      return reply.code(404).send({ error: '帖子不存在' });
-    }
-
-    const topicVis = await checkTopicVisibility({
-      topicId: post.topicId,
-      user: request.user,
-      permission: fastify.permission,
-    });
-    if (!topicVis.visible) {
-      return reply.code(404).send({ error: '帖子不存在' });
-    }
-
-    const canManage = await fastify.permission.can(request, 'dashboard.posts', {
-      categoryId: topicVis.topic.categoryId,
-    });
-    const isOwner = request.user.id === post.userId;
-    if (!canManage && !isOwner) {
-      return reply.code(403).send({ error: '没有权限回滚该帖子' });
-    }
-
-    if (topicVis.topic.isClosed && !canManage) {
-      return reply.code(403).send({ error: '话题已关闭，无法回滚帖子' });
-    }
-
-    // 与普通编辑一致：内容审核开启时，非管理者回滚需重新进入审核，防止绕过复审
-    const contentModerationEnabled = await fastify.settings.get('content_moderation_enabled');
-    const requiresReapproval = Boolean(
-      contentModerationEnabled &&
-        isOwner &&
-        !canManage &&
-        (post.approvalStatus === 'approved' || post.approvalStatus === 'rejected')
-    );
-
     try {
+      const { id, revisionId } = request.params;
+      const [post] = await db
+        .select({
+          id: posts.id,
+          topicId: posts.topicId,
+          userId: posts.userId,
+          postNumber: posts.postNumber,
+          approvalStatus: posts.approvalStatus,
+          isDeleted: posts.isDeleted,
+        })
+        .from(posts)
+        .where(eq(posts.id, id))
+        .limit(1);
+
+      if (!post || post.isDeleted) {
+        return reply.code(404).send({ error: '帖子不存在' });
+      }
+
+      const topicVis = await checkTopicVisibility({
+        topicId: post.topicId,
+        user: request.user,
+        permission: fastify.permission,
+      });
+      if (!topicVis.visible) {
+        return reply.code(404).send({ error: '帖子不存在' });
+      }
+
+      const canManage = await fastify.permission.can(request, 'dashboard.posts', {
+        categoryId: topicVis.topic.categoryId,
+      });
+      const isOwner = request.user.id === post.userId;
+      if (!canManage && !isOwner) {
+        return reply.code(403).send({ error: '没有权限恢复该帖子' });
+      }
+
+      if (topicVis.topic.isClosed && !canManage) {
+        return reply.code(403).send({ error: '话题已关闭，无法恢复帖子' });
+      }
+
+      // 与普通编辑一致：内容审核开启时，非管理者恢复需重新进入审核，防止绕过复审
+      const contentModerationEnabled = await fastify.settings.get('content_moderation_enabled');
+      const requiresReapproval = Boolean(
+        contentModerationEnabled &&
+          isOwner &&
+          !canManage &&
+          (post.approvalStatus === 'approved' || post.approvalStatus === 'rejected')
+      );
+
       const result = await restorePostRevision(id, revisionId, request.user.id, {
         nextApprovalStatus: requiresReapproval ? 'pending' : null,
       });
 
       if (requiresReapproval) {
         await fastify.moderation.submitForReview({
-          targetType: post.postNumber === 1 ? 'topic' : 'post',
+          targetType: post.postNumber === 1 ? OPLOG_TARGET_TYPES.TOPIC : OPLOG_TARGET_TYPES.POST,
           targetId: post.postNumber === 1 ? post.topicId : id,
           submittedBy: request.user.id,
           snapshot: {
             preview: result.post?.content ? result.post.content.slice(0, 200) : null,
             topicId: post.topicId,
-            reason: '历史版本回滚重审',
+            reason: '历史版本恢复重审',
           },
         });
       }
 
+      const baseMessage =
+        result.restoredVersion === 1 ? '已恢复至初始版本' : '已恢复至修改前的内容';
+
       return {
-        message: requiresReapproval ? '已回滚到选定版本，等待重新审核后公开' : '已回滚到选定版本',
+        message: requiresReapproval ? `${baseMessage}，等待重新审核后公开` : baseMessage,
         requiresApproval: requiresReapproval,
         ...result,
+      };
+    } catch (err) {
+      if (err.statusCode) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  // 辅助函数：校验帖子存在且当前用户具备对应分类的 dashboard.posts 管理权限
+  // 直接按帖子所属分类校验 dashboard.posts，避免仅具帖子管理权的版主受限于私有/待审话题的 dashboard.topics 权限
+  async function resolveManageablePost(request, postId, forbiddenMessage) {
+    const [post] = await db
+      .select({
+        id: posts.id,
+        topicId: posts.topicId,
+        postNumber: posts.postNumber,
+        isDeleted: posts.isDeleted,
+        topicTitle: topics.title,
+        categoryId: topics.categoryId,
+        topicIsDeleted: topics.isDeleted,
+      })
+      .from(posts)
+      .innerJoin(topics, eq(topics.id, posts.topicId))
+      .where(eq(posts.id, postId))
+      .limit(1);
+
+    if (!post || post.isDeleted || post.topicIsDeleted) {
+      throw Object.assign(new Error('帖子不存在'), { statusCode: 404 });
+    }
+
+    const canManage = await fastify.permission.can(request, 'dashboard.posts', {
+      categoryId: post.categoryId,
+    });
+    if (!canManage) {
+      throw Object.assign(new Error(forbiddenMessage), { statusCode: 403 });
+    }
+
+    return post;
+  }
+
+  // 辅助函数：构造编辑历史清理的操作日志目标信息（严禁写入被删除的敏感历史正文）
+  function buildRevisionOplogTarget(post) {
+    if (post.postNumber === 1) {
+      return {
+        targetType: OPLOG_TARGET_TYPES.TOPIC,
+        targetId: post.topicId,
+        targetLabel: post.topicTitle?.slice(0, 100) || null,
+      };
+    }
+    return {
+      targetType: OPLOG_TARGET_TYPES.POST,
+      targetId: post.id,
+      targetLabel: `#${post.postNumber} 楼`,
+    };
+  }
+
+  // 删除单条编辑历史（仅版主/管理员，用于彻底抹除含敏感或违规内容的历史快照）
+  fastify.delete('/:id/revisions/:revisionId', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['posts'],
+      description: '删除单条帖子编辑历史（需管理权限）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id', 'revisionId'],
+        properties: {
+          id: { type: 'number' },
+          revisionId: { type: 'number' },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { id, revisionId } = request.params;
+      const post = await resolveManageablePost(request, id, '没有权限删除编辑历史');
+      const deleted = await deletePostRevision(id, revisionId);
+
+      if (fastify.oplog) {
+        await fastify.oplog.add({
+          action: OPLOG_ACTIONS.DELETE_REVISION,
+          ...buildRevisionOplogTarget(post),
+          moderatorId: request.user.id,
+          reason: `删除了编辑历史 v${deleted.version}`,
+          metadata: {
+            postId: id,
+            revisionId: deleted.id,
+            version: deleted.version,
+          },
+          ip: request.ip,
+        });
+      }
+
+      return {
+        message: '已删除该条编辑历史',
+        deletedId: deleted.id,
+        version: deleted.version,
+      };
+    } catch (err) {
+      if (err.statusCode) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      throw err;
+    }
+  });
+
+  // 清空某帖子的全部编辑历史（仅版主/管理员）
+  fastify.delete('/:id/revisions', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['posts'],
+      description: '清空帖子全部编辑历史（需管理权限）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'number' },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { id } = request.params;
+      const post = await resolveManageablePost(request, id, '没有权限清空编辑历史');
+      const { deletedCount } = await clearPostRevisions(id);
+
+      if (deletedCount > 0 && fastify.oplog) {
+        await fastify.oplog.add({
+          action: OPLOG_ACTIONS.CLEAR_REVISIONS,
+          ...buildRevisionOplogTarget(post),
+          moderatorId: request.user.id,
+          reason: `清空了全部 ${deletedCount} 条编辑历史`,
+          metadata: {
+            postId: id,
+            deletedCount,
+          },
+          ip: request.ip,
+        });
+      }
+
+      return {
+        message: '已清空该帖的编辑历史',
+        deletedCount,
       };
     } catch (err) {
       if (err.statusCode) {

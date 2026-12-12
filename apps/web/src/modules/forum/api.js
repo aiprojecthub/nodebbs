@@ -201,9 +201,19 @@ export const postApi = {
     return apiClient.get(`/posts/${id}/revisions`);
   },
 
-  // 回滚帖子到指定历史版本
+  // 恢复帖子到指定历史版本修改前的内容
   async restoreRevision(id, revisionId) {
     return apiClient.post(`/posts/${id}/revisions/${revisionId}/restore`);
+  },
+
+  // 删除单条编辑历史（需管理权限）
+  async deleteRevision(id, revisionId) {
+    return apiClient.delete(`/posts/${id}/revisions/${revisionId}`);
+  },
+
+  // 清空该帖子的全部编辑历史（需管理权限）
+  async clearRevisions(id) {
+    return apiClient.delete(`/posts/${id}/revisions`);
   },
 
   // 切换帖子多态 Emoji 表情反应

@@ -21,6 +21,8 @@ export const OPLOG_ACTIONS = {
   REPORT_DISMISS: 'report_dismiss',
   OAUTH_LINK: 'oauth_link',
   OAUTH_UNLINK: 'oauth_unlink',
+  DELETE_REVISION: 'delete_revision',
+  CLEAR_REVISIONS: 'clear_revisions',
 };
 
 export const OPLOG_TARGET_TYPES = {

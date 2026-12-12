@@ -199,12 +199,14 @@ export function OperationLogs() {
                                   <span className='text-sm text-muted-foreground truncate'>
                                     「{log.targetInfo.content}」
                                   </span>
-                                  <Link
-                                    href={`/topic/${log.targetInfo.topicId}#post-${log.targetId}`}
-                                    className='text-primary hover:underline truncate'
-                                  >
-                                    ({log.targetInfo.topicTitle})
-                                  </Link>
+                                  {log.targetInfo.topicId && (
+                                    <Link
+                                      href={`/topic/${log.targetInfo.topicId}#post-${log.targetId}`}
+                                      className='text-primary hover:underline truncate'
+                                    >
+                                      ({log.targetInfo.topicTitle})
+                                    </Link>
+                                  )}
                                 </>
                               )}
                             {log.targetType === 'user' &&

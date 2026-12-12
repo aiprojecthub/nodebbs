@@ -254,6 +254,7 @@ export async function checkTopicVisibility({ topicId, user, permission, allowDel
   const [topic] = await db
     .select({
       id: topics.id,
+      title: topics.title,
       userId: topics.userId,
       categoryId: topics.categoryId,
       isDeleted: topics.isDeleted,

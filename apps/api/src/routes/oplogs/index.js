@@ -133,10 +133,11 @@ export default async function oplogsRoutes(fastify, options) {
             ...(log.targetType === 'post' && log.targetLabel ? { content: log.targetLabel } : {}),
           };
         } else if (log.targetLabel) {
-          // 对应业务模块未加载时，回退使用日志写入时的快照标签
+          // 目标已被硬删或对应业务模块未加载时，回退使用日志写入时的快照标签
           targetInfo = {
             label: log.targetLabel,
             title: log.targetLabel,
+            ...(log.targetType === 'post' ? { content: log.targetLabel } : {}),
           };
         }
       }

@@ -39,6 +39,12 @@ export const ACTION_VERB_LABELS = {
   report_dismiss: '驳回',
 };
 
+/** 特殊动宾结构的操作描述（仍保留 targetInfo 展示） */
+const CUSTOM_ACTION_FORMATTERS = {
+  delete_revision: (targetLabel) => `删除了${targetLabel}的编辑历史`,
+  clear_revisions: (targetLabel) => `清空了${targetLabel}的编辑历史`,
+};
+
 /** action → 颜色 class */
 export const ACTION_COLORS = {
   approve: 'text-green-600',
@@ -59,6 +65,8 @@ export const ACTION_COLORS = {
   report_dismiss: 'text-yellow-600',
   oauth_link: 'text-blue-600',
   oauth_unlink: 'text-yellow-600',
+  delete_revision: 'text-red-600',
+  clear_revisions: 'text-red-600',
 };
 
 /** 筛选下拉选项 */
@@ -82,6 +90,8 @@ export const ACTION_FILTER_OPTIONS = [
   { value: 'report_dismiss', label: '驳回举报' },
   { value: 'oauth_link', label: '关联三方账号' },
   { value: 'oauth_unlink', label: '解绑三方账号' },
+  { value: 'delete_revision', label: '删除编辑历史' },
+  { value: 'clear_revisions', label: '清空编辑历史' },
 ];
 
 /**
@@ -92,6 +102,9 @@ export function getActionDescription(action, targetType) {
   if (selfText) return selfText;
 
   const targetLabel = TARGET_TYPE_LABELS[targetType] || targetType;
+  const customFormatter = CUSTOM_ACTION_FORMATTERS[action];
+  if (customFormatter) return customFormatter(targetLabel);
+
   const verb = ACTION_VERB_LABELS[action] || action;
   return `${verb}了${targetLabel}`;
 }
