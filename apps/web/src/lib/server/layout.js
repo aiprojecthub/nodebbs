@@ -206,7 +206,7 @@ export function generateThemeScript() {
         const fontSizes = ${JSON.stringify(fontSizeClasses)};
 
         themes.forEach(theme => root.classList.remove(theme));
-        if (themeStyle && themeStyle !== 'default') {
+        if (themeStyle && themes.includes(themeStyle)) {
           root.classList.add(themeStyle);
         }
 

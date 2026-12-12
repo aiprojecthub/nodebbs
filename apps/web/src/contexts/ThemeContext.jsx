@@ -8,21 +8,31 @@ import {
   DEFAULT_THEME,
   DEFAULT_FONT_SIZE,
   STORAGE_KEYS,
+  resolveThemeStyle,
+  resolveFontSize,
 } from '@/config/theme.config';
 
 const ThemeContext = createContext(null);
 
 export function ThemeProvider({ children }) {
-  const [themeStyle, setThemeStyle] = useState(DEFAULT_THEME);
-  const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
+  const [themeStyle, setThemeStyleState] = useState(DEFAULT_THEME);
+  const [fontSize, setFontSizeState] = useState(DEFAULT_FONT_SIZE);
   const [mounted, setMounted] = useState(false);
 
-  // 从 localStorage 加载主题风格和字号
+  const setThemeStyle = (value) => {
+    setThemeStyleState(resolveThemeStyle(value));
+  };
+
+  const setFontSize = (value) => {
+    setFontSizeState(resolveFontSize(value));
+  };
+
+  // 从 localStorage 加载主题风格和字号（过滤非法值）
   useEffect(() => {
-    const savedTheme = localStorage.getItem(STORAGE_KEYS.THEME_STYLE) || DEFAULT_THEME;
-    const savedFontSize = localStorage.getItem(STORAGE_KEYS.FONT_SIZE) || DEFAULT_FONT_SIZE;
-    setThemeStyle(savedTheme);
-    setFontSize(savedFontSize);
+    const savedTheme = resolveThemeStyle(localStorage.getItem(STORAGE_KEYS.THEME_STYLE));
+    const savedFontSize = resolveFontSize(localStorage.getItem(STORAGE_KEYS.FONT_SIZE));
+    setThemeStyleState(savedTheme);
+    setFontSizeState(savedFontSize);
     setMounted(true);
   }, []);
 
