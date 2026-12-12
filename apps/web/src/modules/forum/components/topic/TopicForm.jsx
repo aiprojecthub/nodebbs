@@ -16,7 +16,7 @@ const MarkdownEditor = dynamic(
   { ssr: false }
 );
 
-// 话题编辑器工具栏（比默认多一个"回复可见"按钮）
+// 话题编辑器工具栏（低频与扩展插入项收纳在「+ 插入」菜单中）
 const TOPIC_TOOLBAR = [
   'heading', '|',
   'bold', 'italic', 'strike',
@@ -25,9 +25,11 @@ const TOPIC_TOOLBAR = [
   '|',
   'bulletList', 'orderedList', 'checklist',
   '|',
-  'horizontalRule',
-  '|',
-  'link', 'image', 'video', 'audio', 'table', 'protected', 'poll', 'lottery', 'attachment', 'emoji'
+  'link', 'image', 'emoji',
+  {
+    type: 'insert',
+    items: ['table', 'video', 'audio', 'horizontalRule', '|', 'protected', 'poll', 'lottery', 'attachment'],
+  },
 ];
 
 /**

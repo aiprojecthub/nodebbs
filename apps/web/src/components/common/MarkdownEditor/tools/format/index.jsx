@@ -77,9 +77,10 @@ export const HeadingTool = ({ editor, disabled }) => {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
+          type="button"
           variant="ghost"
           size="sm"
-          className="h-8 gap-1 px-2"
+          className="h-8 gap-0.5 px-1.5"
           disabled={disabled}
           title="标题"
         >

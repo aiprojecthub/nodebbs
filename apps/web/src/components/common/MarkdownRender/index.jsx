@@ -11,6 +11,7 @@ import remarkLottery from './plugins/remark-lottery';
 import remarkAttachment from './plugins/remark-attachment';
 import remarkProtected from './plugins/remark-protected';
 import remarkRestoreDirectives from './plugins/remark-restore-directives';
+import remarkMention from '@/components/common/MarkdownRender/plugins/remark-mention';
 import CodeBlock from './CodeBlock';
 import PollWidget from './components/PollWidget';
 import LotteryWidget from './components/LotteryWidget';
@@ -49,6 +50,7 @@ const REMARK_PLUGINS = [
   remarkEmoji,
   remarkProtected,
   remarkRestoreDirectives,
+  remarkMention,
 ];
 
 // 自定义组件映射（模块级常量，所有组件函数均为纯函数，不捕获外部变量）
@@ -132,6 +134,21 @@ const COMPONENTS = {
   'protected-hidden': ({ node, ...props }) => (
     <ProtectedHiddenBlock type={props['data-type']} />
   ),
+  // @mention 用户提及链接
+  mention: ({ node, ...props }) => {
+    const username = props['data-username'];
+    if (!username) return null;
+    return (
+      <Link
+        href={`/users/${encodeURIComponent(username)}`}
+        prefetch={false}
+        rel="nofollow"
+        className="not-prose font-medium text-primary bg-primary/10 hover:bg-primary/15 px-1 py-px rounded-sm transition-colors"
+      >
+        @{username}
+      </Link>
+    );
+  },
 };
 
 function MarkdownRender({ content }) {

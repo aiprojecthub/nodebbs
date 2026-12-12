@@ -1,12 +1,15 @@
-import { FormatTool, HeadingTool } from './format';
-import { LinkTool, VideoTool, AudioTool } from './media';
-import { TableTool } from './table';
-import { ImageTool } from './image';
-import { EmojiTool } from './emoji';
-import { ProtectedTool } from './protected';
-import { PollTool } from './poll';
-import { LotteryTool } from './lottery';
-import { AttachmentTool } from './attachment';
+import { FormatTool, HeadingTool } from '@/components/common/MarkdownEditor/tools/format';
+import { LinkTool, VideoTool, AudioTool } from '@/components/common/MarkdownEditor/tools/media';
+import { TableTool } from '@/components/common/MarkdownEditor/tools/table';
+import { ImageTool } from '@/components/common/MarkdownEditor/tools/image';
+import { EmojiTool } from '@/components/common/MarkdownEditor/tools/emoji';
+import { ProtectedTool } from '@/components/common/MarkdownEditor/tools/protected';
+import { PollTool } from '@/components/common/MarkdownEditor/tools/poll';
+import { LotteryTool } from '@/components/common/MarkdownEditor/tools/lottery';
+import { AttachmentTool } from '@/components/common/MarkdownEditor/tools/attachment';
+import { InsertMenu } from '@/components/common/MarkdownEditor/tools/insert';
+
+export { InsertMenu };
 
 // 工具注册表
 export const ToolRegistry = {

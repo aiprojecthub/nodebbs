@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import ProtectedDialog from './ProtectedDialog';
+import { useControllableOpen } from '@/components/common/MarkdownEditor/hooks/useControllableOpen';
+import ProtectedDialog from '@/components/common/MarkdownEditor/tools/protected/ProtectedDialog';
 
 /**
  * 构造 :::protected 块
@@ -18,14 +19,21 @@ function buildProtectedBlock(content) {
   return `:::protected{type="reply"}\n${body}\n:::\n`;
 }
 
-export function ProtectedTool({ editor, disabled }) {
-  const [open, setOpen] = useState(false);
+export function ProtectedTool({ editor, disabled, open: controlledOpen, onOpenChange: controlledOnOpenChange }) {
+  const { open, setOpen, isControlled } = useControllableOpen(controlledOpen, controlledOnOpenChange);
   const [initialContent, setInitialContent] = useState('');
   const pendingBlockRef = useRef(null);
+  const { getSelection } = editor;
+
+  useEffect(() => {
+    if (isControlled && controlledOpen) {
+      setInitialContent(getSelection());
+    }
+  }, [isControlled, controlledOpen, getSelection]);
 
   // 打开时把当前选区带入弹窗，确认后整体替换该选区
   const handleOpen = () => {
-    setInitialContent(editor.getSelection());
+    setInitialContent(getSelection());
     setOpen(true);
   };
 
@@ -49,17 +57,19 @@ export function ProtectedTool({ editor, disabled }) {
 
   return (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="h-8 w-8"
-        onClick={handleOpen}
-        disabled={disabled}
-        title="回复可见"
-      >
-        <ShieldCheck className="h-4 w-4" />
-      </Button>
+      {!isControlled && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={handleOpen}
+          disabled={disabled}
+          title="回复可见"
+        >
+          <ShieldCheck className="h-4 w-4" />
+        </Button>
+      )}
       <ProtectedDialog
         open={open}
         onOpenChange={setOpen}

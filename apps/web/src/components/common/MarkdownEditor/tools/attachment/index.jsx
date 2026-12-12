@@ -1,18 +1,21 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useRef } from 'react';
 import { Paperclip } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useControllableOpen } from '@/components/common/MarkdownEditor/hooks/useControllableOpen';
 import AttachmentDialog from '@/modules/forum/components/topic/AttachmentDialog';
 import { usePermission } from '@/hooks/usePermission';
 
-export function AttachmentTool({ editor, disabled, config }) {
+export const ATTACHMENT_TOOL_PERMISSION = 'upload.attachments';
+
+export function AttachmentTool({ editor, disabled, config, open: controlledOpen, onOpenChange: controlledOnOpenChange }) {
   const { hasPermission } = usePermission();
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, isControlled } = useControllableOpen(controlledOpen, controlledOnOpenChange);
   const pendingIdRef = useRef(null);
 
   // 无上传附件权限时不显示按钮
-  if (!hasPermission('upload.attachments')) {
+  if (!hasPermission(ATTACHMENT_TOOL_PERMISSION)) {
     return null;
   }
 
@@ -34,17 +37,19 @@ export function AttachmentTool({ editor, disabled, config }) {
 
   return (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="h-8 w-8"
-        onClick={() => setOpen(true)}
-        disabled={disabled}
-        title="插入附件"
-      >
-        <Paperclip className="h-4 w-4" />
-      </Button>
+      {!isControlled && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={() => setOpen(true)}
+          disabled={disabled}
+          title="插入附件"
+        >
+          <Paperclip className="h-4 w-4" />
+        </Button>
+      )}
       <AttachmentDialog
         open={open}
         onOpenChange={setOpen}

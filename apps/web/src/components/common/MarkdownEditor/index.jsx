@@ -1,9 +1,8 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import {
   Eye,
-  Code2,
   Columns2,
   Type,
   Terminal,
@@ -17,14 +16,20 @@ import {
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import UserAvatar from '@/components/user/UserAvatar';
 import MarkdownRender from '@/components/common/MarkdownRender';
 import { apiClient } from '@/lib/api';
-import { useEditorCore } from './hooks/useEditorCore';
-import { ToolRegistry } from './tools';
-import { useImageUpload } from './tools/image/useImageUpload';
+import { useEditorCore } from '@/components/common/MarkdownEditor/hooks/useEditorCore';
+import { ToolRegistry, InsertMenu } from '@/components/common/MarkdownEditor/tools';
+import { useImageUpload } from '@/components/common/MarkdownEditor/tools/image/useImageUpload';
+import { getTriggerMenuPosition } from '@/components/common/MarkdownEditor/utils/getCaretCoordinates';
 
-// 默认工具栏配置
+// 默认工具栏配置（低频插入项收纳在「+ 插入」菜单中）
 const DEFAULT_TOOLBAR = [
   'heading', '|',
   'bold', 'italic', 'strike',
@@ -33,10 +38,20 @@ const DEFAULT_TOOLBAR = [
   '|',
   'bulletList', 'orderedList', 'checklist',
   '|',
-  'horizontalRule',
-  '|',
-  'link', 'image', 'video', 'audio', 'table', 'emoji',
+  'link', 'image', 'emoji',
+  { type: 'insert', items: ['table', 'video', 'audio', 'horizontalRule'] },
 ];
+
+/**
+ * 判断工具栏（含分组下拉菜单内）是否启用了指定工具
+ */
+function hasToolbarItem(toolbar, id) {
+  return toolbar.some((item) => {
+    if (typeof item === 'string') return item === id;
+    if (item && Array.isArray(item.items)) return item.items.includes(id);
+    return false;
+  });
+}
 
 const SLASH_COMMANDS = [
   { id: 'code', label: '代码块', hint: '/code', icon: Terminal, snippet: '```js\n\n```', caretOffset: 6 },
@@ -100,6 +115,7 @@ export default function MarkdownEditor({
   const [activeIndex, setActiveIndex] = useState(0);
   const [mentionUsers, setMentionUsers] = useState([]);
   const [mentionLoading, setMentionLoading] = useState(false);
+  const [menuPosition, setMenuPosition] = useState(null);
 
   const editorCore = useEditorCore(onChange, textareaRef);
 
@@ -151,13 +167,44 @@ export default function MarkdownEditor({
 
   const filteredSlashCommands = trigger?.type === 'slash'
     ? SLASH_COMMANDS.filter((cmd) => {
-        if (cmd.id === 'protected' && !toolbar.includes('protected')) return false;
+        if (cmd.id === 'protected' && !hasToolbarItem(toolbar, 'protected')) return false;
         return !trigger.query || cmd.id.includes(trigger.query) || cmd.label.includes(trigger.query);
       })
     : [];
 
   const menuItems = trigger?.type === 'mention' ? mentionUsers : filteredSlashCommands;
   const showMenu = Boolean(trigger && !disabled && (trigger.type === 'mention' ? (mentionLoading || mentionUsers.length > 0) : filteredSlashCommands.length > 0));
+
+  // 根据触发字符（@ / /）在 textarea 内的真实光标坐标定位弹层
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!showMenu || !trigger || !textarea) {
+      setMenuPosition(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      setMenuPosition(getTriggerMenuPosition(textarea, trigger.start));
+    };
+
+    updatePosition();
+    textarea.addEventListener('scroll', updatePosition, { passive: true });
+    window.addEventListener('scroll', updatePosition, { capture: true, passive: true });
+    window.addEventListener('resize', updatePosition);
+
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(updatePosition);
+      resizeObserver.observe(textarea);
+    }
+
+    return () => {
+      textarea.removeEventListener('scroll', updatePosition);
+      window.removeEventListener('scroll', updatePosition, { capture: true });
+      window.removeEventListener('resize', updatePosition);
+      resizeObserver?.disconnect();
+    };
+  }, [showMenu, trigger?.start, trigger?.type, value, viewMode]);
 
   const applyMentionSelection = useCallback((user) => {
     if (!trigger) return;
@@ -246,15 +293,39 @@ export default function MarkdownEditor({
   const isPreviewOnly = viewMode === 'preview';
   const isSplit = viewMode === 'split';
 
+  const toolConfig = {
+    onUpload,
+    uploadType,
+    textareaRef,
+    onChange,
+    topicId,
+  };
+
+  const toggleViewMode = (mode) => {
+    setViewMode((prev) => (prev === mode ? 'edit' : mode));
+  };
+
   return (
     <div className={cn('flex flex-col', className)}>
       {/* 工具栏 */}
       {showToolbar && (
-        <div className="flex items-center justify-between gap-2 p-2 border border-b-0 rounded-t-lg bg-muted/30 flex-wrap">
-          <div className="flex items-center gap-1 flex-wrap">
+        <div className="flex items-start justify-between gap-1.5 px-2 py-1.5 border border-b-0 rounded-t-lg bg-muted/30">
+          <div className="flex flex-1 min-w-0 items-center gap-0.5 flex-wrap">
             {toolbar.map((item, index) => {
               if (item === '|') {
-                return <div key={index} className="w-px h-6 bg-border mx-1" />;
+                return <div key={index} className="w-px h-5 bg-border mx-0.5" />;
+              }
+
+              if (item && typeof item === 'object' && item.type === 'insert') {
+                return (
+                  <InsertMenu
+                    key={`insert-${index}`}
+                    items={item.items}
+                    editor={editorCore}
+                    disabled={isPreviewOnly || disabled}
+                    config={toolConfig}
+                  />
+                );
               }
 
               const ToolComponent = ToolRegistry[item];
@@ -265,56 +336,63 @@ export default function MarkdownEditor({
                   key={item}
                   editor={editorCore}
                   disabled={isPreviewOnly || disabled}
-                  config={{
-                    onUpload,
-                    uploadType,
-                    textareaRef,
-                    onChange,
-                    topicId,
-                  }}
+                  config={toolConfig}
                 />
               );
             })}
           </div>
 
-          {/* 三态视图切换：源码 / 分屏 / 预览 */}
+          {/* 双图标视图开关：分屏 / 预览（再次点击退回源码编辑） */}
           <div className="flex items-center gap-0.5 bg-muted/70 p-0.5 rounded-md shrink-0">
-            <Button
-              type="button"
-              variant={viewMode === 'edit' ? 'secondary' : 'ghost'}
-              size="sm"
-              onClick={() => setViewMode('edit')}
-              className="h-7 px-2 gap-1 text-xs"
-              disabled={disabled}
-              title="源码编辑"
-            >
-              <Code2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">源码</span>
-            </Button>
-            <Button
-              type="button"
-              variant={viewMode === 'split' ? 'secondary' : 'ghost'}
-              size="sm"
-              onClick={() => setViewMode('split')}
-              className="hidden md:inline-flex h-7 px-2 gap-1 text-xs"
-              disabled={disabled}
-              title="左右分屏实时预览"
-            >
-              <Columns2 className="h-3.5 w-3.5" />
-              <span>分屏</span>
-            </Button>
-            <Button
-              type="button"
-              variant={viewMode === 'preview' ? 'secondary' : 'ghost'}
-              size="sm"
-              onClick={() => setViewMode('preview')}
-              className="h-7 px-2 gap-1 text-xs"
-              disabled={disabled}
-              title="纯预览模式"
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">预览</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => toggleViewMode('split')}
+                  className={cn(
+                    'hidden md:inline-flex h-7 w-7',
+                    isSplit
+                      ? 'bg-background text-foreground shadow-xs hover:bg-background'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                  disabled={disabled}
+                  aria-pressed={isSplit}
+                  aria-label={isSplit ? '退出分屏预览' : '左右分屏预览'}
+                >
+                  <Columns2 className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {isSplit ? '退出分屏预览' : '左右分屏预览'}
+              </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => toggleViewMode('preview')}
+                  className={cn(
+                    'h-7 w-7',
+                    isPreviewOnly
+                      ? 'bg-background text-foreground shadow-xs hover:bg-background'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                  disabled={disabled}
+                  aria-pressed={isPreviewOnly}
+                  aria-label={isPreviewOnly ? '退出预览' : '纯预览模式'}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {isPreviewOnly ? '退出预览' : '纯预览模式'}
+              </TooltipContent>
+            </Tooltip>
           </div>
         </div>
       )}
@@ -374,11 +452,12 @@ export default function MarkdownEditor({
               />
 
               {/* @mention 与 /slash 快捷弹层 */}
-              {showMenu && (
+              {showMenu && menuPosition && (
                 <div
                   role="listbox"
                   aria-label={trigger.type === 'mention' ? '提及用户建议' : '快捷命令'}
-                  className="absolute left-3 bottom-3 z-30 w-64 max-h-60 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-lg p-1"
+                  style={menuPosition}
+                  className="absolute z-30 w-64 max-w-[calc(100%-1rem)] max-h-60 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-lg p-1"
                 >
                   <div className="px-2 py-1 text-xs font-medium text-muted-foreground border-b border-border/50 mb-1">
                     {trigger.type === 'mention' ? '提及成员（↑↓ 选择，Enter 插入）' : '快捷插入（↑↓ 选择，Enter 插入）'}

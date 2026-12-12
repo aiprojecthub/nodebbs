@@ -1,18 +1,21 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useRef } from 'react';
 import { BarChart3 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useControllableOpen } from '@/components/common/MarkdownEditor/hooks/useControllableOpen';
 import PollDialog from '@/modules/forum/components/topic/PollDialog';
 import { usePermission } from '@/hooks/usePermission';
 
-export function PollTool({ editor, disabled, config }) {
+export const POLL_TOOL_PERMISSION = 'topic.poll.create';
+
+export function PollTool({ editor, disabled, config, open: controlledOpen, onOpenChange: controlledOnOpenChange }) {
   const { hasPermission } = usePermission();
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, isControlled } = useControllableOpen(controlledOpen, controlledOnOpenChange);
   const pendingIdRef = useRef(null);
 
   // 无创建投票权限时不显示按钮
-  if (!hasPermission('topic.poll.create')) {
+  if (!hasPermission(POLL_TOOL_PERMISSION)) {
     return null;
   }
 
@@ -33,17 +36,19 @@ export function PollTool({ editor, disabled, config }) {
 
   return (
     <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="h-8 w-8"
-        onClick={() => setOpen(true)}
-        disabled={disabled}
-        title="插入投票"
-      >
-        <BarChart3 className="h-4 w-4" />
-      </Button>
+      {!isControlled && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8"
+          onClick={() => setOpen(true)}
+          disabled={disabled}
+          title="插入投票"
+        >
+          <BarChart3 className="h-4 w-4" />
+        </Button>
+      )}
       <PollDialog
         open={open}
         onOpenChange={setOpen}
