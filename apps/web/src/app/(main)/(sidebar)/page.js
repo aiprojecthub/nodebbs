@@ -1,4 +1,4 @@
-import { getTopicsData } from '@/modules/forum/server';
+import { getTopicsData, getFeaturedCategoriesData } from '@/modules/forum/server';
 import { getSiteInfo } from '@/lib/server/layout';
 import { HomeView } from '@/modules/forum/ui';
 
@@ -50,25 +50,27 @@ export default async function HomePage({ searchParams }) {
   const resolvedParams = await searchParams;
   const page = Math.max(1, parseInt(resolvedParams.p, 10) || 1);
   const sort = resolvedParams.sort || 'latest';
-  const LIMIT = 50;
+  const LIMIT = 25;
 
-  const { title, description } = PAGE_OPTS[sort] || PAGE_OPTS.latest;
+  const { title } = PAGE_OPTS[sort] || PAGE_OPTS.latest;
 
-  const data = await getTopicsData({
-    page,
-    sort,
-    limit: LIMIT,
-  });
+  const [data, featuredCategories] = await Promise.all([
+    getTopicsData({
+      page,
+      sort,
+      limit: LIMIT,
+    }),
+    getFeaturedCategoriesData(),
+  ]);
 
   const totalPages = Math.ceil(data.total / LIMIT);
-
 
   return (
     <HomeView
       title={title}
-      description={description}
       sort={sort}
       data={data}
+      featuredCategories={featuredCategories}
       page={page}
       totalPages={totalPages}
       limit={LIMIT}

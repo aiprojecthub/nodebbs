@@ -6,7 +6,7 @@ import { MessageSquarePlus } from 'lucide-react';
 import Link from '@/components/common/Link';
 import { Button } from '@/components/ui/button';
 import { Pager } from '@/components/common/Pagination';
-import TopicCard from './TopicCard';
+import TopicCard from '@/modules/forum/ui/components/TopicCard';
 
 export default function TopicFeed({
   topics,
@@ -54,7 +54,7 @@ export default function TopicFeed({
 
   return (
     <>
-      <div className="flex flex-col gap-2.5">
+      <div className="card-base overflow-hidden divide-y divide-border/60">
         {topics.map((topic, index) => (
           <Fragment key={topic.id}>
             <TopicCard topic={topic} sort={sort} />

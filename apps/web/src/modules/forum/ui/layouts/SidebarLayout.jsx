@@ -1,11 +1,14 @@
 import { Suspense } from 'react';
-import { getStatsData } from '@/modules/forum/server';
+import { getStatsData, getTagsData } from '@/modules/forum/server';
 import { AdSlot } from '@/extensions/ads/components';
-import RightSidebar from '../components/RightSidebar';
+import RightSidebar from '@/modules/forum/ui/components/RightSidebar';
 
 async function RightSidebarContent() {
-  const stats = await getStatsData();
-  return <RightSidebar stats={stats} />;
+  const [stats, hotTags] = await Promise.all([
+    getStatsData(),
+    getTagsData({ limit: 10 }),
+  ]);
+  return <RightSidebar stats={stats} hotTags={hotTags} />;
 }
 
 function RightSidebarSkeleton() {
@@ -15,6 +18,14 @@ function RightSidebarSkeleton() {
         <div className="h-4 w-20 rounded bg-muted" />
         <div className="h-3 w-full rounded bg-muted" />
         <div className="h-3 w-4/5 rounded bg-muted" />
+      </div>
+      <div className="card-base p-4 space-y-3">
+        <div className="h-4 w-20 rounded bg-muted" />
+        <div className="flex flex-wrap gap-1.5">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div key={idx} className="h-6 w-14 rounded-md bg-muted" />
+          ))}
+        </div>
       </div>
       <div className="card-base p-4 space-y-3">
         <div className="h-4 w-20 rounded bg-muted" />
@@ -33,11 +44,11 @@ function RightSidebarSkeleton() {
 
 /**
  * SidebarLayout（服务端组件）
- * 负责右栏(stats/关于社区) + 主体横幅广告。
+ * 负责右栏(未登录引导 / 关于社区 / 热门标签 / 社区数据) + 主体横幅广告。
  * 列表型 View(Home/Category/Categories/Tags/Tag/Rank) 通过它接入默认右栏。
  * 详情/特殊 View(Topic/User/Search) 自行布局，不走本 layout。
  * 右栏在 xl(1280px+) 显示，保证 lg(1024px) 笔电端主列表拥有充裕阅读宽度。
- * stats 通过 Suspense 流式加载，避免阻塞路由组 layout 切换时的即时渲染。
+ * 右栏数据通过 Suspense 并行流式加载，避免阻塞路由组 layout 切换时的即时渲染。
  */
 export default function SidebarLayout({ children }) {
   return (

@@ -1,11 +1,13 @@
 'use client';
 
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { MessageSquare, Eye, Pin, Lock, CheckCircle2 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import UserAvatar from '@/components/user/UserAvatar';
 import Time from '@/components/common/Time';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { getImageUrl, IMAGE_PRESETS, filterValidThumbnails } from '@/utils/image';
 
 function formatCompact(num) {
   const n = Number(num) || 0;
@@ -31,11 +33,37 @@ export default function TopicCard({ topic, sort = 'latest' }) {
   const visibleTags = allTags.slice(0, 3);
   const hiddenTagCount = Math.max(0, allTags.length - 3);
 
+  const validThumbnails = useMemo(() => filterValidThumbnails(topic.images), [topic.images]);
+  const thumbListKey = validThumbnails.join('\n');
+  const [thumbIdx, setThumbIdx] = useState(0);
+  const thumbImgRef = useRef(null);
+
+  useEffect(() => {
+    setThumbIdx(0);
+  }, [thumbListKey]);
+
+  const activeThumb = validThumbnails[thumbIdx] || null;
+  // 仅对站内相对 /uploads/ 路径套用 IPX 3:2 缩略预设，确保 SSR 与客户端 src 严格一致（无 hydration mismatch）
+  const thumbSrc = activeThumb
+    ? activeThumb.startsWith('/uploads/')
+      ? getImageUrl(activeThumb, IMAGE_PRESETS.thumbnail.card)
+      : activeThumb
+    : null;
+  const extraImageCount = Math.max(0, validThumbnails.length - 1 - thumbIdx);
+
+  // 兜底捕获 SSR 首屏在 React 水合完成前即加载失败的图片，避免残留裂图图标
+  useEffect(() => {
+    const img = thumbImgRef.current;
+    if (img && img.complete && img.naturalWidth === 0) {
+      setThumbIdx((prev) => prev + 1);
+    }
+  }, [thumbSrc]);
+
   return (
     <article
       className={cn(
-        'card-base relative flex items-start gap-3.5 px-4 py-3.5 hover:bg-muted/40 hover:border-border/80 transition-colors group',
-        isPinned && 'bg-primary/[0.03] dark:bg-primary/[0.08] border-primary/20'
+        'relative flex items-start gap-3.5 px-4 py-3.5 hover:bg-muted/40 transition-colors group',
+        isPinned && 'bg-primary/[0.03] dark:bg-primary/[0.07]',
       )}
     >
       {/* 用户头像（z-10 保持独立可点） */}
@@ -156,6 +184,29 @@ export default function TopicCard({ topic, sort = 'latest' }) {
           )}
         </div>
       </div>
+
+      {/* 右侧紧凑配图缩略图（形态 A：固定 72×48px 不破坏行高，多图叠加 +N，加载失败自动回退隐藏） */}
+      {thumbSrc && (
+        <div
+          aria-hidden="true"
+          className="hidden sm:block relative w-[72px] h-12 rounded-md overflow-hidden bg-muted/60 shrink-0 self-center pointer-events-none ring-1 ring-inset ring-black/10 dark:ring-white/10"
+        >
+          <img
+            ref={thumbImgRef}
+            src={thumbSrc}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onError={() => setThumbIdx((prev) => prev + 1)}
+            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
+          />
+          {extraImageCount > 0 && (
+            <span className="absolute bottom-0.5 right-0.5 px-1 py-px rounded bg-black/65 text-white text-xs leading-tight font-medium tabular-nums">
+              +{extraImageCount}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* 右侧统计：固定宽度列纵向对齐 + 紧凑大数格式化 */}
       <div className="flex items-center gap-3 text-xs text-muted-foreground tabular-nums shrink-0 pt-0.5">

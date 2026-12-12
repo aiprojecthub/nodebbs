@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { TopicList } from '@/modules/forum/components/topic/TopicList';
 import { TopicSortTabs } from '@/modules/forum/components/topic/TopicSortTabs';
-import TopicFeed from '../components/TopicFeed';
+import TopicFeed from '@/modules/forum/ui/components/TopicFeed';
 
 /**
  * 标签详情页

@@ -35,6 +35,7 @@ export function TopicSortTabs({ defaultValue = 'latest', className }) {
         <TabsTrigger value="latest">最新回复</TabsTrigger>
         <TabsTrigger value="newest">最新发布</TabsTrigger>
         <TabsTrigger value="trending">热门</TabsTrigger>
+        <TabsTrigger value="popular">精华</TabsTrigger>
       </TabsList>
     </Tabs>
   );

@@ -18,6 +18,7 @@ export const IMAGE_PRESETS = {
   // 缩略图
   thumbnail: {
     sm: 'embed,f_webp,s_150x150',
+    card: 'fit_cover,f_webp,s_144x96',
     md: 'embed,f_webp,s_300x300',
     lg: 'embed,f_webp,s_600x600',
   },
@@ -183,4 +184,26 @@ export function isLocalImage(url, basePath = '/uploads/') {
   }
 
   return false;
+}
+
+const IGNORED_THUMBNAIL_RE =
+  /^(data:|blob:)|(\.svg(\?|#|$))|(\/emojis\/)|(img\.shields\.io|badgen\.net|badge\.fury\.io|komarev\.com)/i;
+
+/**
+ * 过滤并去重可用于话题卡片缩略图的有效配图 URL（排除表情包、SVG 与常见徽章图）
+ * @param {unknown} images
+ * @returns {string[]}
+ */
+export function filterValidThumbnails(images) {
+  if (!Array.isArray(images) || images.length === 0) return [];
+  const seen = new Set();
+  const result = [];
+  for (const raw of images) {
+    if (typeof raw !== 'string') continue;
+    const url = raw.trim();
+    if (!url || seen.has(url) || IGNORED_THUMBNAIL_RE.test(url)) continue;
+    seen.add(url);
+    result.push(url);
+  }
+  return result;
 }

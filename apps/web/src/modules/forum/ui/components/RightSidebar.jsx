@@ -1,18 +1,50 @@
 'use client';
 
+import { ArrowRight, Hash, LogIn, Sparkles } from 'lucide-react';
+import Link from '@/components/common/Link';
+import { Button } from '@/components/ui/button';
+import { useAuth } from '@/contexts/AuthContext';
 import { useSettings } from '@/contexts/SettingsContext';
 
 /**
- * 右侧栏（内容卡片）
+ * 右侧栏（未登录引导 / 关于社区 / 热门标签 / 社区数据）
  */
-export default function RightSidebar({ stats }) {
+export default function RightSidebar({ stats, hotTags = [] }) {
+  const { isAuthenticated, loading: authLoading, openLoginDialog } = useAuth();
   const { getSetting } = useSettings();
+  const siteName = getSetting('site_name', 'NodeBBS');
   const siteDescription = getSetting('site_description', '');
+
+  const showGuestCard = !authLoading && !isAuthenticated;
+  const visibleTags = Array.isArray(hotTags)
+    ? hotTags.filter((t) => t?.slug && t?.name).slice(0, 10)
+    : [];
 
   return (
     <div className="flex flex-col gap-4 w-full">
-      {/* 卡片1：关于社区 */}
-      {siteDescription && (
+      {/* 卡片 0：未登录访客极简欢迎引导 */}
+      {showGuestCard && (
+        <div className="card-base p-4 bg-linear-to-b from-primary/5 to-transparent">
+          <div className="flex items-center gap-2 text-sm font-semibold text-foreground mb-1.5">
+            <Sparkles className="w-4 h-4 text-primary shrink-0" />
+            <span className="truncate">加入 {siteName}</span>
+          </div>
+          <p className="text-xs text-muted-foreground leading-relaxed mb-3.5">
+            {siteDescription || '登录或注册账号，即可发布话题、参与讨论、收藏优质内容。'}
+          </p>
+          <Button
+            size="sm"
+            className="w-full h-8 text-xs font-medium gap-1.5"
+            onClick={openLoginDialog}
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            登录 / 注册
+          </Button>
+        </div>
+      )}
+
+      {/* 卡片 1：关于社区（仅已登录态展示，避免鉴权加载期闪烁及与访客欢迎卡重复简介） */}
+      {!authLoading && isAuthenticated && siteDescription && (
         <div className="card-base p-4">
           <h3 className="font-semibold text-foreground mb-2 text-sm flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
@@ -24,7 +56,42 @@ export default function RightSidebar({ stats }) {
         </div>
       )}
 
-      {/* 卡片2：统计信息 + 在线用户 */}
+      {/* 卡片 2：热门标签 */}
+      {visibleTags.length > 0 && (
+        <div className="card-base p-4">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-semibold text-foreground text-sm flex items-center gap-2">
+              <Hash className="w-3.5 h-3.5 text-primary shrink-0" />
+              热门标签
+            </h3>
+            <Link
+              href="/tags"
+              className="inline-flex items-center gap-0.5 text-xs text-muted-foreground hover:text-primary transition-colors"
+            >
+              全部
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {visibleTags.map((tag) => (
+              <Link
+                key={tag.id || tag.slug}
+                href={`/tags/${tag.slug}`}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs bg-muted/60 text-foreground/80 hover:bg-primary/10 hover:text-primary transition-colors max-w-full"
+              >
+                <span className="truncate max-w-28">#{tag.name}</span>
+                {tag.topicCount > 0 && (
+                  <span className="text-muted-foreground tabular-nums shrink-0">
+                    {formatCompact(tag.topicCount)}
+                  </span>
+                )}
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 卡片 3：社区数据 + 在线用户 */}
       {stats ? <StatsPanel stats={stats} /> : null}
     </div>
   );

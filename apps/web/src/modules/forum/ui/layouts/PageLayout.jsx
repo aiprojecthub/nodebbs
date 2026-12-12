@@ -1,5 +1,5 @@
-import NavSidebar from '../components/NavSidebar';
-import { getCategoriesData } from '@/modules/forum/server';
+import NavSidebar from '@/modules/forum/ui/components/NavSidebar';
+import { getFeaturedCategoriesData } from '@/modules/forum/server';
 
 /**
  * PageLayout（服务端组件）
@@ -7,7 +7,7 @@ import { getCategoriesData } from '@/modules/forum/server';
  * 右侧栏由各 View 通过 SidebarLayout 自行决定
  */
 export default async function PageLayout({ children }) {
-  const categories = await getCategoriesData({ isFeatured: true });
+  const categories = await getFeaturedCategoriesData();
 
   return (
     <>

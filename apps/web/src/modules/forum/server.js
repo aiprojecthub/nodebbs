@@ -80,6 +80,13 @@ export async function getCategoriesData(params = {}) {
 }
 
 /**
+ * 服务端获取精选分类（使用 React cache 在同一渲染周期内跨 PageLayout / HomePage 自动去重）
+ */
+export const getFeaturedCategoriesData = cache(async () => {
+  return getCategoriesData({ isFeatured: true });
+});
+
+/**
  * 服务端根据slug获取分类
  * @param {string} slug - 分类slug
  * @returns {Promise<Object|null>} 分类数据
