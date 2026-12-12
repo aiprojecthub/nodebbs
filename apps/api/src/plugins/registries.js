@@ -14,18 +14,19 @@ async function registriesPlugin(fastify) {
     /**
      * 注册统计提供者
      * @param {string} name - 唯一标识
-     * @param {() => Promise<Record<string, number>>} provider - 返回需要合并到 /api/dashboard/stats 的字段
+     * @param {(context?: { scope: 'dashboard' | 'public' }) => Promise<Record<string, number>>} provider - 返回需要合并到统计响应的字段
      */
     register(name, provider) {
       dashboardProviders.set(name, provider);
       fastify.log.debug(`[扩展点] dashboardStats 已注册: ${name}`);
     },
-    async collect() {
+    async collect(context = {}) {
+      const ctx = { scope: 'dashboard', ...context };
       const merged = {};
       await Promise.all(
         Array.from(dashboardProviders.entries()).map(async ([name, provider]) => {
           try {
-            const partial = await provider();
+            const partial = await provider(ctx);
             if (partial && typeof partial === 'object') {
               Object.assign(merged, partial);
             }

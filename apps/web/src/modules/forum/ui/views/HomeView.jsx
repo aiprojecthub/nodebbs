@@ -7,7 +7,7 @@ import TopicFeed from '@/modules/forum/ui/components/TopicFeed';
 
 /**
  * 首页视图（右侧栏由 app/(main)/(sidebar)/layout.js 常驻承载）
- * - 紧凑单行过滤工具条（排序 Tabs + 讨论计数 + RSS 入口），抬升首屏首条话题位置
+ * - 紧凑单行过滤工具条（排序 Tabs + RSS 入口），抬升首屏首条话题位置
  * - 移动端/平板端（<lg）内联展示可横滑精选版块胶囊，无需唤起抽屉即可一键切换版块
  */
 export default function HomeView({
@@ -63,8 +63,7 @@ export default function HomeView({
       <div className="flex items-center justify-between gap-3 mb-4">
         <TopicSortTabs defaultValue={sort} className="w-auto" />
 
-        <div className="hidden sm:flex items-center gap-2.5 text-xs text-muted-foreground tabular-nums shrink-0">
-          <span>共 {data.total} 条讨论</span>
+        <div className="hidden sm:flex items-center text-xs text-muted-foreground shrink-0">
           <a
             href="/rss.xml"
             target="_blank"

@@ -3,12 +3,15 @@ import { join } from 'path';
 import { dirname } from '../utils/index.js';
 import db from '../db/index.js';
 import { users } from '../db/schema.js';
-import { eq, count } from 'drizzle-orm';
+import { and, eq, count } from 'drizzle-orm';
 
 const __dirname = dirname(import.meta.url);
 const pkg = JSON.parse(
   await readFile(join(__dirname, '../../package.json'), 'utf-8')
 );
+
+const PUBLIC_STATS_CACHE_KEY = 'stats:public';
+const PUBLIC_STATS_CACHE_TTL = 60; // 秒
 
 export default async function rootRoutes(fastify) {
   // 健康检查
@@ -41,7 +44,7 @@ export default async function rootRoutes(fastify) {
     }
   );
 
-  // 站点统计（底座仅统计用户数与在线人数，业务模块统计经 dashboardStats 注册表汇总）
+  // 站点公开统计（仅统计未删除且未封禁用户，业务模块按 public 口径汇总）
   fastify.get(
     '/stats',
     {
@@ -61,25 +64,44 @@ export default async function rootRoutes(fastify) {
       },
     },
     async (request, reply) => {
-      const canViewStats = await fastify.permission.can(request, 'system.stats');
-      if (!canViewStats) {
-        return reply.code(404).send({});
+      try {
+        const canViewStats = await fastify.permission.can(request, 'system.stats');
+        if (!canViewStats) {
+          return reply.code(404).send({});
+        }
+
+        const fetchPublicStats = async () => {
+          const [[{ count: totalUsers }], moduleStats] = await Promise.all([
+            db
+              .select({ count: count() })
+              .from(users)
+              .where(and(eq(users.isDeleted, false), eq(users.isBanned, false))),
+            fastify.dashboardStats
+              ? fastify.dashboardStats.collect({ scope: 'public' })
+              : Promise.resolve({}),
+          ]);
+          return { ...moduleStats, totalUsers };
+        };
+
+        const [stats, onlineStats] = await Promise.all([
+          fastify.cache
+            ? fastify.cache.remember(
+                PUBLIC_STATS_CACHE_KEY,
+                PUBLIC_STATS_CACHE_TTL,
+                fetchPublicStats
+              )
+            : fetchPublicStats(),
+          fastify.getOnlineStats(),
+        ]);
+
+        return {
+          ...stats,
+          online: onlineStats,
+        };
+      } catch (error) {
+        fastify.log.error(error, '获取站点统计失败');
+        return reply.code(500).send({ error: '获取站点统计失败' });
       }
-
-      const [[{ count: totalUsers }], moduleStats, onlineStats] = await Promise.all([
-        db
-          .select({ count: count() })
-          .from(users)
-          .where(eq(users.isDeleted, false)),
-        fastify.dashboardStats ? fastify.dashboardStats.collect() : Promise.resolve({}),
-        fastify.getOnlineStats(),
-      ]);
-
-      return {
-        ...moduleStats,
-        totalUsers,
-        online: onlineStats,
-      };
     }
   );
 }

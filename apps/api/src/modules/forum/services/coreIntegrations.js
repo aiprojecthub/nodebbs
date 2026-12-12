@@ -5,6 +5,7 @@ import { users } from '#core/db/schema.js';
 import { userEnricher, registerUserAnonymizeHook } from '#core/services/user/index.js';
 import { categories, topics, posts, bookmarks, subscriptions, likes } from '#modules/forum/db/schema.js';
 import { createTopicAdapter, createPostAdapter } from './moderationAdapters.js';
+import { loadCategoryHierarchy } from './visibilityService.js';
 import { registerForumSitemapProviders } from '../routes/sitemap/index.js';
 
 /**
@@ -127,9 +128,61 @@ export function registerForumIntegrations(fastify) {
     });
   }
 
-  // 4. 管理后台统计（分类数 / 话题数 / 回复数）
+  // 4. 站点 / 管理后台统计（分类数 / 话题数 / 回复数）
+  //    - dashboard 口径（/api/dashboard/stats）：全库未删除口径，供管理后台使用
+  //    - public 口径（/api/stats）：仅统计已审核、非封禁用户、公开版块（含祖先非私有）
   if (fastify.dashboardStats) {
-    fastify.dashboardStats.register('forum', async () => {
+    const buildPublicTopicConditions = (publicCategoryIds, authorTable = users) => [
+      eq(topics.isDeleted, false),
+      eq(topics.approvalStatus, 'approved'),
+      eq(authorTable.isBanned, false),
+      inArray(topics.categoryId, publicCategoryIds),
+    ];
+
+    fastify.dashboardStats.register('forum', async ({ scope = 'dashboard' } = {}) => {
+      if (scope === 'public') {
+        const hierarchy = await loadCategoryHierarchy();
+        const publicCategoryIds = hierarchy.getPublicCategoryIds();
+
+        if (publicCategoryIds.length === 0) {
+          return {
+            totalCategories: 0,
+            totalTopics: 0,
+            totalPosts: 0,
+          };
+        }
+
+        const topicAuthor = alias(users, 'topicAuthor');
+        const [[topicsCount], [postsCount]] = await Promise.all([
+          db
+            .select({ count: count() })
+            .from(topics)
+            .innerJoin(users, eq(topics.userId, users.id))
+            .where(and(...buildPublicTopicConditions(publicCategoryIds, users))),
+          db
+            .select({ count: count() })
+            .from(posts)
+            .innerJoin(topics, eq(posts.topicId, topics.id))
+            .innerJoin(users, eq(posts.userId, users.id))
+            .innerJoin(topicAuthor, eq(topics.userId, topicAuthor.id))
+            .where(
+              and(
+                eq(posts.isDeleted, false),
+                ne(posts.postNumber, 1),
+                eq(posts.approvalStatus, 'approved'),
+                eq(users.isBanned, false),
+                ...buildPublicTopicConditions(publicCategoryIds, topicAuthor)
+              )
+            ),
+        ]);
+
+        return {
+          totalCategories: publicCategoryIds.length,
+          totalTopics: topicsCount.count,
+          totalPosts: postsCount.count,
+        };
+      }
+
       const [[categoriesCount], [topicsCount], [postsCount]] = await Promise.all([
         db.select({ count: count() }).from(categories),
         db.select({ count: count() }).from(topics).where(eq(topics.isDeleted, false)),

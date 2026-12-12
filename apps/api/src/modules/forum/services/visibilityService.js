@@ -129,6 +129,7 @@ export async function redactProtectedContent({
  *   map: Map<number, { id: number, parentId: number|null, isPrivate: boolean, allowedRoleIds: number[] }>,
  *   getPrivateChain: (categoryId: number) => Array<{ id: number, allowedRoleIds: number[] }>,
  *   isEffectivelyPrivate: (categoryId: number) => boolean,
+ *   getPublicCategoryIds: () => number[],
  * }>}
  */
 export async function loadCategoryHierarchy() {
@@ -168,8 +169,10 @@ export async function loadCategoryHierarchy() {
   };
 
   const isEffectivelyPrivate = (categoryId) => getPrivateChain(categoryId).length > 0;
+  const getPublicCategoryIds = () =>
+    rows.filter((r) => !isEffectivelyPrivate(r.id)).map((r) => r.id);
 
-  return { rows, map, getPrivateChain, isEffectivelyPrivate };
+  return { rows, map, getPrivateChain, isEffectivelyPrivate, getPublicCategoryIds };
 }
 
 /**
