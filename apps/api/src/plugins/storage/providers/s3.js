@@ -31,6 +31,10 @@ export class S3Provider extends BaseStorageProvider {
         accessKeyId: this.config.accessKeyId,
         secretAccessKey: this.config.secretAccessKey,
       },
+      // 兼容 Cloudflare R2 / 阿里云 OSS / MinIO 等 S3 兼容存储：
+      // 避免 AWS SDK v3 默认在预签名 PUT URL 中注入空体 CRC32 校验参数导致浏览器直传失败
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     };
 
     if (this.config.endpoint) {
