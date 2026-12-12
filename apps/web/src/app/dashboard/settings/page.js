@@ -289,16 +289,16 @@ function SystemSettingsContent() {
         </aside>
 
         {/* 右侧设置渲染区的标题和包裹 */}
-        <main className='flex-1 min-w-0 w-full'>
+        <section className="flex-1 min-w-0 w-full">
           <div className="mb-6 hidden lg:block">
              <h2 className="text-2xl font-semibold tracking-tight">{activeItem?.label}</h2>
              <p className="text-muted-foreground mt-1">{activeItem?.description}</p>
           </div>
           {/* 这里不再渲染一个巨大的边框，而是让子组件自己用 SettingLayout 去规划区块 */}
-          <div className='pb-20'>
+          <div className="pb-20">
             {renderContent()}
           </div>
-        </main>
+        </section>
       </div>
     </div>
   );

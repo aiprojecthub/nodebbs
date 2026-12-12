@@ -1,6 +1,6 @@
-import StickySidebar from '@/components/common/StickySidebar';
-import DashboardSidebar from '@/components/layout/DashboardSidebar';
+import DashboardShell from '@/components/layout/DashboardShell';
 import RequireAdmin from '@/components/auth/RequireAdmin';
+import { getApiInfo } from '@/lib/server/layout';
 
 export const metadata = {
   title: '管理后台',
@@ -10,20 +10,12 @@ export const metadata = {
   },
 };
 
-export default function AdminLayout({ children }) {
-  return (
-    <div className='container mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-12'>
-      <RequireAdmin>
-        <div className='flex lg:gap-6'>
-          <div className='hidden lg:block w-64 shrink-0'>
-            <StickySidebar>
-              <DashboardSidebar />
-            </StickySidebar>
-          </div>
+export default async function AdminLayout({ children }) {
+  const apiInfo = await getApiInfo().catch(() => null);
 
-          <main className='flex-1 min-w-0'>{children}</main>
-        </div>
-      </RequireAdmin>
-    </div>
+  return (
+    <RequireAdmin>
+      <DashboardShell version={apiInfo?.version}>{children}</DashboardShell>
+    </RequireAdmin>
   );
 }
