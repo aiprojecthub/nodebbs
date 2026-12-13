@@ -305,34 +305,44 @@ function buildSurfaceStyleCss(surfaceStyle) {
 }
 
 function buildBackgroundPatternCss(pattern) {
+  let patternDecls = null;
+
   if (pattern === 'dots') {
-    return [
-      `${FORUM_SURFACE_SELECTOR} [data-nb="app-shell"] {`,
+    patternDecls = [
       '  background-image: radial-gradient(color-mix(in oklch, var(--foreground) 12%, transparent) 1px, transparent 1px);',
       '  background-size: 20px 20px;',
-      '}',
-    ].join('\n');
-  }
-
-  if (pattern === 'grid') {
-    return [
-      `${FORUM_SURFACE_SELECTOR} [data-nb="app-shell"] {`,
+    ];
+  } else if (pattern === 'grid') {
+    patternDecls = [
       '  background-image: linear-gradient(to right, color-mix(in oklch, var(--border) 55%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in oklch, var(--border) 55%, transparent) 1px, transparent 1px);',
       '  background-size: 32px 32px;',
-      '}',
-    ].join('\n');
-  }
-
-  if (pattern === 'gradient') {
-    return [
-      `${FORUM_SURFACE_SELECTOR} [data-nb="app-shell"] {`,
+    ];
+  } else if (pattern === 'gradient') {
+    patternDecls = [
       '  background-image: radial-gradient(ellipse 80% 420px at 50% -80px, color-mix(in oklch, var(--primary) 13%, transparent), transparent 70%);',
       '  background-repeat: no-repeat;',
-      '}',
-    ].join('\n');
+    ];
   }
 
-  return '';
+  if (!patternDecls) {
+    return '';
+  }
+
+  // 使用独立固定伪元素层而非 background-attachment: fixed，兼容 iOS Safari 且避免滚动重绘掉帧
+  return [
+    `${FORUM_SURFACE_SELECTOR} [data-nb="app-shell"] {`,
+    '  position: relative;',
+    '  isolation: isolate;',
+    '}',
+    `${FORUM_SURFACE_SELECTOR} [data-nb="app-shell"]::before {`,
+    '  content: "";',
+    '  position: fixed;',
+    '  inset: 0;',
+    '  z-index: -1;',
+    '  pointer-events: none;',
+    ...patternDecls,
+    '}',
+  ].join('\n');
 }
 
 /**
