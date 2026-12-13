@@ -25,10 +25,11 @@ modules/<业务>  ────────────────────�
 
 **禁止**底座代码（`apps/api/src/{plugins,routes,services}`）反向 import `modules/` 或硬编码查询业务/扩展表；跨层协作一律通过底座标准扩展点（`plugins/registries.js`：`dashboardStats`、`sitemap`、`reports`、`oplogTargets`、`notificationEnricher`、`userLifecycle`、`roleLifecycle`，以及 `cleanup`、`moderation`、`eventBus`、`userEnricher.registerProfile`、`registerUserAnonymizeHook`）完成依赖反转。
 
-### 扩展启停与校验命令
+### 常用校验与维护命令
 
 - 校验前后端扩展清单一致性、依赖完整性、Schema 导出与核心边界：`pnpm ext:check`
 - 复制底座新建项目后裁剪已停用扩展目录（默认 dry-run，加 `--apply` 生效）：`pnpm ext:prune` / `pnpm ext:prune -- --apply`
+- 校验论坛源码主题元信息、覆写路径与前后台边界：`pnpm theme:check`
 
 ### 路径别名（重要，覆盖默认 import 约定）
 
@@ -36,9 +37,9 @@ modules/<业务>  ────────────────────�
   - `#core/*` → `./src/*`（模块引用底座，如 `import db from '#core/db/index.js'`）
   - `#modules/*` → `./src/modules/*`
   - 底座内部、模块内部的同层 import 仍用相对路径 + `.js`。
-- **前端**：统一 `@/*`（含 `@/modules/<业务>/...`）。
+- **前端**：统一 `@/*`（含 `@/modules/<业务>/...`），论坛主题可覆写组件包裹默认实现时用 `@forum-ui-default/*`。
 
-> 模块目录约定、新增/移除业务模块的完整流程 → 见 skill `add-module`。
+> 前后端专属约束分别维护在 `apps/web/AGENTS.md` 与 `apps/api/AGENTS.md`，在对应目录下工作时请一并遵守。
 
 ## 🛠 构建与运行
 
@@ -46,45 +47,14 @@ modules/<业务>  ────────────────────�
 - **测试**：没有自动化测试套件。**不要尝试运行测试。**
 - 其余命令一律以各 `package.json` 的 `scripts` 为准。
 
-## 🎨 代码风格与约定
+## 🎨 代码风格与命名
 
-- **语言**：纯 **JavaScript**（`.js`、`.jsx`）。**不使用 TypeScript**。
-- **缩进**：**2 个空格**。
-- **分号**：语句结尾**始终**加分号。
-- **引号**：
-  - **JavaScript**：单引号（`'string'`）。
-  - **JSX 属性**：双引号（`<div className="...">`）。
-- **尾逗号**：多行对象、数组、函数参数中使用。
-
-> 前端细则见 `apps/web/CLAUDE.md`，后端细则见 `apps/api/CLAUDE.md`——在对应目录下工作时会自动加载。
-
-## 📝 命名约定
-
-- **文件**：
-  - **React 组件**：`PascalCase.jsx`
-  - **Hooks**：`useCamelCase.js`
-  - **工具函数**：`camelCase.js`
-  - **API 路由**：文件夹内 `kebab-case` 或 `index.js`。
+- **语言**：纯 **JavaScript**（`.js`、`.jsx`），**不使用 TypeScript**（不写类型注解或 interface，需补充说明用 JSDoc）。
+- **格式**：2 空格缩进、语句末尾加分号、JS 用单引号、JSX 属性用双引号、多行对象/数组/参数保留尾逗号。
+- **文件命名**：React 组件 `PascalCase.jsx`、Hooks `useCamelCase.js`、工具函数 `camelCase.js`、API 路由 `kebab-case` 或 `index.js`。
+- **样式与图标**：Tailwind CSS v4（以 `postcss.config.mjs` 为准，无 `tailwind.config.js`）；图标统一用 `lucide-react`。
 
 ## 🔄 Git 与版本控制
 
-- **提交信息**：Semantic Commit Messages。
-  - `feat: add new login page`
-  - `fix: resolve hydration error`
-  - `chore: update dependencies`
-  - `docs: update readme`
+- **提交信息**：Semantic Commit Messages（如 `feat: ...`、`fix: ...`、`chore: ...`、`docs: ...`）。
 - **分支**：从 `main` 切功能分支。
-
-## 🤖 AI Agent 行为准则
-
-1. **实现前先核实**：创建文件前务必检查是否已存在。
-2. **遵守导入约定**：
-   - `apps/web`：用 `@/`（含 `@/modules/<业务>/...`）。
-   - `apps/api`：同层用相对路径 + `.js`；**跨 core/module 边界用别名** `#core/*`、`#modules/*`（见「🧩 平台化架构 › 路径别名」）。相对路径错误是最常见的报错来源。
-3. **不用 TypeScript**：不要加类型或 interface，需要说明用 JSDoc。
-4. **不跑测试**：不要尝试 `npm test` / `pnpm test`，会失败。
-5. **Tailwind**：用 Tailwind v4 语法。v4 通常不需要 `tailwind.config.js`，但要看 `postcss.config.mjs`。
-6. **图标**：用 `lucide-react`。
-
----
-*由 AI Agent 为 AI Agent 编写。*
