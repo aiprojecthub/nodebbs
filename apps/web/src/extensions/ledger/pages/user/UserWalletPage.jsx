@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Wallet, Trophy, TrendingUp, CreditCard } from 'lucide-react';
 import Link from '@/components/common/Link';
-import { isExtensionEnabled } from '@/extensions';
+import { useProfileCapabilities } from '@/extensions/ProfileCapabilitiesContext';
 import { ledgerApi } from '../../api';
 import { DEFAULT_CURRENCY_CODE } from '../../constants';
 import { rewardsApi } from '@/lib/api';
@@ -19,6 +19,7 @@ import { useAuth } from '@/contexts/AuthContext';
 
 export default function UserWalletPage() {
   const { user } = useAuth();
+  const { recharge: isRechargeEnabled } = useProfileCapabilities();
   const [accounts, setAccounts] = useState([]);
   const [transactions, setTransactions] = useState([]);
   const [checkInStatus, setCheckInStatus] = useState(null);
@@ -89,7 +90,7 @@ export default function UserWalletPage() {
           </div>
 
           <div className="shrink-0 flex items-center gap-2">
-            {isExtensionEnabled('payment') && (
+            {isRechargeEnabled && (
               <Link href="/profile/recharge">
                 <Button className="gap-2 shadow-sm">
                   <CreditCard className="h-4 w-4" />

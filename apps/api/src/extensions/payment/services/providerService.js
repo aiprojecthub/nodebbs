@@ -10,6 +10,8 @@ import {
   VALID_PAYMENT_PROVIDERS,
 } from '../constants.js';
 
+const PUBLIC_PROVIDERS_CACHE_KEY = 'payment:public_providers';
+const PUBLIC_PROVIDERS_CACHE_TTL = 300;
 const SECRET_FIELDS = new Set(['privateKey', 'alipayPublicKey', 'apiV3Key', 'wechatPublicKey']);
 
 /**
@@ -50,22 +52,38 @@ export class PaymentProviderService {
   }
 
   /**
-   * 面向用户的已启用渠道列表（仅返回公开展示字段）
+   * 面向用户的已启用渠道列表（仅返回公开展示字段，且至少配置了 1 个可用支付场景）
    */
   async listPublicProviders() {
-    const rows = await db
-      .select()
-      .from(paymentProviders)
-      .where(eq(paymentProviders.isEnabled, true))
-      .orderBy(asc(paymentProviders.displayOrder), asc(paymentProviders.id));
+    const compute = async () => {
+      const rows = await db
+        .select()
+        .from(paymentProviders)
+        .where(eq(paymentProviders.isEnabled, true))
+        .orderBy(asc(paymentProviders.displayOrder), asc(paymentProviders.id));
 
-    return rows.map((row) => ({
-      provider: row.provider,
-      displayName: row.displayName,
-      isSandbox: row.isSandbox,
-      supportedScenes: safeJsonParse(row.supportedScenes, PROVIDER_DEFAULT_SCENES[row.provider] || []),
-      displayOrder: row.displayOrder,
-    }));
+      return rows
+        .map((row) => ({
+          provider: row.provider,
+          displayName: row.displayName,
+          isSandbox: row.isSandbox,
+          supportedScenes: safeJsonParse(
+            row.supportedScenes,
+            PROVIDER_DEFAULT_SCENES[row.provider] || [],
+          ),
+          displayOrder: row.displayOrder,
+        }))
+        .filter((item) => Array.isArray(item.supportedScenes) && item.supportedScenes.length > 0);
+    };
+
+    if (this.fastify?.cache?.remember) {
+      return await this.fastify.cache.remember(
+        PUBLIC_PROVIDERS_CACHE_KEY,
+        PUBLIC_PROVIDERS_CACHE_TTL,
+        compute,
+      );
+    }
+    return await compute();
   }
 
   /**
@@ -176,6 +194,9 @@ export class PaymentProviderService {
     }
 
     this.invalidateCache(provider);
+    if (this.fastify?.cache?.invalidate) {
+      await this.fastify.cache.invalidate(PUBLIC_PROVIDERS_CACHE_KEY);
+    }
     const updatedList = await this.listAdminProviders();
     return updatedList.find((p) => p.provider === provider) || null;
   }

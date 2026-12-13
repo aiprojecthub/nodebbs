@@ -52,7 +52,7 @@ const ALL_WEB_EXTENSIONS = new Map(
                 href: '/profile/recharge',
                 icon: 'CreditCard',
                 label: '账户充值',
-                requiresWallet: true,
+                requiredCapability: 'recharge',
                 order: 15,
               },
             ]

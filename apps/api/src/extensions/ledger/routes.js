@@ -11,6 +11,9 @@ import db from '../../db/index.js';
 import { eq, and, or, isNull, notInArray, desc, sql, gte, lt, count } from 'drizzle-orm';
 import { users } from '../../db/schema.js';
 
+const RECHARGE_PACKAGES_CACHE_KEY = 'ledger:recharge_packages:public';
+const RECHARGE_PACKAGES_CACHE_TTL = 300;
+
 export default async function ledgerRoutes(fastify, options) {
   
   // ============ 统一接口 ============
@@ -375,11 +378,12 @@ export default async function ledgerRoutes(fastify, options) {
           },
       });
 
-      // 清除货币名称与统计缓存
+      // 清除货币名称、统计与公开充值套餐缓存
       if (fastify.cache) {
         await Promise.all([
           fastify.cache.invalidate(`currency:name:${code}`),
           fastify.cache.invalidate(`ledger:stats:${code}`),
+          fastify.cache.invalidate(RECHARGE_PACKAGES_CACHE_KEY),
         ]);
       }
 
@@ -448,7 +452,7 @@ export default async function ledgerRoutes(fastify, options) {
 
   // ============ 法币充值套餐与充值建单（配合可选 payment 扩展） ============
 
-  // 获取上架中的充值套餐（公开）
+  // 获取上架中的充值套餐（公开，带短缓存并在套餐/货币变更时主动失效）
   fastify.get('/recharge-packages', {
     schema: {
       tags: ['ledger'],
@@ -456,7 +460,15 @@ export default async function ledgerRoutes(fastify, options) {
     },
   }, async (req, reply) => {
     try {
-      return await listRechargePackages({ includeInactive: false });
+      const compute = () => listRechargePackages({ includeInactive: false });
+      if (fastify.cache?.remember) {
+        return await fastify.cache.remember(
+          RECHARGE_PACKAGES_CACHE_KEY,
+          RECHARGE_PACKAGES_CACHE_TTL,
+          compute,
+        );
+      }
+      return await compute();
     } catch (error) {
       fastify.log.error(error, '[账本] 获取充值套餐失败');
       return reply.code(500).send({ error: '获取充值套餐失败' });
@@ -547,7 +559,11 @@ export default async function ledgerRoutes(fastify, options) {
     },
   }, async (req, reply) => {
     try {
-      return await createRechargePackage(req.body);
+      const created = await createRechargePackage(req.body);
+      if (fastify.cache?.invalidate) {
+        await fastify.cache.invalidate(RECHARGE_PACKAGES_CACHE_KEY);
+      }
+      return created;
     } catch (error) {
       if (error.statusCode) {
         return reply.code(error.statusCode).send({ error: error.message, code: error.code });
@@ -585,7 +601,11 @@ export default async function ledgerRoutes(fastify, options) {
     },
   }, async (req, reply) => {
     try {
-      return await updateRechargePackage(req.params.id, req.body);
+      const updated = await updateRechargePackage(req.params.id, req.body);
+      if (fastify.cache?.invalidate) {
+        await fastify.cache.invalidate(RECHARGE_PACKAGES_CACHE_KEY);
+      }
+      return updated;
     } catch (error) {
       if (error.statusCode) {
         return reply.code(error.statusCode).send({ error: error.message });
@@ -608,7 +628,11 @@ export default async function ledgerRoutes(fastify, options) {
     },
   }, async (req, reply) => {
     try {
-      return await deleteRechargePackage(req.params.id);
+      const deleted = await deleteRechargePackage(req.params.id);
+      if (fastify.cache?.invalidate) {
+        await fastify.cache.invalidate(RECHARGE_PACKAGES_CACHE_KEY);
+      }
+      return deleted;
     } catch (error) {
       if (error.statusCode) {
         return reply.code(error.statusCode).send({ error: error.message });

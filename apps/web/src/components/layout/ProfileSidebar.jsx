@@ -23,6 +23,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useLedger, useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
+import { useProfileCapabilities } from '@/extensions/ProfileCapabilitiesContext';
 import { extensionRegistry } from '@/extensions';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
@@ -43,6 +44,7 @@ const PROFILE_EXT_ICON_MAP = {
 export default function ProfileSidebar() {
   const pathname = usePathname();
   const { isWalletEnabled } = useLedger();
+  const profileCapabilities = useProfileCapabilities();
   const currencyName = useDefaultCurrencyName();
   const [openMenus, setOpenMenus] = useState({
     'content': true,
@@ -63,7 +65,11 @@ export default function ProfileSidebar() {
     const grouped = {};
     const items = extensionRegistry
       .getNavItems('profileNav')
-      .filter((item) => !item.requiresWallet || isWalletEnabled);
+      .filter(
+        (item) =>
+          (!item.requiresWallet || isWalletEnabled) &&
+          (!item.requiredCapability || Boolean(profileCapabilities[item.requiredCapability])),
+      );
 
     for (const item of items) {
       const group = item.group || 'rewards-shop';
@@ -83,7 +89,7 @@ export default function ProfileSidebar() {
       }));
     }
     return mapped;
-  }, [isWalletEnabled, currencyName]);
+  }, [isWalletEnabled, profileCapabilities, currencyName]);
 
   const rewardsShopChildren = extProfileNavByGroup['rewards-shop'] || [];
   const messageExtChildren = extProfileNavByGroup.messages || [];

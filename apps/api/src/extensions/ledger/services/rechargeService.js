@@ -1,4 +1,4 @@
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import db from '../../../db/index.js';
 import { ledgerRechargePackages, sysCurrencies } from '../schema.js';
 
@@ -45,7 +45,12 @@ export async function listRechargePackages({ includeInactive = false } = {}) {
     .leftJoin(sysCurrencies, eq(ledgerRechargePackages.targetCurrencyCode, sysCurrencies.code));
 
   if (!includeInactive) {
-    query.where(eq(ledgerRechargePackages.isActive, true));
+    query.where(
+      and(
+        eq(ledgerRechargePackages.isActive, true),
+        eq(sysCurrencies.isActive, true),
+      ),
+    );
   }
 
   const rows = await query.orderBy(
@@ -53,7 +58,7 @@ export async function listRechargePackages({ includeInactive = false } = {}) {
     asc(ledgerRechargePackages.id)
   );
 
-  // 补充赠金币种的名称/符号/精度（解决跨币种赠送前端精度错乱）
+  // 补充赠金币种的名称/符号/精度与启用状态（解决跨币种赠送前端精度错乱与停用币种过滤）
   const bonusCodes = [...new Set(rows.map((r) => r.bonusCurrencyCode).filter(Boolean))];
   const bonusCurrencyMap = new Map();
   if (bonusCodes.length > 0) {
@@ -63,13 +68,28 @@ export async function listRechargePackages({ includeInactive = false } = {}) {
         name: sysCurrencies.name,
         symbol: sysCurrencies.symbol,
         precision: sysCurrencies.precision,
+        isActive: sysCurrencies.isActive,
       })
       .from(sysCurrencies)
       .where(inArray(sysCurrencies.code, bonusCodes));
     bonusRows.forEach((c) => bonusCurrencyMap.set(c.code, c));
   }
 
-  return rows.map((row) => {
+  const visibleRows = includeInactive
+    ? rows
+    : rows.filter((row) => {
+        if (
+          Number(row.bonusAmount || 0) > 0 &&
+          row.bonusCurrencyCode &&
+          row.bonusCurrencyCode !== row.targetCurrencyCode
+        ) {
+          const bonusCurr = bonusCurrencyMap.get(row.bonusCurrencyCode);
+          return Boolean(bonusCurr?.isActive);
+        }
+        return true;
+      });
+
+  return visibleRows.map((row) => {
     const bonusCurr = row.bonusCurrencyCode ? bonusCurrencyMap.get(row.bonusCurrencyCode) : null;
     return {
       ...row,
@@ -188,6 +208,32 @@ export async function createRechargeOrder(
 
   if (!pkg || !pkg.isActive) {
     throw rechargeErr('充值套餐不存在或已下架', 404, 'PACKAGE_NOT_FOUND');
+  }
+
+  const [targetCurrency] = await db
+    .select({ isActive: sysCurrencies.isActive })
+    .from(sysCurrencies)
+    .where(eq(sysCurrencies.code, pkg.targetCurrencyCode))
+    .limit(1);
+
+  if (!targetCurrency || !targetCurrency.isActive) {
+    throw rechargeErr('该充值套餐对应的货币已停用', 400, 'CURRENCY_INACTIVE');
+  }
+
+  if (
+    Number(pkg.bonusAmount || 0) > 0 &&
+    pkg.bonusCurrencyCode &&
+    pkg.bonusCurrencyCode !== pkg.targetCurrencyCode
+  ) {
+    const [bonusCurrency] = await db
+      .select({ isActive: sysCurrencies.isActive })
+      .from(sysCurrencies)
+      .where(eq(sysCurrencies.code, pkg.bonusCurrencyCode))
+      .limit(1);
+
+    if (!bonusCurrency || !bonusCurrency.isActive) {
+      throw rechargeErr('该充值套餐的赠送货币已停用', 400, 'BONUS_CURRENCY_INACTIVE');
+    }
   }
 
   return await fastify.payment.createOrder({
