@@ -15,6 +15,7 @@ export default function ReplyQuote({
   quoteError,
   onToggle,
   onRetry,
+  onJump,
 }) {
   if (!reply.replyToPostId || !reply.replyToPost) {
     return null;
@@ -22,12 +23,7 @@ export default function ReplyQuote({
 
   const handleJumpToQuoted = (e) => {
     e.stopPropagation();
-    const targetHash = `#post-${reply.replyToPost.id}`;
-    if (window.location.hash === targetHash) {
-      window.dispatchEvent(new HashChangeEvent('hashchange'));
-    } else {
-      window.location.hash = targetHash;
-    }
+    onJump?.(reply.replyToPost.postNumber);
   };
 
   return (

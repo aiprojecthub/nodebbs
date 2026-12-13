@@ -18,6 +18,7 @@ import { CheckCircle, XCircle, Clock, Loader2 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import Time from '@/components/common/Time';
 import { Loading } from '@/components/common/Loading';
+import { getPostHref } from '@/utils/topicHref';
 import { Pager } from '@/components/common/Pagination';
 
 /**
@@ -144,7 +145,7 @@ export function PendingContent({ type = 'all', status = 'pending', onModerationC
           <p className="text-sm text-muted-foreground mb-2">
             回复话题:{' '}
             <Link
-              href={`/topic/${d.topicId}#post-${item.targetId}`}
+              href={d.href || getPostHref(d.topicId, d.postNumber)}
               className="text-primary hover:underline"
             >
               {d.topicTitle || `#${d.topicId}`}

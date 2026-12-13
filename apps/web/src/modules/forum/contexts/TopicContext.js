@@ -11,14 +11,14 @@ export function TopicProvider({
   initialRewardStats,
   initialIsRewardEnabled,
   currentPage,
-  limit,
+  targetPostNumber = null,
 }) {
   const topicLogic = useTopicDetail({
     initialTopic,
     initialRewardStats,
     initialIsRewardEnabled,
     currentPage,
-    limit,
+    targetPostNumber,
   });
 
   return (

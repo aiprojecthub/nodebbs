@@ -19,7 +19,7 @@ import { useTopicContext } from '@/modules/forum/contexts/TopicContext';
  * 移动端（<1024px）内联展示作者头像、标签与核心操作栏，避免藏在悬浮球内。
  */
 export default function TopicContent() {
-  const { topic } = useTopicContext();
+  const { topic, jumpToPost } = useTopicContext();
 
   return (
     <>
@@ -54,7 +54,6 @@ export default function TopicContent() {
 
       {/* 话题内容 - 首帖 */}
       <div
-        id={topic.firstPostId ? `post-${topic.firstPostId}` : undefined}
         className="card-base mb-5 scroll-mt-32"
         data-post-number="1"
       >
@@ -92,14 +91,7 @@ export default function TopicContent() {
             </div>
             <button
               type="button"
-              onClick={() => {
-                const targetHash = `#post-${topic.acceptedPost.id}`;
-                if (window.location.hash === targetHash) {
-                  window.dispatchEvent(new HashChangeEvent('hashchange'));
-                } else {
-                  window.location.hash = targetHash;
-                }
-              }}
+              onClick={() => jumpToPost(topic.acceptedPost.postNumber)}
               className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
             >
               定位到 #{topic.acceptedPost.postNumber} 楼

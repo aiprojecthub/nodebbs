@@ -1,5 +1,6 @@
 import { Badge } from '@/components/ui/badge';
 import { AlertTriangle, CheckCircle, XCircle } from 'lucide-react';
+import { getPostHref } from '@/utils/topicHref';
 
 const TYPE_TEXT = { topic: '话题', post: '回复', user: '用户' };
 const TYPE_VARIANTS = { topic: 'default', post: 'secondary', user: 'outline' };
@@ -49,7 +50,7 @@ export function getReportTargetLink(report) {
   if (report.reportType === 'topic') {
     return `/topic/${report.targetId}`;
   } else if (report.reportType === 'post' && report.targetInfo.topicId) {
-    return `/topic/${report.targetInfo.topicId}#post-${report.targetId}`;
+    return getPostHref(report.targetInfo.topicId, report.targetInfo.postNumber);
   } else if (report.reportType === 'user') {
     return `/users/${report.targetInfo.username}`;
   }

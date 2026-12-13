@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import db from '#core/db/index.js';
 import { EVENTS } from '#core/constants/events.js';
+import { getPostHref } from '../utils/postHelpers.js';
 import { topics, posts } from '#modules/forum/db/schema.js';
 
 /**
@@ -106,7 +107,8 @@ export function createPostAdapter(fastify) {
         preview: s.preview || null,
         topicId: s.topicId || null,
         topicTitle: s.topicTitle || null,
-        href: s.topicId ? `/topic/${s.topicId}#post-${item.targetId}` : null,
+        postNumber: s.postNumber || null,
+        href: getPostHref(s.topicId, s.postNumber),
       };
     },
   };

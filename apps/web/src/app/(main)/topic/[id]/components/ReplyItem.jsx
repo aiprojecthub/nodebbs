@@ -26,6 +26,7 @@ export default function ReplyItem({
   acceptedPostId = null,
   canAcceptAnswer = false,
   onToggleAcceptAnswer,
+  onJumpToPost,
   onRestored,
 }) {
   const isAccepted = acceptedPostId != null && acceptedPostId === reply.id;
@@ -50,7 +51,6 @@ export default function ReplyItem({
 
   return (
     <article
-      id={`post-${localReply.id}`}
       className={cn(
         'px-4 sm:px-6 py-4 sm:py-5 scroll-mt-32 transition-colors duration-200 last:rounded-b-[calc(var(--radius)-1px)]',
         isAccepted
@@ -86,6 +86,7 @@ export default function ReplyItem({
           quoteError={quoteError}
           onToggle={handleQuoteToggle}
           onRetry={handleQuoteRetry}
+          onJump={onJumpToPost}
         />
 
         {/* 正文 */}

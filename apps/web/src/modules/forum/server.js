@@ -149,6 +149,23 @@ export async function getPostsData(topicId, page = 1, limit = 20) {
 }
 
 /**
+ * 服务端根据话题 ID 和楼层号获取所在页码（用于 /topic/:id/:postNumber 直达）
+ * @param {number|string} topicId - 话题ID
+ * @param {number|string} postNumber - 楼层号
+ * @param {number} limit - 每页数量
+ * @returns {Promise<Object|null>} 位置信息 { postId, postNumber, position, page, limit } 或 null
+ */
+export async function getPostPositionData(topicId, postNumber, limit = 20) {
+  const params = new URLSearchParams({
+    topicId: topicId.toString(),
+    postNumber: postNumber.toString(),
+    limit: limit.toString(),
+  });
+
+  return fetchData(`/posts/position?${params}`, { fallback: null });
+}
+
+/**
  * 服务端获取单个标签数据
  * @param {string} slug - 标签slug
  * @returns {Promise<Object|null>} 标签数据

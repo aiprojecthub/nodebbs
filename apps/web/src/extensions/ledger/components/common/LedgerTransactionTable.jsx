@@ -12,6 +12,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
+import { getPostHref } from '@/utils/topicHref';
 
 // 简单的辅助函数，避免依赖 rewards 扩展
 function formatAmount(amount) {
@@ -118,10 +119,8 @@ export function LedgerTransactionTable({
         // 1. 通用内容打赏（兼容历史 reward_post 与未来任意 reward_* 类型）
         if (row.type === 'reward_post' || row.type?.startsWith('reward_')) {
           const isIncoming = row.amount > 0;
-          const legacyHref = meta?.topicId
-            ? `/topic/${meta.topicId}${meta.relatedPostId ? `#post-${meta.relatedPostId}` : ''}`
-            : null;
-          const href = meta?.href || legacyHref;
+          const fallbackHref = getPostHref(meta?.topicId, meta?.postNumber);
+          const href = meta?.href || fallbackHref;
 
           let text = row.description;
           if (!text) {

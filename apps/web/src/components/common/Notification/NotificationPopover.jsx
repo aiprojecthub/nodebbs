@@ -17,6 +17,7 @@ import Link from '@/components/common/Link';
 import { Loading } from '@/components/common/Loading';
 import UserAvatar from '@/components/user/UserAvatar';
 import Time from '@/components/common/Time';
+import { getPostHref } from '@/utils/topicHref';
 
 export default function NotificationPopover() {
   const router = useRouter();
@@ -179,8 +180,8 @@ export default function NotificationPopover() {
                     if (meta) {
                       if (meta.reportType === 'topic' && meta.targetId) {
                         linkUrl = `/topic/${meta.targetId}`;
-                      } else if (meta.reportType === 'post' && meta.topicId && meta.targetId) {
-                        linkUrl = `/topic/${meta.topicId}#post-${meta.targetId}`;
+                      } else if (meta.reportType === 'post' && meta.topicId) {
+                        linkUrl = getPostHref(meta.topicId, meta.postNumber);
                       } else if (meta.reportType === 'user' && meta.targetUsername) {
                         linkUrl = `/users/${meta.targetUsername}`;
                       }
@@ -201,9 +202,7 @@ export default function NotificationPopover() {
                   }
                 } else if (notification.topicId) {
                   // 其他类型：跳转到对应的话题/帖子
-                  linkUrl = `/topic/${notification.topicId}${
-                    notification.postId ? `#post-${notification.postId}` : ''
-                  }`;
+                  linkUrl = getPostHref(notification.topicId, notification.postNumber);
                 } else if (notification.type === 'badge_earned') {
                   // 勋章类型：跳转到我的勋章页面，并带上参数以触发弹窗
                   let badgeId, badgeName, iconUrl;

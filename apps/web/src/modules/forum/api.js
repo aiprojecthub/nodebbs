@@ -191,11 +191,6 @@ export const postApi = {
     return apiClient.get('/posts', params);
   },
 
-  // 获取帖子在话题中的位置（用于跳转到指定楼层）
-  async getPosition(postId, topicId, limit = 20) {
-    return apiClient.get(`/posts/${postId}/position`, { topicId, limit });
-  },
-
   // 获取帖子编辑历史
   async getRevisions(id) {
     return apiClient.get(`/posts/${id}/revisions`);

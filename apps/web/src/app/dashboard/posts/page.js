@@ -9,6 +9,7 @@ import Link from '@/components/common/Link';
 import Time from '@/components/common/Time';
 import { usePermission } from '@/hooks/usePermission';
 import { usePostManagement } from '@/modules/forum/hooks/dashboard/usePostManagement';
+import { getPostHref } from '@/utils/topicHref';
 
 export default function AdminPostsPage() {
   const { hasPermission, hasCondition } = usePermission();
@@ -47,7 +48,7 @@ export default function AdminPostsPage() {
           <div className='space-x-2 text-muted-foreground line-clamp-1 text-ellipsis'>
             <span>话题:</span>
             <Link
-              href={`/topic/${row.topicId}#post-${row.id}`}
+              href={getPostHref(row.topicId, row.postNumber)}
               className='hover:text-primary hover:underline'
               target='_blank'
             >
@@ -139,7 +140,7 @@ export default function AdminPostsPage() {
             {
               label: '查看回复',
               icon: Eye,
-              href: `/topic/${row.topicId}#post-${row.id}`,
+              href: getPostHref(row.topicId, row.postNumber),
               target: '_blank',
             },
             { separator: true, hidden: !hasPermission('dashboard.posts') },

@@ -6,6 +6,7 @@ import { userEnricher, registerUserAnonymizeHook } from '#core/services/user/ind
 import { categories, topics, posts, bookmarks, subscriptions, likes } from '#modules/forum/db/schema.js';
 import { createTopicAdapter, createPostAdapter } from './moderationAdapters.js';
 import { loadCategoryHierarchy } from './visibilityService.js';
+import { getPostHref } from '../utils/postHelpers.js';
 import { registerForumSitemapProviders } from '../routes/sitemap/index.js';
 
 /**
@@ -56,6 +57,7 @@ export function registerForumIntegrations(fastify) {
             content: sql`LEFT(${posts.content}, 100)`,
             username: users.username,
             topicId: posts.topicId,
+            postNumber: posts.postNumber,
             isDeleted: posts.isDeleted,
           })
           .from(posts)
@@ -66,11 +68,11 @@ export function registerForumIntegrations(fastify) {
       },
       async getNotificationMeta(targetId) {
         const [post] = await db
-          .select({ topicId: posts.topicId })
+          .select({ topicId: posts.topicId, postNumber: posts.postNumber })
           .from(posts)
           .where(eq(posts.id, targetId))
           .limit(1);
-        return post ? { topicId: post.topicId } : {};
+        return post ? { topicId: post.topicId, postNumber: post.postNumber } : {};
       },
     });
   }
@@ -110,6 +112,7 @@ export function registerForumIntegrations(fastify) {
           content: sql`LEFT(${posts.content}, 100)`,
           authorUsername: users.username,
           topicId: posts.topicId,
+          postNumber: posts.postNumber,
           topicTitle: postTopics.title,
         })
         .from(posts)
@@ -121,6 +124,7 @@ export function registerForumIntegrations(fastify) {
           content: row.content,
           authorUsername: row.authorUsername,
           topicId: row.topicId,
+          postNumber: row.postNumber,
           topicTitle: row.topicTitle,
         });
       }
@@ -237,19 +241,36 @@ export function registerForumIntegrations(fastify) {
     ]);
   });
 
-  // 7.5 通知列表批量回填 topicTitle
+  // 7.5 通知列表批量回填 topicTitle 与 postNumber
   if (fastify.notificationEnricher) {
     fastify.notificationEnricher.register('forum-topic-title', async (items) => {
       const topicIds = [...new Set(items.map((item) => item.topicId).filter(Boolean))];
-      if (topicIds.length === 0) return;
-      const rows = await db
-        .select({ id: topics.id, title: topics.title })
-        .from(topics)
-        .where(inArray(topics.id, topicIds));
-      const titleMap = new Map(rows.map((r) => [r.id, r.title]));
+      const postIds = [...new Set(items.map((item) => item.postId).filter(Boolean))];
+      if (topicIds.length === 0 && postIds.length === 0) return;
+
+      const [topicRows, postRows] = await Promise.all([
+        topicIds.length > 0
+          ? db
+              .select({ id: topics.id, title: topics.title })
+              .from(topics)
+              .where(inArray(topics.id, topicIds))
+          : [],
+        postIds.length > 0
+          ? db
+              .select({ id: posts.id, postNumber: posts.postNumber })
+              .from(posts)
+              .where(inArray(posts.id, postIds))
+          : [],
+      ]);
+
+      const titleMap = new Map(topicRows.map((r) => [r.id, r.title]));
+      const postNumberMap = new Map(postRows.map((r) => [r.id, r.postNumber]));
       for (const item of items) {
         if (item.topicId) {
           item.topicTitle = titleMap.get(item.topicId) ?? null;
+        }
+        if (item.postId) {
+          item.postNumber = postNumberMap.get(item.postId) ?? null;
         }
       }
     });
@@ -314,6 +335,7 @@ export function registerForumIntegrations(fastify) {
         if (!post) return null;
 
         const isTopic = post.postNumber === 1;
+        const postHref = getPostHref(post.topicId, post.postNumber);
         return {
           recipientId: post.userId,
           isDeleted: post.isDeleted,
@@ -335,13 +357,14 @@ export function registerForumIntegrations(fastify) {
             isTopic,
             topicId: post.topicId,
             postNumber: post.postNumber,
-            href: `/topic/${post.topicId}#post-${post.id}`,
+            href: postHref,
           },
           moderationSnapshot: {
-            href: `/topic/${post.topicId}#post-${post.id}`,
+            href: postHref,
             meta: {
               postId: post.id,
               topicId: post.topicId,
+              postNumber: post.postNumber,
               isTopic,
             },
           },

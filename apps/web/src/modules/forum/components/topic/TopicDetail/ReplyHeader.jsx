@@ -10,6 +10,7 @@ import { UserRoleBadge } from '@/components/user/UserIdentityBadges';
 import Time from '@/components/common/Time';
 import CopyButton from '@/components/common/CopyButton';
 import PostRevisionsDialog from '@/modules/forum/components/topic/TopicDetail/PostRevisionsDialog';
+import { getPostHref } from '@/utils/topicHref';
 
 /**
  * 回复头部：头像 + 用户名 + 徽章 + 时间 + 楼层号
@@ -82,7 +83,7 @@ export default function ReplyHeader({
         </div>
         <div className="flex items-center shrink-0">
           <CopyButton
-            value={`${origin}/topic/${topicId}#post-${reply.id}`}
+            value={`${origin}${getPostHref(topicId, reply.postNumber)}`}
             className="h-8 px-2 text-xs sm:text-sm font-semibold text-muted-foreground/75 hover:text-primary hover:cursor-pointer font-mono tabular-nums hover:bg-muted/50 transition-colors"
             variant="ghost"
             onCopy={() => toast.success('链接已复制')}

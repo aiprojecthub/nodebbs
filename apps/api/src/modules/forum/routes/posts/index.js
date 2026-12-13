@@ -15,6 +15,7 @@ import {
   redactProtectedContent,
 } from '../../services/visibilityService.js';
 import { dispatchMentionNotifications } from '../../services/mentionService.js';
+import { getHighestPostNumberBase } from '../../utils/postHelpers.js';
 import {
   MAX_REVISIONS_PER_POST,
   clearPostRevisions,
@@ -507,149 +508,134 @@ export default async function postRoutes(fastify, options) {
     };
   });
 
-  // 获取帖子在话题中的位置（用于跳转到特定楼层）
-  fastify.get('/:id/position', {
+  // 获取指定楼层在话题中的分页位置（用于 /topic/:id/:postNumber 直达）
+  fastify.get('/position', {
     preHandler: [fastify.optionalAuth],
     schema: {
       tags: ['posts'],
-      description: '获取帖子在话题中的位置(用于跳转到指定楼层)',
-      params: {
-        type: 'object',
-        required: ['id'],
-        properties: {
-          id: { type: 'number' }
-        }
-      },
+      description: '根据话题 ID 和楼层号获取帖子在话题中的位置（用于直达指定楼层）',
       querystring: {
         type: 'object',
-        required: ['topicId'],
+        required: ['topicId', 'postNumber'],
         properties: {
-          topicId: { type: 'number' },
-          limit: { type: 'number', default: 20 }
-        }
-      }
-    }
+          topicId: { type: 'integer', minimum: 1, maximum: 2147483647 },
+          postNumber: { type: 'integer', minimum: 1, maximum: 2147483647 },
+          limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+        },
+      },
+    },
   }, async (request, reply) => {
-    const { id } = request.params;
-    const { topicId, limit = 20 } = request.query;
+    try {
+      const { topicId, postNumber, limit = 20 } = request.query;
 
-    // 检查查看权限 (post.read)
-    const canRead = await fastify.permission.hasPermission(request.user?.id, 'post.read');
-    if (!canRead) {
-      return reply.code(404).send({ error: '回复不存在' });
-    }
-
-    // 校验所属话题可见性（isDeleted / isPrivate / topic.read / approvalStatus）
-    const topicVis = await checkTopicVisibility({
-      topicId,
-      user: request.user ?? null,
-      permission: fastify.permission,
-      allowDeleted: true,
-    });
-    if (!topicVis.visible) {
-      return reply.code(404).send({ error: '回复不存在' });
-    }
-
-    const canManagePosts = await fastify.permission.can(request, 'dashboard.posts', {
-      categoryId: topicVis.topic.categoryId,
-    });
-
-    // 1. 验证帖子存在
-    const [post] = await db
-      .select()
-      .from(posts)
-      .where(eq(posts.id, id))
-      .limit(1);
-
-    if (!post || post.isDeleted) {
-      return reply.code(404).send({ error: '回复不存在' });
-    }
-
-    if (post.topicId !== topicId) {
-      return reply.code(400).send({ error: '回复不属于该话题' });
-    }
-
-    const isPostAuthor = request.user && request.user.id === post.userId;
-    if (post.approvalStatus !== 'approved' && !canManagePosts && !isPostAuthor) {
-      return reply.code(404).send({ error: '回复不存在' });
-    }
-
-    // 2. 构建与列表查询相同的过滤条件
-    let whereConditions = [
-      eq(posts.topicId, topicId),
-      ne(posts.postNumber, 1), // 排除话题内容
-      eq(posts.isDeleted, false)
-    ];
-
-    // 3. 应用审核状态过滤 (与列表逻辑一致)
-    if (!canManagePosts) {
-      if (request.user) {
-        whereConditions.push(
-          or(
-            eq(posts.approvalStatus, 'approved'),
-            eq(posts.userId, request.user.id)
-          )
-        );
-      } else {
-        whereConditions.push(eq(posts.approvalStatus, 'approved'));
+      // 检查查看权限 (post.read)
+      const canRead = await fastify.permission.hasPermission(request.user?.id, 'post.read');
+      if (!canRead) {
+        return reply.code(404).send({ error: '回复不存在' });
       }
-    }
 
-    // 4. 应用拉黑用户过滤 (与列表逻辑一致)
-    if (request.user) {
-      const blockedUsersList = await db
+      // 校验所属话题可见性（isDeleted / isPrivate / topic.read / approvalStatus）
+      const topicVis = await checkTopicVisibility({
+        topicId,
+        user: request.user ?? null,
+        permission: fastify.permission,
+        allowDeleted: true,
+      });
+      if (!topicVis.visible) {
+        return reply.code(404).send({ error: '回复不存在' });
+      }
+
+      const canManagePosts = await fastify.permission.can(request, 'dashboard.posts', {
+        categoryId: topicVis.topic.categoryId,
+      });
+
+      // 1. 按 (topicId, postNumber) 查找目标楼层及作者封禁状态
+      const [post] = await db
         .select({
-          blockedUserId: blockedUsers.blockedUserId,
-          userId: blockedUsers.userId
+          id: posts.id,
+          topicId: posts.topicId,
+          userId: posts.userId,
+          postNumber: posts.postNumber,
+          isDeleted: posts.isDeleted,
+          approvalStatus: posts.approvalStatus,
+          userIsBanned: users.isBanned,
         })
-        .from(blockedUsers)
+        .from(posts)
+        .innerJoin(users, eq(posts.userId, users.id))
+        .where(and(eq(posts.topicId, topicId), eq(posts.postNumber, postNumber)))
+        .limit(1);
+
+      if (!post || post.isDeleted) {
+        return reply.code(404).send({ error: '回复不存在' });
+      }
+
+      if (!canManagePosts && post.userIsBanned) {
+        return reply.code(404).send({ error: '回复不存在' });
+      }
+
+      const isPostAuthor = request.user && request.user.id === post.userId;
+      if (post.approvalStatus !== 'approved' && !canManagePosts && !isPostAuthor) {
+        return reply.code(404).send({ error: '回复不存在' });
+      }
+
+      // 主楼（postNumber = 1）固定位于第 1 页顶部
+      if (post.postNumber === 1) {
+        return {
+          postId: post.id,
+          postNumber: 1,
+          position: 0,
+          page: 1,
+          limit,
+        };
+      }
+
+      // 2. 构建与话题详情回复列表完全一致的过滤条件（不排除拉黑占位，非管理者过滤封禁用户）
+      const whereConditions = [
+        eq(posts.topicId, topicId),
+        ne(posts.postNumber, 1), // 排除话题内容
+        eq(posts.isDeleted, false),
+      ];
+
+      if (!canManagePosts) {
+        if (request.user) {
+          whereConditions.push(
+            or(
+              eq(posts.approvalStatus, 'approved'),
+              eq(posts.userId, request.user.id),
+            ),
+          );
+        } else {
+          whereConditions.push(eq(posts.approvalStatus, 'approved'));
+        }
+        whereConditions.push(eq(users.isBanned, false));
+      }
+
+      // 3. 统计该帖子之前有多少条可见回复 (按 postNumber 排序)
+      const [{ count: total }] = await db
+        .select({ count: count() })
+        .from(posts)
+        .innerJoin(users, eq(posts.userId, users.id))
         .where(
-          or(
-            eq(blockedUsers.userId, request.user.id),
-            eq(blockedUsers.blockedUserId, request.user.id)
-          )
+          and(
+            ...whereConditions,
+            lt(posts.postNumber, post.postNumber),
+          ),
         );
 
-      if (blockedUsersList.length > 0) {
-        const blockedUserIds = new Set();
-        blockedUsersList.forEach(block => {
-          if (block.userId === request.user.id) {
-            blockedUserIds.add(block.blockedUserId);
-          } else {
-            blockedUserIds.add(block.userId);
-          }
-        });
+      const position = total + 1; // 位置从1开始
+      const page = Math.ceil(position / limit);
 
-        // 在非话题详情场景中过滤拉黑用户 (这里我们保留以保持一致性)
-        if (blockedUserIds.size > 0) {
-          whereConditions.push(
-            not(inArray(posts.userId, [...blockedUserIds]))
-          );
-        }
-      }
+      return {
+        postId: post.id,
+        postNumber: post.postNumber,
+        position,
+        page,
+        limit,
+      };
+    } catch (err) {
+      fastify.log.error(err, '获取楼层位置失败');
+      return reply.code(500).send({ error: '获取楼层位置失败' });
     }
-
-    // 5. 统计该帖子之前有多少条可见回复 (按 postNumber 排序)
-    const [{ count: total }] = await db
-      .select({ count: count() })
-      .from(posts)
-      .where(
-        and(
-          ...whereConditions,
-          sql`${posts.postNumber} < ${post.postNumber}`
-        )
-      );
-
-    const position = total + 1; // 位置从1开始
-    const page = Math.ceil(position / limit);
-
-    return {
-      postId: post.id,
-      postNumber: post.postNumber,
-      position,
-      page,
-      limit
-    };
   });
 
   // 获取单个帖子
@@ -916,12 +902,8 @@ export default async function postRoutes(fastify, options) {
       newPost = await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(7001, ${topicId}::int)`);
 
-        const [{ maxPostNumber }] = await tx
-          .select({ maxPostNumber: sql`COALESCE(MAX(${posts.postNumber}), 0)` })
-          .from(posts)
-          .where(eq(posts.topicId, topicId));
-
-        const postNumber = Number(maxPostNumber) + 1;
+        const basePostNumber = await getHighestPostNumberBase(tx, topicId, 0);
+        const postNumber = basePostNumber + 1;
 
         const [inserted] = await tx.insert(posts).values({
           topicId,
@@ -934,6 +916,7 @@ export default async function postRoutes(fastify, options) {
 
         await tx.update(topics).set({
           postCount: sql`${topics.postCount} + 1`,
+          highestPostNumber: postNumber,
           lastPostAt: new Date(),
           lastPostUserId: request.user.id,
           updatedAt: sql`${topics.updatedAt}`
@@ -1081,6 +1064,7 @@ export default async function postRoutes(fastify, options) {
         preview: content ? content.slice(0, 200) : null,
         topicId: newPost.topicId,
         topicTitle: topic.title,
+        postNumber: newPost.postNumber,
       },
     });
     newPost.approvalStatus = moderation.status;
@@ -1242,6 +1226,7 @@ export default async function postRoutes(fastify, options) {
         snapshot: {
           preview: content ? content.slice(0, 200) : null,
           topicId: post.topicId,
+          postNumber: post.postNumber,
         },
       });
     }
@@ -1879,6 +1864,7 @@ export default async function postRoutes(fastify, options) {
           snapshot: {
             preview: result.post?.content ? result.post.content.slice(0, 200) : null,
             topicId: post.topicId,
+            postNumber: post.postNumber,
             reason: '历史版本恢复重审',
           },
         });

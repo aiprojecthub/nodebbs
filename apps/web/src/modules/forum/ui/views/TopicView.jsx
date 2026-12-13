@@ -21,6 +21,7 @@ export default function TopicView({
   totalPages,
   currentPage,
   limit,
+  targetPostNumber = null,
   initialRewardStats = {},
   initialIsRewardEnabled = false,
 }) {
@@ -30,7 +31,7 @@ export default function TopicView({
       initialRewardStats={initialRewardStats}
       initialIsRewardEnabled={initialIsRewardEnabled}
       currentPage={currentPage}
-      limit={limit}
+      targetPostNumber={targetPostNumber}
     >
       <TopicStickyBar />
       <div className="flex gap-6 w-full items-start">
@@ -50,6 +51,7 @@ export default function TopicView({
             totalPages={totalPages}
             currentPage={currentPage}
             limit={limit}
+            targetPostNumber={targetPostNumber}
           />
           <AdSlot slotCode="topic_detail_bottom" className="mt-4 rounded-lg" />
         </div>

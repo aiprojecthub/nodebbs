@@ -13,6 +13,7 @@ import UserAvatar from '@/components/user/UserAvatar';
 import { Loading } from '@/components/common/Loading';
 import { Pager } from '@/components/common/Pagination';
 import Time from '@/components/common/Time';
+import { getPostHref } from '@/utils/topicHref';
 
 function stripMarkdownPreview(text) {
   if (!text) return '';
@@ -40,7 +41,7 @@ function ReplyCard({ reply }) {
     <div className="card-base overflow-hidden transition-colors hover:border-border/80">
       {/* 话题信息头部 */}
       <Link
-        href={`/topic/${reply.topicId}#post-${reply.id}`}
+        href={getPostHref(reply.topicId, reply.postNumber)}
         className="block px-3.5 py-2.5 sm:px-4 bg-muted/40 border-b border-border hover:bg-muted/70 transition-colors group"
       >
         <div className="flex items-center justify-between gap-2">

@@ -27,6 +27,7 @@ export default function ReplyList({
   acceptedPostId = null,
   canAcceptAnswer = false,
   onToggleAcceptAnswer,
+  onJumpToPost,
   onRestored,
 }) {
   const effectiveTotalPages = Math.max(
@@ -64,6 +65,7 @@ export default function ReplyList({
                       isRewardEnabled,
                       rewardStats: rewardStatsMap[reply.id] || { totalAmount: 0, totalCount: 0 },
                       onRefreshRewards,
+                      onJumpToPost,
                     })
                   : (
                     <ReplyItem
@@ -78,6 +80,7 @@ export default function ReplyList({
                       acceptedPostId={acceptedPostId}
                       canAcceptAnswer={canAcceptAnswer}
                       onToggleAcceptAnswer={onToggleAcceptAnswer}
+                      onJumpToPost={onJumpToPost}
                       onRestored={onRestored}
                     />
                   )

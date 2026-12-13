@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { getPostHref } from '@/utils/topicHref';
 
 /**
  * 回复列表逻辑 Hook (useReplyList)
@@ -18,8 +19,10 @@ export function useReplyList({
   totalPosts: initialTotalPosts,
   currentPage,
   limit = 20,
+  targetPostNumber = null,
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [posts, setPosts] = useState(initialPosts);
   const [totalPosts, setTotalPosts] = useState(initialTotalPosts);
   const repliesContainerRef = useRef(null);
@@ -31,11 +34,10 @@ export function useReplyList({
     setTotalPosts(initialTotalPosts);
   }, [initialPosts, initialTotalPosts]);
 
-  // 页码变化时滚动到顶部（若 URL 含 #post- 深链锚点则交由 hash 导航接管，避免滚动冲突）
+  // 页码变化时滚动到顶部（若为 /topic/:id/:postNumber 楼层直达则交由楼层定位接管，避免滚动冲突）
   useEffect(() => {
     if (currentPage !== prevPageRef.current) {
-      const hasPostHash = typeof window !== 'undefined' && /^#post-\d+$/.test(window.location.hash);
-      if (!hasPostHash) {
+      if (!(targetPostNumber && targetPostNumber > 1)) {
         repliesContainerRef.current?.scrollIntoView({
           behavior: 'smooth',
           block: 'start',
@@ -43,7 +45,7 @@ export function useReplyList({
       }
       prevPageRef.current = currentPage;
     }
-  }, [currentPage]);
+  }, [currentPage, targetPostNumber]);
 
   /**
    * 处理页码切换
@@ -51,7 +53,8 @@ export function useReplyList({
    * @param {number} page - 目标页码
    */
   const handlePageChange = (page) => {
-    router.push(`/topic/${topicId}?p=${page}`, { scroll: false });
+    const isFloorRoute = pathname !== `/topic/${topicId}`;
+    router.push(`/topic/${topicId}?p=${page}`, { scroll: isFloorRoute });
   };
 
   /**
@@ -75,7 +78,10 @@ export function useReplyList({
     setTotalPosts(nextTotal);
 
     if (currentPage < targetPage) {
-      router.push(`/topic/${topicId}?p=${targetPage}#post-${newPost.id}`, { scroll: false });
+      const nextUrl = newPost?.postNumber > 1
+        ? getPostHref(topicId, newPost.postNumber)
+        : `/topic/${topicId}?p=${targetPage}`;
+      router.push(nextUrl, { scroll: false });
       return;
     }
     setPosts((prevPosts) => [...prevPosts, newPost]);

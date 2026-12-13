@@ -13,6 +13,7 @@ export default function ReplySection({
   totalPages,
   currentPage,
   limit,
+  targetPostNumber = null,
 }) {
   const router = useRouter();
   const { user } = useAuth();
@@ -23,6 +24,7 @@ export default function ReplySection({
     handleRewardSuccess,
     refreshTopic,
     toggleAcceptAnswer,
+    jumpToPost,
   } = useTopicContext();
 
   const canAcceptAnswer = Boolean(
@@ -42,6 +44,7 @@ export default function ReplySection({
     totalPosts: initialTotalPosts,
     currentPage,
     limit,
+    targetPostNumber,
   });
 
   // 无论主回复还是楼中楼回复，发布成功后均检查是否需要解锁受保护内容
@@ -72,6 +75,7 @@ export default function ReplySection({
         acceptedPostId={topic.acceptedPostId}
         canAcceptAnswer={canAcceptAnswer}
         onToggleAcceptAnswer={toggleAcceptAnswer}
+        onJumpToPost={jumpToPost}
         onRestored={() => router.refresh()}
       />
 

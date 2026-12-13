@@ -12,6 +12,7 @@ import { Pager } from '@/components/common/Pagination';
 import { ConfirmPopover } from '@/components/common/ConfirmPopover';
 import { useNotifications } from '@/hooks/profile/useNotifications';
 import { cn } from '@/lib/utils';
+import { getPostHref } from '@/utils/topicHref';
 
 /**
  * 通知页面
@@ -214,9 +215,7 @@ export default function NotificationsPage() {
                     {/* 话题链接 */}
                     {notification.topicTitle && (
                       <Link
-                        href={`/topic/${notification.topicId}${
-                          notification.postId ? `#post-${notification.postId}` : ''
-                        }`}
+                        href={getPostHref(notification.topicId, notification.postNumber)}
                         onClick={() => handleOpenNotification(notification)}
                         className="text-sm text-primary hover:underline block mb-2 truncate"
                       >
@@ -236,8 +235,8 @@ export default function NotificationsPage() {
                           if (meta.reportType === 'topic' && meta.targetId) {
                             href = `/topic/${meta.targetId}`;
                             label = '查看话题';
-                          } else if (meta.reportType === 'post' && meta.topicId && meta.targetId) {
-                            href = `/topic/${meta.topicId}#post-${meta.targetId}`;
+                          } else if (meta.reportType === 'post' && meta.topicId) {
+                            href = getPostHref(meta.topicId, meta.postNumber);
                             label = '查看回复';
                           } else if (meta.reportType === 'user' && meta.targetUsername) {
                             href = `/users/${meta.targetUsername}`;

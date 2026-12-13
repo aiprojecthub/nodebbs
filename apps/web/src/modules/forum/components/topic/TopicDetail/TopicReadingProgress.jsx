@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { MessageSquare, CheckCircle2 } from 'lucide-react';
 import { useTopicContext } from '@/modules/forum/contexts/TopicContext';
 
@@ -18,6 +18,7 @@ export default function TopicReadingProgress({
   limit = 20,
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const { topic } = useTopicContext();
 
   const [state, setState] = useState({
@@ -210,7 +211,8 @@ export default function TopicReadingProgress({
   const handleJumpPage = (e) => {
     const nextPage = Number(e.target.value);
     if (nextPage >= 1 && nextPage <= totalPages && nextPage !== currentPage) {
-      router.push(`/topic/${topic.id}?p=${nextPage}`, { scroll: false });
+      const isFloorRoute = pathname !== `/topic/${topic.id}`;
+      router.push(`/topic/${topic.id}?p=${nextPage}`, { scroll: isFloorRoute });
     }
   };
 

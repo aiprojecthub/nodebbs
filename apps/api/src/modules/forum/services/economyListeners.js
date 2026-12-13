@@ -1,4 +1,5 @@
 import { EVENTS } from '#core/constants/events.js';
+import { getPostHref } from '../utils/postHelpers.js';
 
 const DEFAULT_CURRENCY_CODE = 'credits';
 
@@ -83,7 +84,8 @@ export function registerForumEconomyListeners(fastify) {
             source: 'forum-module',
             relatedPostId: post.id,
             relatedTopicId: post.topicId,
-            href: `/topic/${post.topicId}#post-${post.id}`,
+            postNumber: post.postNumber,
+            href: getPostHref(post.topicId, post.postNumber),
           },
         });
       } catch (error) {

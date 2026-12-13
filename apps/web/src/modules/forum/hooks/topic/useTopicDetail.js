@@ -3,6 +3,7 @@ import { useRouter } from 'next/navigation';
 import { postApi, topicApi } from '@/lib/api';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
+import { getPostHref } from '@/utils/topicHref';
 
 /**
  * 话题详情页核心逻辑 Hook
@@ -13,7 +14,7 @@ import { useAuth } from '@/contexts/AuthContext';
  * @param {Object} props.initialRewardStats - 初始打赏统计数据
  * @param {boolean} props.initialIsRewardEnabled - 是否开启打赏功能
  * @param {number} props.currentPage - 当前页码
- * @param {number} props.limit - 每页显示数量
+ * @param {number|null} props.targetPostNumber - 目标定位楼层号（由 /topic/:id/:postNumber 路由传入）
  * @returns {Object} 包含话题状态和操作方法的对象
  */
 export function useTopicDetail({
@@ -21,7 +22,7 @@ export function useTopicDetail({
   initialRewardStats = {},
   initialIsRewardEnabled = false,
   currentPage,
-  limit,
+  targetPostNumber = null,
 }) {
   const router = useRouter();
   const { isAuthenticated, openLoginDialog } = useAuth();
@@ -360,15 +361,17 @@ export function useTopicDetail({
 
   const scrollTimerRef = useRef(null);
   const highlightTimerRef = useRef(null);
+  const lastHandledTargetRef = useRef(null);
 
   /**
-   * 平滑滚动到指定帖子，并添加高亮效果
-   * @param {number} postId - 帖子ID
+   * 平滑滚动到指定楼层，并添加高亮效果
+   * @param {number} postNumber - 楼层号
    */
-  const scrollToPost = (postId) => {
+  const scrollToPost = (postNumber) => {
+    if (!postNumber) return;
     if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
     scrollTimerRef.current = setTimeout(() => {
-      const element = document.getElementById(`post-${postId}`);
+      const element = document.querySelector(`[data-post-number="${postNumber}"]`);
       if (element) {
         element.scrollIntoView({ behavior: 'smooth', block: 'start' });
         element.classList.remove('highlight-post');
@@ -379,6 +382,30 @@ export function useTopicDetail({
         highlightTimerRef.current = setTimeout(() => element.classList.remove('highlight-post'), 4000);
       }
     }, 200);
+  };
+
+  /**
+   * 跳转到指定楼层：当前页已有 DOM 则原地平滑滚动，跨页走楼层路由 SSR 定位
+   * - 在第 2+ 页跳回 1 楼主楼时仅原地滚动，不改写地址栏以免与当前页码错位
+   * - 原地改写地址栏时记录 lastHandledTargetRef，避免后续 router.refresh() 重复触发滚动
+   * @param {number} postNumber - 楼层号
+   */
+  const jumpToPost = (postNumber) => {
+    if (!postNumber) return;
+    const element = document.querySelector(`[data-post-number="${postNumber}"]`);
+    const nextUrl = getPostHref(topic.id, postNumber);
+    if (element) {
+      const shouldSyncUrl = postNumber > 1 || currentPage === 1;
+      if (shouldSyncUrl && nextUrl && typeof window !== 'undefined' && window.location.pathname !== nextUrl) {
+        lastHandledTargetRef.current = `${topic.id}:${currentPage}:${postNumber}`;
+        window.history.replaceState(null, '', nextUrl);
+      }
+      scrollToPost(postNumber);
+      return;
+    }
+    if (nextUrl) {
+      router.push(nextUrl, { scroll: false });
+    }
   };
 
   /**
@@ -395,51 +422,21 @@ export function useTopicDetail({
     }
   };
 
-  // 哈希导航逻辑：始终注册 hashchange 监听，并动态读取最新 hash 中的 postId
+  // 路由直达楼层定位（/topic/:id/:postNumber）
   useEffect(() => {
-    let cancelled = false;
-
-    const navigateToHashPost = async (hashStr) => {
-      const match = hashStr.match(/^#post-(\d+)$/);
-      if (!match) return;
-      const postId = parseInt(match[1], 10);
-      if (!postId) return;
-
-      // 若目标元素已在当前页 DOM 中，直接平滑滚动，省去一次请求
-      if (document.getElementById(`post-${postId}`)) {
-        scrollToPost(postId);
-        return;
+    if (targetPostNumber && targetPostNumber > 1) {
+      const targetKey = `${topic.id}:${currentPage}:${targetPostNumber}`;
+      if (lastHandledTargetRef.current !== targetKey) {
+        lastHandledTargetRef.current = targetKey;
+        scrollToPost(targetPostNumber);
       }
-
-      try {
-        const { page } = await postApi.getPosition(postId, topic.id, limit);
-        if (cancelled) return;
-        if (page !== currentPage) {
-          router.push(`/topic/${topic.id}?p=${page}#post-${postId}`, { scroll: false });
-          return;
-        }
-        scrollToPost(postId);
-      } catch (err) {
-        console.error('Failed to navigate to post:', err);
-      }
-    };
-
-    if (window.location.hash) {
-      navigateToHashPost(window.location.hash);
     }
 
-    const handleHashChange = () => {
-      navigateToHashPost(window.location.hash);
-    };
-
-    window.addEventListener('hashchange', handleHashChange);
     return () => {
-      cancelled = true;
-      window.removeEventListener('hashchange', handleHashChange);
       if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     };
-  }, [topic.id, currentPage, limit, router]);
+  }, [topic.id, currentPage, targetPostNumber]);
 
   return {
     /** 当前话题数据 */
@@ -452,8 +449,10 @@ export function useTopicDetail({
     isRewardEnabled,
     /** 处理打赏成功的回调 */
     handleRewardSuccess,
-    /** 滚动到指定帖子 */
+    /** 滚动到指定楼层 */
     scrollToPost,
+    /** 跳转到指定楼层（页内平滑滚动 / 跨页 SSR 直达） */
+    jumpToPost,
     
     // === 操作状态 ===
     /** 操作 loading 状态对象 { bookmark, subscribe, toggleStatus } */

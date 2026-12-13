@@ -2,6 +2,7 @@ import Link from '@/components/common/Link';
 import { Hash } from 'lucide-react';
 import { Pager } from '@/components/common/Pagination';
 import Time from '@/components/common/Time';
+import { getPostHref } from '@/utils/topicHref';
 import { HighlightText } from './HighlightText';
 
 function stripMarkdownPreview(text) {
@@ -62,7 +63,7 @@ export function SearchPostsTab({ loading, results, onLoadPage, searchQuery }) {
         {items.map((post) => (
           <Link
             key={post.id}
-            href={`/topic/${post.topicId}#post-${post.id}`}
+            href={getPostHref(post.topicId, post.postNumber)}
             className="block card-base p-4 hover:bg-muted/40 transition-colors"
           >
             <div className="text-sm font-medium text-muted-foreground mb-1.5 truncate">

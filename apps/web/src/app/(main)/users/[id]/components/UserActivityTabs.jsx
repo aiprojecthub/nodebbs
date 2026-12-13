@@ -8,6 +8,7 @@ import { Loading } from '@/components/common/Loading';
 import { Pager } from '@/components/common/Pagination';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useUserActivity } from '@/modules/forum/hooks/useUserActivity';
+import { getPostHref } from '@/utils/topicHref';
 
 /**
  * 用户活动 Tab 组件
@@ -187,7 +188,7 @@ function PostItem({ post }) {
 
   return (
     <Link
-      href={`/topic/${post.topicId}#post-${post.id}`}
+      href={getPostHref(post.topicId, post.postNumber)}
       className='block card-base hover:bg-muted/40 hover:border-border/80 transition-colors p-4'
     >
       {post.topicTitle && (

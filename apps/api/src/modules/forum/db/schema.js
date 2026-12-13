@@ -70,6 +70,7 @@ export const topics = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     viewCount: integer('view_count').notNull().default(0),
     postCount: integer('post_count').notNull().default(0),
+    highestPostNumber: integer('highest_post_number').notNull().default(1), // 历史分配过的最大楼层号（只增不减，防止硬删末楼导致楼层号复用）
     isPinned: boolean('is_pinned').notNull().default(false),
     pinScope: varchar('pin_scope', { length: 20 }).notNull().default('global'), // 'global' | 'category'
     isClosed: boolean('is_closed').notNull().default(false),

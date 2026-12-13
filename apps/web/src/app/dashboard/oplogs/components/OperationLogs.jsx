@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { oplogApi } from '@/lib/api';
+import { getPostHref } from '@/utils/topicHref';
 import { toast } from 'sonner';
 import {
   CheckCircle,
@@ -201,7 +202,7 @@ export function OperationLogs() {
                                   </span>
                                   {log.targetInfo.topicId && (
                                     <Link
-                                      href={`/topic/${log.targetInfo.topicId}#post-${log.targetId}`}
+                                      href={getPostHref(log.targetInfo.topicId, log.targetInfo.postNumber)}
                                       className='text-primary hover:underline truncate'
                                     >
                                       ({log.targetInfo.topicTitle})

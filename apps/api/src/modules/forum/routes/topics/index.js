@@ -18,6 +18,7 @@ import { users, blockedUsers } from '#core/db/schema.js';
 import { createPaginator } from '#core/utils/pagination.js';
 import { userEnricher } from '#core/services/user/index.js';
 import { shouldHideUserInfo } from '#core/utils/visibility.js';
+import { getHighestPostNumberBase } from '../../utils/postHelpers.js';
 import { bindPollsToTopic } from '../../services/pollService.js';
 import { bindLotteriesToTopic, refundPendingLotteriesByTopicIds } from '../../services/lotteryService.js';
 import { bindAttachmentsToTopic, deleteAttachmentsByTopicIds } from '../../services/attachmentService.js';
@@ -1024,6 +1025,7 @@ export default async function topicRoutes(fastify, options) {
           categoryId,
           userId: request.user.id,
           postCount: 1,
+          highestPostNumber: 1,
           lastPostAt: new Date(),
         })
         .returning();
@@ -2222,12 +2224,7 @@ export default async function topicRoutes(fastify, options) {
           .where(and(eq(posts.topicId, sourceId), gt(posts.postNumber, 1), eq(posts.isDeleted, false)))
           .orderBy(posts.postNumber);
 
-        const [{ maxPostNumber }] = await tx
-          .select({ maxPostNumber: sql`COALESCE(MAX(${posts.postNumber}), 1)` })
-          .from(posts)
-          .where(eq(posts.topicId, targetTopicId));
-
-        let nextNumber = Number(maxPostNumber);
+        let nextNumber = await getHighestPostNumberBase(tx, targetTopicId, 1);
         for (const r of sourceReplies) {
           nextNumber += 1;
           await tx
@@ -2249,6 +2246,7 @@ export default async function topicRoutes(fastify, options) {
             .update(topics)
             .set({
               postCount: sql`${topics.postCount} + ${sourceReplies.length}`,
+              highestPostNumber: nextNumber,
               ...(latestTargetPost
                 ? {
                     lastPostAt: latestTargetPost.createdAt,
