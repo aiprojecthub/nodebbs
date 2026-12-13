@@ -173,11 +173,11 @@ export default function PostRevisionsDialog({ open, onOpenChange, postId, onRest
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <div className="flex items-center justify-between gap-2 pr-6">
-            <DialogTitle className="flex items-center gap-2">
-              <History className="w-4 h-4 text-primary" />
+      <DialogContent className="sm:max-w-2xl max-h-[85vh] flex flex-col gap-0 p-0 overflow-hidden">
+        <DialogHeader className="shrink-0 min-w-0 p-6 pb-4 text-left">
+          <div className="flex items-center justify-between gap-2 pr-8 min-w-0">
+            <DialogTitle className="flex items-center gap-2 min-w-0">
+              <History className="w-4 h-4 text-primary shrink-0" />
               编辑历史
             </DialogTitle>
             {canDelete && !loading && revisions.length > 0 && (
@@ -185,7 +185,7 @@ export default function PostRevisionsDialog({ open, onOpenChange, postId, onRest
                 type="button"
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
+                className="h-7 px-2 text-xs text-destructive hover:text-destructive hover:bg-destructive/10 shrink-0"
                 disabled={isBusy}
                 onClick={async (e) => {
                   const ok = await confirm(e, {
@@ -213,141 +213,146 @@ export default function PostRevisionsDialog({ open, onOpenChange, postId, onRest
           </DialogDescription>
         </DialogHeader>
 
-        {loading ? (
-          <div className="py-12 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            加载历史记录...
-          </div>
-        ) : revisions.length === 0 ? (
-          <div className="py-10 text-center text-sm text-muted-foreground">
-            暂无已记录的编辑版本快照
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {revisions.map((rev) => {
-              const diffLines = computeLineDiff(rev.previousContent, rev.newContent);
-              const titleChanged = rev.previousTitle && rev.newTitle && rev.previousTitle !== rev.newTitle;
+        <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden px-6 pb-6">
+          {loading ? (
+            <div className="py-12 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              加载历史记录...
+            </div>
+          ) : revisions.length === 0 ? (
+            <div className="py-10 text-center text-sm text-muted-foreground">
+              暂无已记录的编辑版本快照
+            </div>
+          ) : (
+            <div className="space-y-4 min-w-0">
+              {revisions.map((rev) => {
+                const diffLines = computeLineDiff(rev.previousContent, rev.newContent);
+                const titleChanged = rev.previousTitle && rev.newTitle && rev.previousTitle !== rev.newTitle;
 
-              return (
-                <div key={rev.id} className="border border-border rounded-lg overflow-hidden">
-                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-muted/40 border-b border-border flex-wrap">
-                    <div className="flex items-center gap-2 min-w-0 text-xs">
-                      <span className="font-mono font-semibold text-primary tabular-nums">
-                        v{rev.version}
-                      </span>
-                      <UserAvatar
-                        url={rev.editorAvatar}
-                        name={rev.editorName || rev.editorUsername || '未知'}
-                        size="xs"
-                      />
-                      <span className="font-medium text-foreground truncate">
-                        {rev.editorName || rev.editorUsername || '系统'}
-                      </span>
-                      <span className="text-muted-foreground">
-                        <Time date={rev.createdAt} fromNow />
-                      </span>
-                      {rev.reason && (
-                        <span className="text-muted-foreground truncate">· {rev.reason}</span>
+                return (
+                  <div key={rev.id} className="border border-border rounded-lg overflow-hidden min-w-0">
+                    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-muted/40 border-b border-border flex-wrap min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 max-w-full text-xs">
+                        <span className="font-mono font-semibold text-primary tabular-nums shrink-0">
+                          v{rev.version}
+                        </span>
+                        <UserAvatar
+                          url={rev.editorAvatar}
+                          name={rev.editorName || rev.editorUsername || '未知'}
+                          size="xs"
+                          className="shrink-0"
+                        />
+                        <span className="font-medium text-foreground truncate">
+                          {rev.editorName || rev.editorUsername || '系统'}
+                        </span>
+                        <span className="text-muted-foreground shrink-0 whitespace-nowrap">
+                          <Time date={rev.createdAt} fromNow />
+                        </span>
+                        {rev.reason && (
+                          <span className="text-muted-foreground truncate" title={rev.reason}>
+                            · {rev.reason}
+                          </span>
+                        )}
+                      </div>
+
+                      {(canRestore || canDelete) && (
+                        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                          {canRestore && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-xs"
+                              disabled={isBusy}
+                              onClick={async (e) => {
+                                const ok = await confirm(e, {
+                                  title:
+                                    rev.version === 1
+                                      ? '确认恢复至初始版本？'
+                                      : `确认恢复至 v${rev.version} 修改前的内容？`,
+                                  description: '当前内容将被替换为此次修改前的版本，并自动保留当前内容的历史记录。',
+                                  confirmText: '确认恢复',
+                                });
+                                if (ok) {
+                                  handleRestore(rev);
+                                }
+                              }}
+                            >
+                              {restoringId === rev.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="w-3 h-3" />
+                              )}
+                              {rev.version === 1 ? '恢复至初始版本' : '恢复至修改前'}
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
+                              disabled={isBusy}
+                              onClick={async (e) => {
+                                const ok = await confirm(e, {
+                                  title: `确认永久删除 v${rev.version} 的编辑历史？`,
+                                  description: '删除后该条修改记录将被彻底清除且无法恢复，操作会记入管理日志。',
+                                  confirmText: '确认删除',
+                                  variant: 'destructive',
+                                });
+                                if (ok) {
+                                  handleDelete(rev);
+                                }
+                              }}
+                            >
+                              {deletingId === rev.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3 h-3" />
+                              )}
+                              删除
+                            </Button>
+                          )}
+                        </div>
                       )}
                     </div>
 
-                    {(canRestore || canDelete) && (
-                      <div className="flex items-center gap-1.5">
-                        {canRestore && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            className="h-7 px-2 text-xs"
-                            disabled={isBusy}
-                            onClick={async (e) => {
-                              const ok = await confirm(e, {
-                                title:
-                                  rev.version === 1
-                                    ? '确认恢复至初始版本？'
-                                    : `确认恢复至 v${rev.version} 修改前的内容？`,
-                                description: '当前内容将被替换为此次修改前的版本，并自动保留当前内容的历史记录。',
-                                confirmText: '确认恢复',
-                              });
-                              if (ok) {
-                                handleRestore(rev);
-                              }
-                            }}
-                          >
-                            {restoringId === rev.id ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <RotateCcw className="w-3 h-3" />
-                            )}
-                            {rev.version === 1 ? '恢复至初始版本' : '恢复至修改前'}
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
-                            disabled={isBusy}
-                            onClick={async (e) => {
-                              const ok = await confirm(e, {
-                                title: `确认永久删除 v${rev.version} 的编辑历史？`,
-                                description: '删除后该条修改记录将被彻底清除且无法恢复，操作会记入管理日志。',
-                                confirmText: '确认删除',
-                                variant: 'destructive',
-                              });
-                              if (ok) {
-                                handleDelete(rev);
-                              }
-                            }}
-                          >
-                            {deletingId === rev.id ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Trash2 className="w-3 h-3" />
-                            )}
-                            删除
-                          </Button>
-                        )}
+                    {titleChanged && (
+                      <div className="px-3.5 py-2 border-b border-border/60 text-xs space-y-1 bg-muted/15 min-w-0">
+                        <div className="text-destructive line-through wrap-anywhere">
+                          标题：{rev.previousTitle}
+                        </div>
+                        <div className="text-chart-2 font-medium wrap-anywhere">
+                          标题：{rev.newTitle}
+                        </div>
                       </div>
                     )}
-                  </div>
 
-                  {titleChanged && (
-                    <div className="px-3.5 py-2 border-b border-border/60 text-xs space-y-1 bg-muted/15">
-                      <div className="text-destructive line-through wrap-break-word">
-                        标题：{rev.previousTitle}
-                      </div>
-                      <div className="text-chart-2 font-medium wrap-break-word">
-                        标题：{rev.newTitle}
-                      </div>
+                    <div className="p-3 font-mono text-xs overflow-x-hidden max-h-64 overflow-y-auto space-y-0.5 bg-background">
+                      {diffLines.map((line, idx) => (
+                        <div
+                          key={idx}
+                          className={
+                            line.type === 'added'
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 rounded-xs whitespace-pre-wrap wrap-anywhere'
+                              : line.type === 'removed'
+                                ? 'bg-destructive/10 text-destructive px-2 py-0.5 rounded-xs whitespace-pre-wrap wrap-anywhere'
+                                : 'text-muted-foreground px-2 py-0.5 whitespace-pre-wrap wrap-anywhere'
+                          }
+                        >
+                          <span className="inline-block w-4 select-none opacity-60">
+                            {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
+                          </span>
+                          {line.text || ' '}
+                        </div>
+                      ))}
                     </div>
-                  )}
-
-                  <div className="p-3 font-mono text-xs overflow-x-auto max-h-64 overflow-y-auto space-y-0.5 bg-background">
-                    {diffLines.map((line, idx) => (
-                      <div
-                        key={idx}
-                        className={
-                          line.type === 'added'
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 px-2 py-0.5 rounded-xs whitespace-pre-wrap wrap-break-word'
-                            : line.type === 'removed'
-                              ? 'bg-destructive/10 text-destructive px-2 py-0.5 rounded-xs whitespace-pre-wrap wrap-break-word'
-                              : 'text-muted-foreground px-2 py-0.5 whitespace-pre-wrap wrap-break-word'
-                        }
-                      >
-                        <span className="inline-block w-4 select-none opacity-60">
-                          {line.type === 'added' ? '+' : line.type === 'removed' ? '-' : ' '}
-                        </span>
-                        {line.text || ' '}
-                      </div>
-                    ))}
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
+        </div>
       </DialogContent>
     </Dialog>
   );
