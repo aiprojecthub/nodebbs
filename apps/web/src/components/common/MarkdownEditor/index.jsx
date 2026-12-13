@@ -112,6 +112,9 @@ export default function MarkdownEditor({
   const [viewMode, setViewMode] = useState('edit');
   const [isExpanded, setIsExpanded] = useState(!minimal);
   const textareaRef = useRef(null);
+  const menuListRef = useRef(null);
+  const keyboardNavRef = useRef(false);
+  const lastPointerRef = useRef({ x: -1, y: -1 });
 
   // @mention / /slash 弹层状态
   const [trigger, setTrigger] = useState(null);
@@ -153,6 +156,7 @@ export default function MarkdownEditor({
           : (await apiClient.get('/search', { q: trigger.query, type: 'users', page: 1, limit: 6 }))?.items || [];
         if (!cancelled) {
           setMentionUsers(Array.isArray(items) ? items : []);
+          keyboardNavRef.current = true;
           setActiveIndex(0);
         }
       } catch {
@@ -190,9 +194,16 @@ export default function MarkdownEditor({
       setMenuPosition(getTriggerMenuPosition(textarea, trigger.start));
     };
 
+    const handleWindowScroll = (e) => {
+      if (menuListRef.current && e.target instanceof Node && menuListRef.current.contains(e.target)) {
+        return;
+      }
+      updatePosition();
+    };
+
     updatePosition();
     textarea.addEventListener('scroll', updatePosition, { passive: true });
-    window.addEventListener('scroll', updatePosition, { capture: true, passive: true });
+    window.addEventListener('scroll', handleWindowScroll, { capture: true, passive: true });
     window.addEventListener('resize', updatePosition);
 
     let resizeObserver = null;
@@ -203,11 +214,36 @@ export default function MarkdownEditor({
 
     return () => {
       textarea.removeEventListener('scroll', updatePosition);
-      window.removeEventListener('scroll', updatePosition, { capture: true });
+      window.removeEventListener('scroll', handleWindowScroll, { capture: true });
       window.removeEventListener('resize', updatePosition);
       resizeObserver?.disconnect();
     };
   }, [showMenu, trigger?.start, trigger?.type, value, viewMode]);
+
+  const hasMenuPosition = Boolean(menuPosition);
+
+  // 键盘上下切换选项时，保证当前高亮项在弹层可视区域内（仅滚动列表容器本身，不影响页面滚动）
+  useLayoutEffect(() => {
+    const menu = menuListRef.current;
+    if (!showMenu || !hasMenuPosition || !menu || menuItems.length === 0) return;
+    if (!keyboardNavRef.current) return;
+    keyboardNavRef.current = false;
+
+    const activeEl = menu.querySelector('[role="option"][aria-selected="true"]');
+    if (!activeEl) return;
+
+    const pad = 4;
+    const itemTop = activeEl.offsetTop;
+    const itemBottom = itemTop + activeEl.offsetHeight;
+    const viewTop = menu.scrollTop;
+    const viewBottom = viewTop + menu.clientHeight;
+
+    if (itemBottom > viewBottom - pad) {
+      menu.scrollTop = itemBottom - menu.clientHeight + pad;
+    } else if (itemTop < viewTop + pad) {
+      menu.scrollTop = Math.max(0, itemTop - pad);
+    }
+  }, [showMenu, hasMenuPosition, activeIndex, mentionUsers, menuItems.length, trigger?.type]);
 
   const applyMentionSelection = useCallback((user) => {
     if (!trigger) return;
@@ -230,7 +266,18 @@ export default function MarkdownEditor({
     const nextTrigger = detectTrigger(nextValue, caretPos);
     setTrigger(nextTrigger);
     if (nextTrigger?.type === 'slash') {
+      keyboardNavRef.current = true;
       setActiveIndex(0);
+    }
+  };
+
+  const handleOptionMouseMove = (idx, e) => {
+    const last = lastPointerRef.current;
+    if (last.x === e.clientX && last.y === e.clientY) return;
+    lastPointerRef.current = { x: e.clientX, y: e.clientY };
+    if (idx !== activeIndex) {
+      keyboardNavRef.current = false;
+      setActiveIndex(idx);
     }
   };
 
@@ -239,11 +286,13 @@ export default function MarkdownEditor({
     if (showMenu && menuItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
+        keyboardNavRef.current = true;
         setActiveIndex((prev) => (prev + 1) % menuItems.length);
         return;
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault();
+        keyboardNavRef.current = true;
         setActiveIndex((prev) => (prev - 1 + menuItems.length) % menuItems.length);
         return;
       }
@@ -459,70 +508,77 @@ export default function MarkdownEditor({
               {/* @mention 与 /slash 快捷弹层 */}
               {showMenu && menuPosition && (
                 <div
-                  role="listbox"
-                  aria-label={trigger.type === 'mention' ? '提及用户建议' : '快捷命令'}
                   style={menuPosition}
-                  className="absolute z-30 w-64 max-w-[calc(100%-1rem)] max-h-60 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-lg p-1"
+                  className="absolute z-30 w-64 max-w-[calc(100%-1rem)] max-h-60 flex flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
                 >
-                  <div className="px-2 py-1 text-xs font-medium text-muted-foreground border-b border-border/50 mb-1">
+                  <div className="shrink-0 px-3 py-1.5 text-xs font-medium text-muted-foreground border-b border-border/50">
                     {trigger.type === 'mention' ? '提及成员（↑↓ 选择，Enter 插入）' : '快捷插入（↑↓ 选择，Enter 插入）'}
                   </div>
 
-                  {trigger.type === 'mention' && mentionLoading && mentionUsers.length === 0 ? (
-                    <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      搜索成员...
-                    </div>
-                  ) : trigger.type === 'mention' ? (
-                    mentionUsers.map((u, idx) => (
-                      <button
-                        key={u.id}
-                        type="button"
-                        role="option"
-                        aria-selected={idx === activeIndex}
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          applyMentionSelection(u);
-                        }}
-                        className={cn(
-                          'w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left text-xs transition-colors cursor-pointer',
-                          idx === activeIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60'
-                        )}
-                      >
-                        <UserAvatar url={u.avatar} name={u.name || u.username} size="xs" />
-                        <div className="min-w-0 flex-1">
-                          <div className="font-medium truncate">{u.name || u.username}</div>
-                          <div className="text-muted-foreground truncate">@{u.username}</div>
-                        </div>
-                      </button>
-                    ))
-                  ) : (
-                    filteredSlashCommands.map((cmd, idx) => {
-                      const Icon = cmd.icon;
-                      return (
+                  <div
+                    ref={menuListRef}
+                    role="listbox"
+                    aria-label={trigger.type === 'mention' ? '提及用户建议' : '快捷命令'}
+                    className="relative flex-1 min-h-0 overflow-y-auto overscroll-contain p-1"
+                  >
+                    {trigger.type === 'mention' && mentionLoading && mentionUsers.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        搜索成员...
+                      </div>
+                    ) : trigger.type === 'mention' ? (
+                      mentionUsers.map((u, idx) => (
                         <button
-                          key={cmd.id}
+                          key={u.id}
                           type="button"
                           role="option"
                           aria-selected={idx === activeIndex}
+                          onMouseMove={(e) => handleOptionMouseMove(idx, e)}
                           onMouseDown={(e) => {
                             e.preventDefault();
-                            applySlashSelection(cmd);
+                            applyMentionSelection(u);
                           }}
                           className={cn(
-                            'w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left text-xs transition-colors cursor-pointer',
-                            idx === activeIndex ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60'
+                            'w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left text-xs cursor-pointer',
+                            idx === activeIndex && 'bg-accent text-accent-foreground',
                           )}
                         >
-                          <span className="flex items-center gap-2 font-medium">
-                            <Icon className="h-3.5 w-3.5 text-muted-foreground" />
-                            {cmd.label}
-                          </span>
-                          <span className="font-mono text-muted-foreground">{cmd.hint}</span>
+                          <UserAvatar url={u.avatar} name={u.name || u.username} size="xs" />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium truncate">{u.name || u.username}</div>
+                            <div className="text-muted-foreground truncate">@{u.username}</div>
+                          </div>
                         </button>
-                      );
-                    })
-                  )}
+                      ))
+                    ) : (
+                      filteredSlashCommands.map((cmd, idx) => {
+                        const Icon = cmd.icon;
+                        return (
+                          <button
+                            key={cmd.id}
+                            type="button"
+                            role="option"
+                            aria-selected={idx === activeIndex}
+                            onMouseMove={(e) => handleOptionMouseMove(idx, e)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applySlashSelection(cmd);
+                            }}
+                            className={cn(
+                              'w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-left text-xs cursor-pointer',
+                              idx === activeIndex && 'bg-accent text-accent-foreground',
+                            )}
+                          >
+                            <span className="flex items-center gap-2 font-medium">
+                              <Icon className="h-3.5 w-3.5 text-muted-foreground" />
+                              {cmd.label}
+                            </span>
+                            <span className="font-mono text-muted-foreground">{cmd.hint}</span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
               )}
             </div>
