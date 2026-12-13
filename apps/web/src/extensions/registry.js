@@ -7,7 +7,7 @@
  *   name?: string,                  // 展示名称
  *   dependencies?: string[],        // 依赖的其他扩展 id
  *   providers?: Array<Component>,   // 包裹在 RootLayout 上的 Provider 组件（接收 { initialData, children }）
- *   globalWidgets?: Array<Component>, // 根布局全局挂载组件（如 AutoCheckIn / 节日特效）
+ *   globalWidgets?: Array<Component>, // 根布局全局挂载组件（如 AutoCheckIn）
  *   ssrLoader?: () => Promise<object>, // 可选服务端初始数据加载器
  *   dashboardNav?: Array<object>,   // 管理后台侧边栏菜单项
  *   profileNav?: Array<object>,     // 个人中心侧边栏菜单项

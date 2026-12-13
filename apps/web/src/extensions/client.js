@@ -11,7 +11,6 @@ import { LedgerProvider } from '@/extensions/ledger/contexts/LedgerContext';
 import { AdsProvider } from '@/extensions/ads/components';
 import { EmojiProvider } from '@/components/common/Emoji/EmojiProvider';
 import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
-import { ChineseNewYear } from '@/components/effects/ChineseNewYear';
 
 function LedgerExtensionProvider({ initialData, children }) {
   return (
@@ -41,9 +40,6 @@ const CLIENT_BINDINGS = {
   },
   rewards: {
     globalWidgets: [AutoCheckIn],
-  },
-  effects: {
-    globalWidgets: [ChineseNewYear],
   },
   shop: {},
   badges: {},

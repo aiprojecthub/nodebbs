@@ -79,13 +79,6 @@ const EXTENSION_CATALOG = {
       'apps/web/src/app/profile/blocked',
     ],
   },
-  effects: {
-    scope: 'web-only',
-    dependencies: [],
-    apiDir: null,
-    webDir: 'apps/web/src/components/effects',
-    webRoutes: [],
-  },
 };
 
 /** 读取后端 ENABLED_EXTENSIONS */

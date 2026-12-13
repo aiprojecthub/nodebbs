@@ -18,7 +18,6 @@ export const ENABLED_WEB_EXTENSIONS = [
   'emojis',
   'invitations',
   'social',
-  'effects',
 ];
 
 const ALL_WEB_EXTENSIONS = new Map(
@@ -172,10 +171,6 @@ const ALL_WEB_EXTENSIONS = new Map(
           order: 20,
         },
       ],
-    }),
-    defineWebExtension({
-      id: 'effects',
-      name: '节日特效',
     }),
   ].map((ext) => [ext.id, ext])
 );
