@@ -2,9 +2,16 @@
 
 import { usePathname } from 'next/navigation';
 import Link from '@/components/common/Link';
+import RouteScrollReset from '@/components/common/RouteScrollReset';
 import { useForumTheme } from '@/contexts/ThemeContext';
 import { isDashboardPath } from '@/lib/theme';
+import { isSameTopicPath, isTopicFloorPath } from '@/utils/topicHref';
 import ForumAnnouncementBar from '@/modules/forum/ui/components/ForumAnnouncementBar';
+
+// 话题非首楼直达路由（/topic/:id/:postNumber，postNumber > 1）及同话题楼层间原地切换由 useTopicDetail 接管定位
+function shouldSkipForumScrollReset(pathname, prevPathname) {
+  return isTopicFloorPath(pathname) || isSameTopicPath(pathname, prevPathname);
+}
 
 /**
  * 区分前台业务外壳与管理后台独立工作台外壳：
@@ -39,6 +46,7 @@ export default function AppShellFrame({ header, banners, footer, children }) {
       {banners}
       <main data-nb="main" className="flex-1 flex flex-col">{children}</main>
       {footer}
+      <RouteScrollReset shouldSkip={shouldSkipForumScrollReset} />
     </div>
   );
 }

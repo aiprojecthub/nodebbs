@@ -3,7 +3,7 @@ import { useRouter } from 'next/navigation';
 import { postApi, topicApi } from '@/lib/api';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
-import { getPostHref } from '@/utils/topicHref';
+import { getPostHref, parseTopicPath } from '@/utils/topicHref';
 
 /**
  * 话题详情页核心逻辑 Hook
@@ -366,11 +366,13 @@ export function useTopicDetail({
   /**
    * 平滑滚动到指定楼层，并添加高亮效果
    * @param {number} postNumber - 楼层号
+   * @param {Function} [onExecuted] - 定时器真正触发并执行滚动后的回调
    */
-  const scrollToPost = (postNumber) => {
+  const scrollToPost = (postNumber, onExecuted) => {
     if (!postNumber) return;
     if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
     scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
       const element = document.querySelector(`[data-post-number="${postNumber}"]`);
       if (element) {
         element.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -380,6 +382,7 @@ export function useTopicDetail({
         element.classList.add('highlight-post');
         if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
         highlightTimerRef.current = setTimeout(() => element.classList.remove('highlight-post'), 4000);
+        onExecuted?.();
       }
     }, 200);
   };
@@ -422,19 +425,62 @@ export function useTopicDetail({
     }
   };
 
-  // 路由直达楼层定位（/topic/:id/:postNumber）
+  // 组件卸载时统一清理所有滚动与高亮定时器
   useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 路由直达楼层定位（/topic/:id/:postNumber）
+  // 1. 仅在定时器真正完成滚动后写入 lastHandledTargetRef，避免 React Strict Mode 模拟卸载清空定时器后永久跳过定位；
+  // 2. 仅清理本轮 effect 自身调度的定时器，避免 router.refresh() 误取消 jumpToPost 正在进行的定位；
+  // 3. 若楼层链接因目标不存在/已删/无权查看而降级为 targetPostNumber=null，兜底回顶避免停留在原列表滚动位置。
+  useEffect(() => {
+    let cancelled = false;
+    let scheduledByThisEffect = false;
+
     if (targetPostNumber && targetPostNumber > 1) {
       const targetKey = `${topic.id}:${currentPage}:${targetPostNumber}`;
       if (lastHandledTargetRef.current !== targetKey) {
-        lastHandledTargetRef.current = targetKey;
-        scrollToPost(targetPostNumber);
+        scheduledByThisEffect = true;
+        scrollToPost(targetPostNumber, () => {
+          if (!cancelled) {
+            lastHandledTargetRef.current = targetKey;
+          }
+        });
+      }
+    } else if (typeof window !== 'undefined' && !window.location.hash) {
+      const parsedPath = parseTopicPath(window.location.pathname);
+      if (parsedPath?.postNumber && parsedPath.postNumber > 1) {
+        const fallbackKey = `${topic.id}:${currentPage}:${parsedPath.postNumber}`;
+        if (
+          lastHandledTargetRef.current !== fallbackKey &&
+          (window.scrollY > 0 || document.documentElement.scrollTop > 0)
+        ) {
+          lastHandledTargetRef.current = fallbackKey;
+          try {
+            window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+          } catch {
+            window.scrollTo(0, 0);
+          }
+        }
       }
     }
 
     return () => {
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      cancelled = true;
+      if (scheduledByThisEffect && scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
     };
   }, [topic.id, currentPage, targetPostNumber]);
 

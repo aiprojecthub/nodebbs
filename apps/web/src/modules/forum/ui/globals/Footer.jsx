@@ -72,7 +72,7 @@ export default function Footer({ version }) {
     <footer
       data-nb="footer"
       data-nb-footer-style={footerStyle}
-      className="border-t border-border/60 mt-10 bg-card/35"
+      className="border-t border-border/60 mt-10 bg-card/35 [overflow-anchor:none]"
     >
       {isMultiColumn && (
         <div
