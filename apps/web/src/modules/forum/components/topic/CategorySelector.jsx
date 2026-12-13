@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils';
  * - 支持 allowClear 控制是否显示清空项（发帖必填传 false，搜索/父分类选填传 true）
  */
 export default function CategorySelector({
+  id,
   value,
   onChange,
   placeholder = '选择版块',
@@ -35,31 +36,38 @@ export default function CategorySelector({
   onlyTopLevel = false,
   featuredFirst = false,
   allowClear = true,
+  categories: externalCategories = null,
   className = '',
 }) {
   const [open, setOpen] = useState(false);
-  const [categories, setCategories] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [fetchedCategories, setFetchedCategories] = useState([]);
+  const [loading, setLoading] = useState(externalCategories === null);
   const [error, setError] = useState(false);
+  const categories = externalCategories ?? fetchedCategories;
 
   const fetchCategories = useCallback(async () => {
     setLoading(true);
     setError(false);
     try {
       const data = await categoryApi.getAll();
-      setCategories(Array.isArray(data) ? data : []);
+      setFetchedCategories(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error('获取版块列表失败:', err);
       setError(true);
-      setCategories([]);
+      setFetchedCategories([]);
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    if (externalCategories !== null) {
+      setLoading(false);
+      setError(false);
+      return;
+    }
     fetchCategories();
-  }, [fetchCategories]);
+  }, [externalCategories, fetchCategories]);
 
   // 构树并展平为带层级与完整祖先路径的列表
   const flattenedCategories = useMemo(() => {
@@ -174,6 +182,7 @@ export default function CategorySelector({
     <Popover open={open} onOpenChange={setOpen} modal={true}>
       <PopoverTrigger asChild>
         <Button
+          id={id}
           type="button"
           variant="outline"
           role="combobox"

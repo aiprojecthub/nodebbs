@@ -9,6 +9,19 @@ import { FormDialog } from '@/components/common/FormDialog';
 import CategorySelector from '@/modules/forum/components/topic/CategorySelector';
 import { cn } from '@/lib/utils';
 
+const PRESET_COLORS = [
+  '#3B82F6',
+  '#6366F1',
+  '#8B5CF6',
+  '#EC4899',
+  '#EF4444',
+  '#F59E0B',
+  '#10B981',
+  '#64748B',
+];
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
 export function CategoryFormDialog({
   open,
   onOpenChange,
@@ -52,6 +65,9 @@ export function CategoryFormDialog({
     setFormData({ ...formData, allowedRoleIds: [...next] });
   };
 
+  const isColorValid = HEX_COLOR_RE.test(String(formData.color || '').trim());
+  const pickerColor = isColorValid ? formData.color.trim() : '#3B82F6';
+
   return (
     <FormDialog
       open={open}
@@ -59,54 +75,119 @@ export function CategoryFormDialog({
       title={mode === 'create' ? '创建分类' : '编辑分类'}
       description={mode === 'create' ? '添加一个新的论坛分类' : '修改分类信息与访问权限'}
       submitText={mode === 'create' ? '创建' : '保存'}
+      maxWidth="sm:max-w-xl"
       onSubmit={onSubmit}
       loading={submitting}
     >
-      <div className="space-y-4 py-4">
-        <div className="space-y-2">
-          <Label htmlFor="name">名称 *</Label>
-          <Input
-            id="name"
-            value={formData.name}
-            onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-            placeholder="分类名称"
-          />
+      <div className="space-y-4 py-2">
+        {/* 名称 + Slug */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <Label htmlFor="name">名称 *</Label>
+            <Input
+              id="name"
+              value={formData.name}
+              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+              placeholder="分类名称"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="slug">
+              Slug{mode === 'create' ? '（可选）' : ''}
+            </Label>
+            <Input
+              id="slug"
+              value={formData.slug}
+              onChange={(e) => setFormData({ ...formData, slug: e.target.value })}
+              placeholder={mode === 'create' ? '留空自动生成' : ''}
+              className="font-mono"
+              spellCheck={false}
+            />
+          </div>
         </div>
-        <div className="space-y-2">
-          <Label htmlFor="slug">
-            Slug{mode === 'create' ? '（可选）' : ''}
-          </Label>
-          <Input
-            id="slug"
-            value={formData.slug}
-            onChange={(e) => setFormData({ ...formData, slug: e.target.value })}
-            placeholder={mode === 'create' ? '自动生成' : ''}
-          />
+
+        {/* 父分类 + 颜色 */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+          <div className="space-y-2">
+            <Label htmlFor="parentId">父分类（可选）</Label>
+            <CategorySelector
+              id="parentId"
+              categories={categories}
+              value={formData.parentId}
+              onChange={(value) => {
+                const nextParentId = value || null;
+                // 若选了私有父分类，自动关闭公开精选开关
+                const nextParent = nextParentId
+                  ? categories.find((c) => c.id === Number(nextParentId))
+                  : null;
+                const nextParentPrivate = Boolean(nextParent?.isPrivate || nextParent?.effectiveIsPrivate);
+                setFormData({
+                  ...formData,
+                  parentId: nextParentId,
+                  isFeatured: nextParentPrivate ? false : formData.isFeatured,
+                });
+              }}
+              placeholder="无（顶级分类）"
+              excludeId={selectedCategory?.id}
+            />
+            <p className="text-xs text-muted-foreground">
+              选择父分类后，此分类将成为其子分类
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="color">颜色</Label>
+            <div className="flex items-center gap-2">
+              <input
+                type="color"
+                aria-label="选择颜色"
+                value={pickerColor}
+                onChange={(e) =>
+                  setFormData({ ...formData, color: e.target.value.toUpperCase() })
+                }
+                className="h-9 w-11 shrink-0 cursor-pointer rounded-md border border-input bg-transparent p-1 shadow-xs"
+              />
+              <Input
+                id="color"
+                value={formData.color}
+                onChange={(e) =>
+                  setFormData({ ...formData, color: e.target.value })
+                }
+                placeholder="#3B82F6"
+                maxLength={7}
+                spellCheck={false}
+                aria-invalid={!isColorValid}
+                className="font-mono uppercase"
+              />
+            </div>
+            {!isColorValid && (
+              <p className="text-xs text-destructive">
+                请输入 6 位十六进制色值，如 #3B82F6
+              </p>
+            )}
+            <div className="flex items-center gap-1.5 pt-0.5">
+              {PRESET_COLORS.map((preset) => {
+                const isActive = formData.color?.toUpperCase() === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-label={`预设颜色 ${preset}`}
+                    onClick={() => setFormData({ ...formData, color: preset })}
+                    className={cn(
+                      'h-4 w-4 rounded-full cursor-pointer transition-transform hover:scale-110',
+                      isActive && 'ring-2 ring-foreground/70 ring-offset-2 ring-offset-background'
+                    )}
+                    style={{ backgroundColor: preset }}
+                  />
+                );
+              })}
+            </div>
+          </div>
         </div>
-        <div className="space-y-2">
-          <Label htmlFor="parentId">父分类（可选）</Label>
-          <CategorySelector
-            value={formData.parentId}
-            onChange={(value) => {
-              const nextParentId = value || null;
-              // 若选了私有父分类，自动关闭公开精选开关
-              const nextParent = nextParentId
-                ? categories.find((c) => c.id === Number(nextParentId))
-                : null;
-              const nextParentPrivate = Boolean(nextParent?.isPrivate || nextParent?.effectiveIsPrivate);
-              setFormData({
-                ...formData,
-                parentId: nextParentId,
-                isFeatured: nextParentPrivate ? false : formData.isFeatured,
-              });
-            }}
-            placeholder="无（顶级分类）"
-            excludeId={selectedCategory?.id}
-          />
-          <p className="text-xs text-muted-foreground mt-1">
-            选择一个父分类，使此分类成为子分类
-          </p>
-        </div>
+
+        {/* 描述 */}
         <div className="space-y-2">
           <Label htmlFor="description">描述</Label>
           <Textarea
@@ -116,27 +197,15 @@ export function CategoryFormDialog({
               setFormData({ ...formData, description: e.target.value })
             }
             placeholder="分类描述"
-            rows={3}
+            rows={2}
+            className="resize-none"
           />
-        </div>
-        <div className="grid grid-cols-2 gap-4">
-          <div className="space-y-2">
-            <Label htmlFor="color">颜色</Label>
-            <Input
-              id="color"
-              type="color"
-              value={formData.color}
-              onChange={(e) =>
-                setFormData({ ...formData, color: e.target.value })
-              }
-            />
-          </div>
         </div>
 
         {/* 精选分类 */}
-        <div className="flex items-center justify-between space-x-3 rounded-lg border border-border p-4">
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-border px-3.5 py-3">
           <div className="space-y-0.5">
-            <Label htmlFor="isFeatured" className="text-base">
+            <Label htmlFor="isFeatured" className="text-sm font-medium cursor-pointer">
               精选分类
             </Label>
             <p className="text-xs text-muted-foreground leading-relaxed">
@@ -156,11 +225,14 @@ export function CategoryFormDialog({
         </div>
 
         {/* 私有分类与角色级访问控制 */}
-        <div className="rounded-lg border border-border p-4 space-y-3">
-          <div className="flex items-center justify-between space-x-3">
+        <div className="rounded-lg border border-border p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-4">
             <div className="space-y-0.5">
-              <Label htmlFor="isPrivate" className="text-base inline-flex items-center gap-1.5">
-                <Lock className="h-4 w-4 text-muted-foreground" />
+              <Label
+                htmlFor="isPrivate"
+                className="text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Lock className="h-3.5 w-3.5 text-muted-foreground" />
                 私有分类（受限访问）
               </Label>
               <p className="text-xs text-muted-foreground leading-relaxed">

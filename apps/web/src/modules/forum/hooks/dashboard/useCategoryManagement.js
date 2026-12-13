@@ -97,8 +97,15 @@ export function useCategoryManagement() {
       return;
     }
 
+    const normalizedColor = String(formData.color || '').trim().toUpperCase();
+    if (!/^#[0-9A-F]{6}$/.test(normalizedColor)) {
+      toast.error('请输入有效的 6 位十六进制颜色值，如 #3B82F6');
+      return;
+    }
+
     const payload = {
       ...formData,
+      color: normalizedColor,
       isFeatured: formData.isPrivate ? false : Boolean(formData.isFeatured),
       allowedRoleIds: formData.isPrivate ? (formData.allowedRoleIds || []) : [],
     };
