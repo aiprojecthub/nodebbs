@@ -26,7 +26,6 @@ const ALL_EXTENSIONS = new Map(
     defineExtension({
       id: 'payment',
       name: '支付系统',
-      dependencies: ['ledger'],
       plugin: paymentPlugin,
     }),
     defineExtension({

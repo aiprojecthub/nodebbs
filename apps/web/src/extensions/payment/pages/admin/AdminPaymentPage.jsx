@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { CreditCard, Plus, RefreshCw, RotateCcw, Search, Settings2, Package, ReceiptText } from 'lucide-react';
+import { CreditCard, RefreshCw, RotateCcw, Search, Settings2, ReceiptText } from 'lucide-react';
 import { toast } from 'sonner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -27,13 +27,8 @@ import {
   PAYMENT_ORDER_STATUS_META,
   PAYMENT_PROVIDER_LABELS,
   formatFen,
+  parseYuanToFen,
 } from '@/extensions/payment/utils/constants';
-import { ledgerApi } from '@/extensions/ledger/api';
-import {
-  formatCurrencyAmount,
-  parseCurrencyInput,
-  toEditableCurrencyValue,
-} from '@/extensions/ledger/utils/formatters';
 
 const SCENE_OPTIONS = {
   alipay: [
@@ -57,25 +52,6 @@ export default function AdminPaymentPage() {
   const [editingProvider, setEditingProvider] = useState(null);
   const [providerForm, setProviderForm] = useState({});
   const [savingProvider, setSavingProvider] = useState(false);
-
-  // 套餐状态
-  const [packages, setPackages] = useState([]);
-  const [currencies, setCurrencies] = useState([]);
-  const [loadingPackages, setLoadingPackages] = useState(true);
-  const [pkgDialogOpen, setPkgDialogOpen] = useState(false);
-  const [editingPkg, setEditingPkg] = useState(null);
-  const [pkgForm, setPkgForm] = useState({
-    name: '',
-    description: '',
-    priceYuan: '10.00',
-    targetCurrencyCode: '',
-    creditDisplay: '100',
-    bonusCurrencyCode: '',
-    bonusDisplay: '0',
-    isActive: true,
-    displayOrder: 0,
-  });
-  const [savingPkg, setSavingPkg] = useState(false);
 
   // 订单与退款状态
   const [orders, setOrders] = useState([]);
@@ -102,22 +78,6 @@ export default function AdminPaymentPage() {
     }
   }, []);
 
-  const fetchPackagesAndCurrencies = useCallback(async () => {
-    setLoadingPackages(true);
-    try {
-      const [pkgList, currList] = await Promise.all([
-        paymentApi.admin.getPackages(),
-        ledgerApi.getCurrencies(),
-      ]);
-      setPackages(pkgList || []);
-      setCurrencies(currList || []);
-    } catch (error) {
-      toast.error(error.message || '获取充值套餐失败');
-    } finally {
-      setLoadingPackages(false);
-    }
-  }, []);
-
   const fetchOrders = useCallback(async (page = 1, status = statusFilter, keyword = orderKeyword) => {
     setLoadingOrders(true);
     try {
@@ -138,8 +98,7 @@ export default function AdminPaymentPage() {
 
   useEffect(() => {
     fetchProviders();
-    fetchPackagesAndCurrencies();
-  }, [fetchProviders, fetchPackagesAndCurrencies]);
+  }, [fetchProviders]);
 
   useEffect(() => {
     if (activeTab === 'orders') {
@@ -218,93 +177,6 @@ export default function AdminPaymentPage() {
     });
   };
 
-  // 打开套餐弹窗
-  const openCreatePkg = () => {
-    const defaultCurr = currencies.find((c) => c.code === 'gold') || currencies[0];
-    setEditingPkg(null);
-    setPkgForm({
-      name: '',
-      description: '',
-      priceYuan: '10.00',
-      targetCurrencyCode: defaultCurr?.code || 'credits',
-      creditDisplay: '10',
-      bonusCurrencyCode: '',
-      bonusDisplay: '0',
-      isActive: true,
-      displayOrder: 0,
-    });
-    setPkgDialogOpen(true);
-  };
-
-  const openEditPkg = (pkg) => {
-    const targetPrec = currencies.find((c) => c.code === pkg.targetCurrencyCode)?.precision ?? 0;
-    const bonusCode = pkg.bonusCurrencyCode || pkg.targetCurrencyCode;
-    const bonusPrec = currencies.find((c) => c.code === bonusCode)?.precision ?? 0;
-    setEditingPkg(pkg);
-    setPkgForm({
-      name: pkg.name,
-      description: pkg.description || '',
-      priceYuan: formatFen(pkg.priceAmount),
-      targetCurrencyCode: pkg.targetCurrencyCode,
-      creditDisplay: toEditableCurrencyValue(pkg.creditAmount, targetPrec),
-      bonusCurrencyCode: pkg.bonusCurrencyCode || '',
-      bonusDisplay: toEditableCurrencyValue(pkg.bonusAmount || 0, bonusPrec),
-      isActive: pkg.isActive,
-      displayOrder: pkg.displayOrder || 0,
-    });
-    setPkgDialogOpen(true);
-  };
-
-  const handleSavePkg = async () => {
-    const targetPrec = currencies.find((c) => c.code === pkgForm.targetCurrencyCode)?.precision ?? 0;
-    const bonusCode = pkgForm.bonusCurrencyCode || pkgForm.targetCurrencyCode;
-    const bonusPrec = currencies.find((c) => c.code === bonusCode)?.precision ?? 0;
-
-    const payload = {
-      name: pkgForm.name.trim(),
-      description: pkgForm.description.trim() || null,
-      priceAmount: parseCurrencyInput(pkgForm.priceYuan, 2),
-      targetCurrencyCode: pkgForm.targetCurrencyCode,
-      creditAmount: parseCurrencyInput(pkgForm.creditDisplay, targetPrec),
-      bonusCurrencyCode: pkgForm.bonusCurrencyCode || null,
-      bonusAmount: parseCurrencyInput(pkgForm.bonusDisplay, bonusPrec),
-      isActive: pkgForm.isActive,
-      displayOrder: Number(pkgForm.displayOrder) || 0,
-    };
-
-    if (!payload.name || payload.priceAmount <= 0 || payload.creditAmount <= 0) {
-      toast.error('请填写有效的套餐名称、售价与到账数量');
-      return;
-    }
-
-    setSavingPkg(true);
-    try {
-      if (editingPkg) {
-        await paymentApi.admin.updatePackage(editingPkg.id, payload);
-        toast.success('套餐已更新');
-      } else {
-        await paymentApi.admin.createPackage(payload);
-        toast.success('套餐已创建');
-      }
-      setPkgDialogOpen(false);
-      fetchPackagesAndCurrencies();
-    } catch (error) {
-      toast.error(error.message || '保存套餐失败');
-    } finally {
-      setSavingPkg(false);
-    }
-  };
-
-  const handleDeletePkg = async (pkg) => {
-    try {
-      await paymentApi.admin.deletePackage(pkg.id);
-      toast.success('套餐已删除');
-      fetchPackagesAndCurrencies();
-    } catch (error) {
-      toast.error(error.message || '删除套餐失败');
-    }
-  };
-
   // 手动同步查单
   const handleSyncOrder = async (orderNo) => {
     try {
@@ -326,9 +198,9 @@ export default function AdminPaymentPage() {
 
   const handleConfirmRefund = async () => {
     if (!refundOrder) return;
-    const amountFen = parseCurrencyInput(refundAmountYuan, 2);
-    if (amountFen <= 0) {
-      toast.error('请输入有效的退款金额');
+    const amountFen = parseYuanToFen(refundAmountYuan);
+    if (amountFen === null || amountFen <= 0) {
+      toast.error('请输入有效的退款金额（最多保留两位小数）');
       return;
     }
     setRefunding(true);
@@ -356,7 +228,7 @@ export default function AdminPaymentPage() {
             支付管理
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            配置支付宝与微信支付 API v3 渠道密钥、法币充值套餐，管理支付订单与原路退款。
+            配置支付宝与微信支付 API v3 渠道密钥，统一管理外部支付订单与原路退款。
           </p>
         </div>
       </div>
@@ -366,10 +238,6 @@ export default function AdminPaymentPage() {
           <TabsTrigger value="providers" className="gap-1.5">
             <Settings2 className="h-4 w-4" />
             支付渠道
-          </TabsTrigger>
-          <TabsTrigger value="packages" className="gap-1.5">
-            <Package className="h-4 w-4" />
-            充值套餐
           </TabsTrigger>
           <TabsTrigger value="orders" className="gap-1.5">
             <ReceiptText className="h-4 w-4" />
@@ -442,82 +310,7 @@ export default function AdminPaymentPage() {
           </div>
         </TabsContent>
 
-        {/* Tab 2: 充值套餐 */}
-        <TabsContent value="packages" className="mt-4 space-y-4">
-          <div className="flex justify-end">
-            <Button onClick={openCreatePkg} className="gap-1.5">
-              <Plus className="h-4 w-4" />
-              新建套餐
-            </Button>
-          </div>
-          <DataTable
-            loading={loadingPackages}
-            data={packages}
-            emptyMessage="暂无充值套餐"
-            columns={[
-              { key: 'name', label: '套餐名称' },
-              {
-                key: 'priceAmount',
-                label: '售价',
-                render: (val) => <span className="font-medium tabular-nums">¥{formatFen(val)}</span>,
-              },
-              {
-                key: 'creditAmount',
-                label: '到账数量',
-                render: (val, row) => (
-                  <span className="tabular-nums">
-                    {formatCurrencyAmount(val, row.targetCurrencyPrecision ?? 0)}{' '}
-                    {row.targetCurrencyName || row.targetCurrencyCode}
-                  </span>
-                ),
-              },
-              {
-                key: 'bonusAmount',
-                label: '赠送',
-                render: (val, row) =>
-                  Number(val) > 0 ? (
-                    <span className="text-amber-600 tabular-nums">
-                      +{formatCurrencyAmount(val, row.bonusCurrencyPrecision ?? row.targetCurrencyPrecision ?? 0)}{' '}
-                      {row.bonusCurrencyCode && row.bonusCurrencyCode !== row.targetCurrencyCode
-                        ? (row.bonusCurrencyName || row.bonusCurrencyCode)
-                        : ''}
-                    </span>
-                  ) : (
-                    '-'
-                  ),
-              },
-              {
-                key: 'isActive',
-                label: '状态',
-                render: (val) => (
-                  <Badge variant={val ? 'default' : 'secondary'}>{val ? '上架' : '下架'}</Badge>
-                ),
-              },
-              {
-                key: 'actions',
-                label: '操作',
-                align: 'right',
-                render: (_, row) => (
-                  <div className="flex justify-end gap-1">
-                    <Button variant="ghost" size="sm" onClick={() => openEditPkg(row)}>
-                      编辑
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="text-destructive"
-                      onClick={() => handleDeletePkg(row)}
-                    >
-                      删除
-                    </Button>
-                  </div>
-                ),
-              },
-            ]}
-          />
-        </TabsContent>
-
-        {/* Tab 3: 支付订单 */}
+        {/* Tab 2: 支付订单 */}
         <TabsContent value="orders" className="mt-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -862,134 +655,6 @@ export default function AdminPaymentPage() {
         )}
       </FormDialog>
 
-      {/* 套餐编辑弹窗 */}
-      <FormDialog
-        open={pkgDialogOpen}
-        onOpenChange={setPkgDialogOpen}
-        title={editingPkg ? '编辑充值套餐' : '新建充值套餐'}
-        loading={savingPkg}
-        onSubmit={handleSavePkg}
-      >
-        <div className="space-y-4 py-2">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label>套餐名称 *</Label>
-              <Input
-                value={pkgForm.name}
-                onChange={(e) => setPkgForm((p) => ({ ...p, name: e.target.value }))}
-                placeholder="例如：10元金币包"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>法币售价（元）*</Label>
-              <Input
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={pkgForm.priceYuan}
-                onChange={(e) => setPkgForm((p) => ({ ...p, priceYuan: e.target.value }))}
-                className="tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label>到账货币 *</Label>
-              <Select
-                value={pkgForm.targetCurrencyCode}
-                onValueChange={(v) => setPkgForm((p) => ({ ...p, targetCurrencyCode: v }))}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder="选择到账货币" />
-                </SelectTrigger>
-                <SelectContent>
-                  {currencies.map((c) => (
-                    <SelectItem key={c.code} value={c.code}>
-                      {c.name} ({c.code})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>基础到账数量 *</Label>
-              <Input
-                type="number"
-                min="0"
-                step="any"
-                value={pkgForm.creditDisplay}
-                onChange={(e) => setPkgForm((p) => ({ ...p, creditDisplay: e.target.value }))}
-                className="tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label>赠送币种（可选，默认同上）</Label>
-              <Select
-                value={pkgForm.bonusCurrencyCode || '_same'}
-                onValueChange={(v) =>
-                  setPkgForm((p) => ({ ...p, bonusCurrencyCode: v === '_same' ? '' : v }))
-                }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="_same">同到账货币</SelectItem>
-                  {currencies.map((c) => (
-                    <SelectItem key={c.code} value={c.code}>
-                      {c.name} ({c.code})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>赠送数量</Label>
-              <Input
-                type="number"
-                min="0"
-                step="any"
-                value={pkgForm.bonusDisplay}
-                onChange={(e) => setPkgForm((p) => ({ ...p, bonusDisplay: e.target.value }))}
-                className="tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label>套餐描述</Label>
-            <Input
-              value={pkgForm.description}
-              onChange={(e) => setPkgForm((p) => ({ ...p, description: e.target.value }))}
-              placeholder="例如：限时加赠 10%"
-            />
-          </div>
-
-          <div className="flex items-center justify-between pt-2">
-            <div className="flex items-center gap-2">
-              <Switch
-                checked={pkgForm.isActive}
-                onCheckedChange={(v) => setPkgForm((p) => ({ ...p, isActive: v }))}
-              />
-              <Label>立即上架</Label>
-            </div>
-            <div className="flex items-center gap-2">
-              <Label>排序</Label>
-              <Input
-                type="number"
-                className="w-20 tabular-nums"
-                value={pkgForm.displayOrder}
-                onChange={(e) => setPkgForm((p) => ({ ...p, displayOrder: e.target.value }))}
-              />
-            </div>
-          </div>
-        </div>
-      </FormDialog>
-
       {/* 原路退款弹窗 */}
       <FormDialog
         open={!!refundOrder}
@@ -1016,7 +681,7 @@ export default function AdminPaymentPage() {
               className="tabular-nums"
             />
             <p className="text-xs text-muted-foreground">
-              全额退款将自动冲正已入账的充值币或收回商城商品/勋章。
+              全额退款将联动对应业务处理器自动回滚已履约权益。
             </p>
           </div>
           <div className="space-y-1.5">

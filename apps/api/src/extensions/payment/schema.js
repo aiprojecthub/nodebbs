@@ -12,7 +12,6 @@ import {
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
 import { users } from '../../db/schema.js';
-import { sysCurrencies } from '../ledger/schema.js';
 import { $defaults } from '../../db/columns.js';
 import { DEFAULT_FIAT_CURRENCY } from './constants.js';
 
@@ -37,37 +36,7 @@ export const paymentProviders = pgTable(
   ]
 );
 
-// ============ 2. Payment Recharge Packages (法币充值套餐) ============
-export const paymentRechargePackages = pgTable(
-  'payment_recharge_packages',
-  {
-    ...$defaults,
-    name: varchar('name', { length: 100 }).notNull(),
-    description: text('description'),
-    priceAmount: bigint('price_amount', { mode: 'number' }).notNull(), // 法币售价（分）
-    fiatCurrency: varchar('fiat_currency', { length: 10 }).notNull().default(DEFAULT_FIAT_CURRENCY),
-    targetCurrencyCode: varchar('target_currency_code', { length: 20 })
-      .notNull()
-      .references(() => sysCurrencies.code, { onDelete: 'restrict' }),
-    creditAmount: bigint('credit_amount', { mode: 'number' }).notNull(), // 基础到账数量（最小货币单位）
-    bonusCurrencyCode: varchar('bonus_currency_code', { length: 20 }).references(
-      () => sysCurrencies.code,
-      { onDelete: 'restrict' }
-    ),
-    bonusAmount: bigint('bonus_amount', { mode: 'number' }).notNull().default(0), // 赠送数量（最小货币单位）
-    isActive: boolean('is_active').notNull().default(true),
-    displayOrder: integer('display_order').notNull().default(0),
-  },
-  (table) => [
-    index('payment_recharge_packages_active_idx').on(table.isActive),
-    index('payment_recharge_packages_display_order_idx').on(table.displayOrder),
-    check('payment_packages_price_positive', sql`${table.priceAmount} > 0`),
-    check('payment_packages_credit_positive', sql`${table.creditAmount} > 0`),
-    check('payment_packages_bonus_non_negative', sql`${table.bonusAmount} >= 0`),
-  ]
-);
-
-// ============ 3. Payment Orders (统一外部支付单) ============
+// ============ 2. Payment Orders (统一外部支付单) ============
 export const paymentOrders = pgTable(
   'payment_orders',
   {
@@ -76,7 +45,7 @@ export const paymentOrders = pgTable(
     userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
     provider: varchar('provider', { length: 30 }).notNull(), // 'alipay' | 'wechat'
     scene: varchar('scene', { length: 30 }).notNull(), // 'alipay_qr' | 'wechat_native' ...
-    bizType: varchar('biz_type', { length: 40 }).notNull(), // 'ledger_recharge' | 'shop_order'
+    bizType: varchar('biz_type', { length: 40 }).notNull(), // 由各业务方自定，如 'ledger_recharge' | 'shop_order' | 'membership_order'
     bizOrderNo: varchar('biz_order_no', { length: 64 }),
     subject: varchar('subject', { length: 128 }).notNull(),
     amount: bigint('amount', { mode: 'number' }).notNull(), // 应付法币金额（分）
@@ -89,7 +58,7 @@ export const paymentOrders = pgTable(
     paidAt: timestamp('paid_at', { withTimezone: true }),
     fulfilledAt: timestamp('fulfilled_at', { withTimezone: true }),
     closedAt: timestamp('closed_at', { withTimezone: true }),
-    bizPayload: text('biz_payload'), // JSON: 充值套餐或商品快照
+    bizPayload: text('biz_payload'), // JSON: 业务快照与履约回执
     channelPayload: text('channel_payload'), // JSON: 下单返回（qrCode / redirectUrl 等）
     clientIp: varchar('client_ip', { length: 45 }),
   },
@@ -117,7 +86,7 @@ export const paymentOrdersRelations = relations(paymentOrders, ({ one, many }) =
   refunds: many(paymentRefunds),
 }));
 
-// ============ 4. Payment Refunds (原路退款单) ============
+// ============ 3. Payment Refunds (原路退款单) ============
 export const paymentRefunds = pgTable(
   'payment_refunds',
   {
@@ -158,7 +127,7 @@ export const paymentRefundsRelations = relations(paymentRefunds, ({ one }) => ({
   }),
 }));
 
-// ============ 5. Payment Webhook Events (回调事件审计与防重放) ============
+// ============ 4. Payment Webhook Events (回调事件审计与防重放) ============
 export const paymentWebhookEvents = pgTable(
   'payment_webhook_events',
   {

@@ -13,7 +13,12 @@ import { EmojiProvider } from '@/components/common/Emoji/EmojiProvider';
 import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
 import { paymentApi } from '@/extensions/payment/api';
 import { PaymentCheckoutDialog } from '@/extensions/payment/components/user/PaymentCheckoutDialog';
-import { pickDefaultScene } from '@/extensions/payment/utils/constants';
+import {
+  PAYMENT_ORDER_STATUS_META,
+  PAYMENT_PROVIDER_LABELS,
+  formatFen,
+  pickDefaultScene,
+} from '@/extensions/payment/utils/constants';
 
 function LedgerExtensionProvider({ initialData, children }) {
   return (
@@ -51,6 +56,9 @@ const CLIENT_BINDINGS = {
       api: paymentApi,
       CheckoutDialog: PaymentCheckoutDialog,
       pickDefaultScene,
+      formatFen,
+      PAYMENT_ORDER_STATUS_META,
+      PAYMENT_PROVIDER_LABELS,
     },
   },
 };

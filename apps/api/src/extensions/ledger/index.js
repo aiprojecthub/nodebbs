@@ -2,6 +2,7 @@ import fp from 'fastify-plugin';
 import { and, eq, gt } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { LedgerService } from './services/ledgerService.js';
+import { registerLedgerPaymentHandler } from './services/rechargeService.js';
 import ledgerRoutes from './routes.js';
 import { sysAccounts } from './schema.js';
 import { registerUserAnonymizeHook } from '../../services/user/index.js';
@@ -39,6 +40,11 @@ async function ledgerPlugin(fastify, options) {
       }
     });
   }
+
+  // 若支付扩展已启用，自动对接 'ledger_recharge' 法币充值入账与退款冲正闭环
+  fastify.addHook('onReady', async () => {
+    registerLedgerPaymentHandler(fastify);
+  });
 
   fastify.register(ledgerRoutes, { prefix: '/api/ledger' });
 

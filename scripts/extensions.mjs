@@ -25,14 +25,19 @@ const EXTENSION_CATALOG = {
     dependencies: [],
     apiDir: 'apps/api/src/extensions/ledger',
     webDir: 'apps/web/src/extensions/ledger',
-    webRoutes: ['apps/web/src/app/dashboard/ledger', 'apps/web/src/app/profile/wallet', 'apps/web/src/app/profile/rewards'],
+    webRoutes: [
+      'apps/web/src/app/dashboard/ledger',
+      'apps/web/src/app/profile/wallet',
+      'apps/web/src/app/profile/recharge',
+      'apps/web/src/app/profile/rewards',
+    ],
   },
   payment: {
     scope: 'fullstack',
-    dependencies: ['ledger'],
+    dependencies: [],
     apiDir: 'apps/api/src/extensions/payment',
     webDir: 'apps/web/src/extensions/payment',
-    webRoutes: ['apps/web/src/app/dashboard/payment', 'apps/web/src/app/profile/recharge'],
+    webRoutes: ['apps/web/src/app/dashboard/payment'],
   },
   shop: {
     scope: 'fullstack',

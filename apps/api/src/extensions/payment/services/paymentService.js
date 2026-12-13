@@ -2,17 +2,14 @@ import { randomBytes } from 'node:crypto';
 import db from '../../../db/index.js';
 import {
   paymentOrders,
-  paymentRechargePackages,
   paymentRefunds,
   paymentWebhookEvents,
 } from '../schema.js';
-import { sysCurrencies } from '../../ledger/schema.js';
-import { and, asc, count, desc, eq, ilike, inArray, lt, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, lt, or, sql } from 'drizzle-orm';
 import { safeJsonParse, scopeIdempotencyKey } from '../utils.js';
 import {
   DEFAULT_FIAT_CURRENCY,
   DEFAULT_ORDER_TTL_MINUTES,
-  PAYMENT_BIZ_TYPES,
   PAYMENT_ORDER_STATUS,
   PAYMENT_REFUND_STATUS,
   PROVIDER_DEFAULT_SCENES,
@@ -30,8 +27,8 @@ function generatePaymentNo(prefix = 'PO') {
 }
 
 /**
- * 统一支付服务
- * - 维护业务履约处理器注册表（ledger_recharge 内置，shop_order 等按需注册）
+ * 统一支付服务（纯收单内核，无具体业务扩展依赖）
+ * - 维护业务履约处理器注册表（各业务扩展通过 registerBizHandler 按需注册）
  * - 处理建单、Webhook 验签入账、主动查单补单、超时关单与原路退款闭环
  */
 export class PaymentService {
@@ -39,110 +36,58 @@ export class PaymentService {
     this.fastify = fastify;
     this.providerService = providerService;
     this.bizHandlers = new Map();
+  }
 
-    // 内置法币充值虚拟币业务处理器（仅支持全额退款，避免退 99% 款却保留 100% 充值币/赠金）
-    this.registerBizHandler(PAYMENT_BIZ_TYPES.LEDGER_RECHARGE, {
-      allowPartialRefund: false,
-      onPaid: async ({ tx, order }) => {
-        const ledger = this.fastify.ledger;
-        if (!ledger) {
-          throw payErr('账本服务不可用，无法完成充值入账', 503);
-        }
-        const payload = safeJsonParse(order.bizPayload, {});
-        const targetCurrencyCode = payload.targetCurrencyCode;
-        const creditAmount = Number(payload.creditAmount || 0);
-        const bonusCurrencyCode = payload.bonusCurrencyCode || targetCurrencyCode;
-        const bonusAmount = Number(payload.bonusAmount || 0);
+  /**
+   * 生成符合微信/支付宝规范的商户订单号（<= 32 字符）
+   * @param {string} [prefix='PO']
+   */
+  generateOrderNo(prefix = 'PO') {
+    return generatePaymentNo(prefix);
+  }
 
-        if (!targetCurrencyCode || creditAmount <= 0) {
-          throw payErr('充值订单快照缺少有效币种或数量', 500);
-        }
+  /**
+   * 按用户隔离幂等键查询已存在的支付单（供业务方在预扣资源前防重入）
+   */
+  async findByIdempotencyKey(userId, idempotencyKey) {
+    const scopedKey = scopeIdempotencyKey(`u:${userId ?? 'anon'}`, idempotencyKey);
+    if (!scopedKey) return null;
+    const [existing] = await db
+      .select()
+      .from(paymentOrders)
+      .where(
+        and(
+          eq(paymentOrders.idempotencyKey, scopedKey),
+          userId != null ? eq(paymentOrders.userId, userId) : undefined
+        )
+      )
+      .limit(1);
+    if (!existing) return null;
+    return {
+      order: existing,
+      payment: safeJsonParse(existing.channelPayload, null),
+      deduplicated: true,
+    };
+  }
 
-        const mainTx = await ledger.grant({
-          userId: order.userId,
-          amount: creditAmount,
-          currencyCode: targetCurrencyCode,
-          type: 'payment_recharge',
-          referenceType: 'payment_order',
-          referenceId: order.orderNo,
-          idempotencyKey: `pay_recharge:${order.orderNo}`,
-          description: `法币充值：${payload.packageName || order.subject}`,
-          metadata: {
-            paymentOrderNo: order.orderNo,
-            provider: order.provider,
-            fiatAmount: Number(order.amount),
-            fiatCurrency: order.fiatCurrency,
-            packageId: payload.packageId || null,
-          },
-          tx,
-          allowInactiveCurrency: true,
-          ignoreFrozen: true,
-        });
-
-        let bonusTx = null;
-        if (bonusAmount > 0 && bonusCurrencyCode) {
-          bonusTx = await ledger.grant({
-            userId: order.userId,
-            amount: bonusAmount,
-            currencyCode: bonusCurrencyCode,
-            type: 'payment_recharge_bonus',
-            referenceType: 'payment_order',
-            referenceId: order.orderNo,
-            idempotencyKey: `pay_recharge_bonus:${order.orderNo}`,
-            description: `充值赠送：${payload.packageName || order.subject}`,
-            metadata: {
-              paymentOrderNo: order.orderNo,
-              provider: order.provider,
-              packageId: payload.packageId || null,
-            },
-            tx,
-            allowInactiveCurrency: true,
-            ignoreFrozen: true,
-          });
-        }
-
-        return {
-          ledgerTransactionId: mainTx.id,
-          bonusLedgerTransactionId: bonusTx?.id || null,
-        };
-      },
-
-      onRefunded: async ({ tx, order, refund, isFullRefund }) => {
-        if (!isFullRefund) return;
-        const ledger = this.fastify.ledger;
-        if (!ledger) return;
-
-        const payload = safeJsonParse(order.bizPayload, {});
-        const fulfillResult = payload.fulfillResult || {};
-
-        if (fulfillResult.ledgerTransactionId) {
-          await ledger.reverse({
-            originalTransactionId: fulfillResult.ledgerTransactionId,
-            type: 'payment_recharge_refund',
-            reason: refund.reason || `充值订单退款: ${order.orderNo}`,
-            idempotencyKey: `pay_refund:${refund.refundNo}:main`,
-            allowNegative: true,
-            tx,
-          });
-        }
-        if (fulfillResult.bonusLedgerTransactionId) {
-          await ledger.reverse({
-            originalTransactionId: fulfillResult.bonusLedgerTransactionId,
-            type: 'payment_recharge_bonus_refund',
-            reason: refund.reason || `充值赠金退款收回: ${order.orderNo}`,
-            idempotencyKey: `pay_refund:${refund.refundNo}:bonus`,
-            allowNegative: true,
-            tx,
-          });
-        }
-      },
+  /**
+   * 预校验支付渠道与支付场景是否可用，并返回 adapter / record / scene
+   */
+  async resolveProviderScene(provider, scene = null) {
+    const { adapter, record: providerRecord } = await this.providerService.getAdapter(provider, {
+      requireEnabled: true,
     });
+    const effectiveScene =
+      scene ||
+      safeJsonParse(providerRecord.supportedScenes, PROVIDER_DEFAULT_SCENES[provider])[0];
+    this.assertSceneSupported(providerRecord, effectiveScene);
+    return { adapter, providerRecord, scene: effectiveScene };
   }
 
   /**
    * 注册业务履约处理器
    * @param {string} bizType
-   * @param {{ onPaid?: Function, onClosed?: Function, onRefunded?: Function }} handler
+   * @param {{ allowPartialRefund?: boolean, onPaid?: Function, onClosed?: Function, onRefunded?: Function }} handler
    */
   registerBizHandler(bizType, handler) {
     this.bizHandlers.set(bizType, handler);
@@ -151,115 +96,6 @@ export class PaymentService {
 
   getBizHandler(bizType) {
     return this.bizHandlers.get(bizType) || null;
-  }
-
-  // ============ 充值套餐管理 ============
-
-  async listRechargePackages({ includeInactive = false } = {}) {
-    const query = db
-      .select({
-        id: paymentRechargePackages.id,
-        name: paymentRechargePackages.name,
-        description: paymentRechargePackages.description,
-        priceAmount: paymentRechargePackages.priceAmount,
-        fiatCurrency: paymentRechargePackages.fiatCurrency,
-        targetCurrencyCode: paymentRechargePackages.targetCurrencyCode,
-        targetCurrencyName: sysCurrencies.name,
-        targetCurrencySymbol: sysCurrencies.symbol,
-        targetCurrencyPrecision: sysCurrencies.precision,
-        creditAmount: paymentRechargePackages.creditAmount,
-        bonusCurrencyCode: paymentRechargePackages.bonusCurrencyCode,
-        bonusAmount: paymentRechargePackages.bonusAmount,
-        isActive: paymentRechargePackages.isActive,
-        displayOrder: paymentRechargePackages.displayOrder,
-        createdAt: paymentRechargePackages.createdAt,
-        updatedAt: paymentRechargePackages.updatedAt,
-      })
-      .from(paymentRechargePackages)
-      .leftJoin(sysCurrencies, eq(paymentRechargePackages.targetCurrencyCode, sysCurrencies.code));
-
-    if (!includeInactive) {
-      query.where(eq(paymentRechargePackages.isActive, true));
-    }
-
-    const rows = await query.orderBy(asc(paymentRechargePackages.displayOrder), asc(paymentRechargePackages.id));
-
-    // 补充赠金币种的名称/符号/精度（解决跨币种赠送前端精度错乱）
-    const bonusCodes = [...new Set(rows.map((r) => r.bonusCurrencyCode).filter(Boolean))];
-    const bonusCurrencyMap = new Map();
-    if (bonusCodes.length > 0) {
-      const bonusRows = await db
-        .select({
-          code: sysCurrencies.code,
-          name: sysCurrencies.name,
-          symbol: sysCurrencies.symbol,
-          precision: sysCurrencies.precision,
-        })
-        .from(sysCurrencies)
-        .where(inArray(sysCurrencies.code, bonusCodes));
-      bonusRows.forEach((c) => bonusCurrencyMap.set(c.code, c));
-    }
-
-    return rows.map((row) => {
-      const bonusCurr = row.bonusCurrencyCode ? bonusCurrencyMap.get(row.bonusCurrencyCode) : null;
-      return {
-        ...row,
-        bonusCurrencyName: bonusCurr?.name || row.targetCurrencyName || row.targetCurrencyCode,
-        bonusCurrencySymbol: bonusCurr?.symbol ?? row.targetCurrencySymbol ?? '',
-        bonusCurrencyPrecision: bonusCurr ? bonusCurr.precision : (row.targetCurrencyPrecision ?? 0),
-      };
-    });
-  }
-
-  async createRechargePackage(data) {
-    const [pkg] = await db
-      .insert(paymentRechargePackages)
-      .values({
-        name: data.name,
-        description: data.description || null,
-        priceAmount: Number(data.priceAmount),
-        fiatCurrency: data.fiatCurrency || DEFAULT_FIAT_CURRENCY,
-        targetCurrencyCode: data.targetCurrencyCode,
-        creditAmount: Number(data.creditAmount),
-        bonusCurrencyCode: data.bonusCurrencyCode || null,
-        bonusAmount: Number(data.bonusAmount || 0),
-        isActive: data.isActive !== undefined ? Boolean(data.isActive) : true,
-        displayOrder: Number(data.displayOrder || 0),
-      })
-      .returning();
-    return pkg;
-  }
-
-  async updateRechargePackage(id, data) {
-    const updateData = {};
-    if (data.name !== undefined) updateData.name = data.name;
-    if (data.description !== undefined) updateData.description = data.description || null;
-    if (data.priceAmount !== undefined) updateData.priceAmount = Number(data.priceAmount);
-    if (data.fiatCurrency !== undefined) updateData.fiatCurrency = data.fiatCurrency;
-    if (data.targetCurrencyCode !== undefined) updateData.targetCurrencyCode = data.targetCurrencyCode;
-    if (data.creditAmount !== undefined) updateData.creditAmount = Number(data.creditAmount);
-    if (data.bonusCurrencyCode !== undefined) updateData.bonusCurrencyCode = data.bonusCurrencyCode || null;
-    if (data.bonusAmount !== undefined) updateData.bonusAmount = Number(data.bonusAmount || 0);
-    if (data.isActive !== undefined) updateData.isActive = Boolean(data.isActive);
-    if (data.displayOrder !== undefined) updateData.displayOrder = Number(data.displayOrder);
-
-    const [pkg] = await db
-      .update(paymentRechargePackages)
-      .set(updateData)
-      .where(eq(paymentRechargePackages.id, id))
-      .returning();
-
-    if (!pkg) throw payErr('充值套餐不存在', 404);
-    return pkg;
-  }
-
-  async deleteRechargePackage(id) {
-    const [deleted] = await db
-      .delete(paymentRechargePackages)
-      .where(eq(paymentRechargePackages.id, id))
-      .returning();
-    if (!deleted) throw payErr('充值套餐不存在', 404);
-    return { success: true };
   }
 
   // ============ 通用建单入口（任意业务模块即插即用） ============
@@ -332,34 +168,17 @@ export class PaymentService {
 
     // 按用户隔离幂等键，彻底杜绝跨用户 IDOR 读取他人订单/二维码
     const scopedIdempotencyKey = scopeIdempotencyKey(`u:${userId ?? 'anon'}`, idempotencyKey);
-
     if (scopedIdempotencyKey) {
-      const [existing] = await db
-        .select()
-        .from(paymentOrders)
-        .where(
-          and(
-            eq(paymentOrders.idempotencyKey, scopedIdempotencyKey),
-            userId != null ? eq(paymentOrders.userId, userId) : undefined
-          )
-        )
-        .limit(1);
+      const existing = await this.findByIdempotencyKey(userId, idempotencyKey);
       if (existing) {
-        return {
-          order: existing,
-          payment: safeJsonParse(existing.channelPayload, null),
-          deduplicated: true,
-        };
+        return existing;
       }
     }
 
-    const { adapter, record: providerRecord } = await this.providerService.getAdapter(provider, {
-      requireEnabled: true,
-    });
-    const effectiveScene =
-      scene ||
-      safeJsonParse(providerRecord.supportedScenes, PROVIDER_DEFAULT_SCENES[provider])[0];
-    this.assertSceneSupported(providerRecord, effectiveScene);
+    const { adapter, providerRecord, scene: effectiveScene } = await this.resolveProviderScene(
+      provider,
+      scene
+    );
 
     const finalOrderNo = orderNo || generatePaymentNo('PO');
     const safeTtl = Math.max(1, Math.min(24 * 60, Number(ttlMinutes) || DEFAULT_ORDER_TTL_MINUTES));
@@ -418,174 +237,6 @@ export class PaymentService {
       }
       throw error;
     }
-  }
-
-  /**
-   * 创建法币充值支付单（基于通用 createOrder）
-   */
-  async createRechargeOrder({
-    userId,
-    packageId,
-    provider,
-    scene,
-    idempotencyKey = null,
-    clientIp = null,
-    openid = null,
-    returnUrl = null,
-    request = null,
-  }) {
-    const [pkg] = await db
-      .select()
-      .from(paymentRechargePackages)
-      .where(eq(paymentRechargePackages.id, packageId))
-      .limit(1);
-
-    if (!pkg || !pkg.isActive) {
-      throw payErr('充值套餐不存在或已下架', 404);
-    }
-
-    return await this.createOrder({
-      userId,
-      bizType: PAYMENT_BIZ_TYPES.LEDGER_RECHARGE,
-      bizOrderNo: String(pkg.id),
-      subject: `账户充值 - ${pkg.name}`,
-      amount: Number(pkg.priceAmount),
-      fiatCurrency: pkg.fiatCurrency || DEFAULT_FIAT_CURRENCY,
-      provider,
-      scene,
-      bizPayload: {
-        packageId: pkg.id,
-        packageName: pkg.name,
-        targetCurrencyCode: pkg.targetCurrencyCode,
-        creditAmount: Number(pkg.creditAmount),
-        bonusCurrencyCode: pkg.bonusCurrencyCode || pkg.targetCurrencyCode,
-        bonusAmount: Number(pkg.bonusAmount || 0),
-      },
-      idempotencyKey,
-      clientIp,
-      openid,
-      returnUrl,
-      request,
-    });
-  }
-
-  /**
-   * 创建商城商品法币直购支付单（基于通用 createOrder + P1 shop_orders 预扣库存与履约闭环）
-   */
-  async createShopOrder({
-    userId,
-    recipientUserId = null,
-    itemId,
-    quantity = 1,
-    giftMessage = null,
-    provider,
-    scene,
-    idempotencyKey = null,
-    clientIp = null,
-    openid = null,
-    returnUrl = null,
-    request = null,
-  }) {
-    if (!this.fastify.shop?.createPendingOrder) {
-      throw payErr('商城扩展未启用，无法发起商品直购', 400);
-    }
-
-    // 预检同用户幂等重入，避免重复创建 pending 商城单
-    const scopedPayKey = scopeIdempotencyKey(`u:${userId}`, idempotencyKey);
-    if (scopedPayKey) {
-      const [existing] = await db
-        .select()
-        .from(paymentOrders)
-        .where(and(eq(paymentOrders.idempotencyKey, scopedPayKey), eq(paymentOrders.userId, userId)))
-        .limit(1);
-      if (existing) {
-        return {
-          order: existing,
-          payment: safeJsonParse(existing.channelPayload, null),
-          deduplicated: true,
-        };
-      }
-    }
-
-    // 预校验渠道与场景，避免无效请求先建商城待支付单
-    const { record: providerRecord } = await this.providerService.getAdapter(provider, {
-      requireEnabled: true,
-    });
-    const effectiveScene =
-      scene ||
-      safeJsonParse(providerRecord.supportedScenes, PROVIDER_DEFAULT_SCENES[provider])[0];
-    this.assertSceneSupported(providerRecord, effectiveScene);
-
-    const paymentOrderNo = generatePaymentNo('PO');
-
-    // 1. 先创建待支付商城订单并预扣库存
-    const shopOrder = await this.fastify.shop.createPendingOrder({
-      buyerUserId: userId,
-      recipientUserId: recipientUserId || userId,
-      itemId,
-      quantity,
-      paymentChannel: 'external_payment',
-      paymentOrderNo,
-      giftMessage,
-      idempotencyKey: idempotencyKey ? `shop_pay:${idempotencyKey}` : null,
-    });
-
-    // 2. 确定法币直购金额（分）：
-    //    优先读取商品 metadata.fiatPriceFen；否则要求商品币种为 fiat_balance (precision=2)
-    const snapshot = safeJsonParse(shopOrder.itemSnapshot, {});
-    const itemMeta = safeJsonParse(snapshot.metadata, {});
-    let fiatUnitFen = null;
-
-    if (itemMeta.fiatPriceFen && Number.isSafeInteger(Number(itemMeta.fiatPriceFen)) && Number(itemMeta.fiatPriceFen) > 0) {
-      fiatUnitFen = Number(itemMeta.fiatPriceFen);
-    } else {
-      const [curr] = await db
-        .select({ kind: sysCurrencies.kind, precision: sysCurrencies.precision })
-        .from(sysCurrencies)
-        .where(eq(sysCurrencies.code, shopOrder.currencyCode))
-        .limit(1);
-
-      if (curr?.kind === 'fiat_balance' && Number(curr.precision) === 2 && Number(shopOrder.unitPrice) > 0) {
-        fiatUnitFen = Number(shopOrder.unitPrice);
-      }
-    }
-
-    if (!fiatUnitFen || fiatUnitFen <= 0) {
-      await this.fastify.shop.cancelOrder(shopOrder.orderNo, { reason: '未配置法币直购价格' }).catch(() => {});
-      throw payErr('该商品暂不支持人民币直接支付，请先充值后使用余额购买', 400, 'FIAT_PRICE_NOT_CONFIGURED');
-    }
-
-    const totalFiatFen = fiatUnitFen * Number(shopOrder.quantity);
-
-    const result = await this.createOrder({
-      userId,
-      bizType: PAYMENT_BIZ_TYPES.SHOP_ORDER,
-      bizOrderNo: shopOrder.orderNo,
-      orderNo: paymentOrderNo,
-      subject: `商城商品 - ${snapshot.name || '商品'}${shopOrder.quantity > 1 ? ` ×${shopOrder.quantity}` : ''}`,
-      amount: totalFiatFen,
-      fiatCurrency: DEFAULT_FIAT_CURRENCY,
-      provider,
-      scene: effectiveScene,
-      bizPayload: {
-        shopOrderNo: shopOrder.orderNo,
-        itemId: shopOrder.itemId,
-        itemName: snapshot.name,
-        quantity: shopOrder.quantity,
-        recipientUserId: shopOrder.recipientUserId,
-        orderType: shopOrder.orderType,
-      },
-      idempotencyKey,
-      clientIp,
-      openid,
-      returnUrl,
-      request,
-      onChannelError: async () => {
-        await this.fastify.shop.cancelOrder(shopOrder.orderNo, { reason: '外部渠道下单失败' });
-      },
-    });
-
-    return { ...result, shopOrder };
   }
 
   // ============ 支付成功确认 / 主动查单 / 关单 / 退款 ============
@@ -811,7 +462,7 @@ export class PaymentService {
   }
 
   /**
-   * 定时任务：自动关闭超时未支付订单并释放商城预扣库存
+   * 定时任务：自动关闭超时未支付订单并触发各业务方的关单补偿回调
    */
   async closeExpiredOrders(batchLimit = 50) {
     const expired = await db
@@ -910,7 +561,7 @@ export class PaymentService {
       const bizHandler = this.getBizHandler(lockedOrder.bizType);
       if (bizHandler?.allowPartialRefund === false && refundAmount < Number(lockedOrder.amount)) {
         throw payErr(
-          '该业务订单仅支持全额退款，以确保充值币或商城商品权益完整收回',
+          '该业务订单仅支持全额退款，不支持部分退款',
           400,
           'PARTIAL_REFUND_NOT_SUPPORTED'
         );
@@ -973,7 +624,7 @@ export class PaymentService {
   }
 
   /**
-   * 原子确认退款成功并触发业务回退（冲正充值币 / 收回商城商品）
+   * 原子确认退款成功并触发对应业务处理器的退款回退回调
    */
   async confirmRefundSucceeded(refundNo, { providerRefundNo = null, refundedAt = null, raw = null } = {}) {
     return await db.transaction(async (tx) => {

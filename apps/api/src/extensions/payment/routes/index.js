@@ -1,7 +1,5 @@
-import { VALID_PAYMENT_PROVIDERS } from '../constants.js';
-
 /**
- * 支付扩展公开与用户接口
+ * 支付扩展公开与用户接口（纯通用收单：渠道查询 / 订单列表 / 状态同步 / 取消订单）
  */
 export default async function paymentUserRoutes(fastify) {
   // 1. 获取已启用的支付渠道列表（公开）
@@ -23,134 +21,7 @@ export default async function paymentUserRoutes(fastify) {
     }
   );
 
-  // 2. 获取上架中的充值套餐（公开）
-  fastify.get(
-    '/recharge-packages',
-    {
-      schema: {
-        tags: ['payment'],
-        description: '获取上架中的法币充值套餐列表',
-      },
-    },
-    async (request, reply) => {
-      try {
-        return await fastify.payment.listRechargePackages({ includeInactive: false });
-      } catch (error) {
-        fastify.log.error(error, '[支付] 获取充值套餐失败');
-        return reply.code(500).send({ error: '获取充值套餐失败' });
-      }
-    }
-  );
-
-  // 3. 创建充值支付单
-  fastify.post(
-    '/orders/recharge',
-    {
-      preHandler: [fastify.authenticate],
-      schema: {
-        tags: ['payment'],
-        description: '创建法币充值支付单',
-        body: {
-          type: 'object',
-          required: ['packageId', 'provider'],
-          properties: {
-            packageId: { type: 'integer' },
-            provider: { type: 'string', enum: VALID_PAYMENT_PROVIDERS },
-            scene: { type: 'string' },
-            returnUrl: { type: 'string', maxLength: 500 },
-            openid: { type: 'string', maxLength: 128 },
-            idempotencyKey: { type: 'string', maxLength: 128 },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      try {
-        const { packageId, provider, scene, returnUrl, openid, idempotencyKey } = request.body;
-        return await fastify.payment.createRechargeOrder({
-          userId: request.user.id,
-          packageId,
-          provider,
-          scene,
-          returnUrl,
-          openid,
-          idempotencyKey: idempotencyKey || request.headers['idempotency-key'] || undefined,
-          clientIp: request.ip,
-          request,
-        });
-      } catch (error) {
-        if (error.statusCode) {
-          return reply.code(error.statusCode).send({ error: error.message, code: error.code });
-        }
-        fastify.log.error(error, '[支付] 创建充值订单失败');
-        return reply.code(500).send({ error: '创建支付单失败' });
-      }
-    }
-  );
-
-  // 4. 创建商城商品法币直购支付单
-  fastify.post(
-    '/orders/shop',
-    {
-      preHandler: [fastify.authenticate],
-      schema: {
-        tags: ['payment'],
-        description: '创建商城商品法币直购支付单',
-        body: {
-          type: 'object',
-          required: ['itemId', 'provider'],
-          properties: {
-            itemId: { type: 'integer' },
-            quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
-            receiverId: { type: 'integer' },
-            giftMessage: { type: 'string', maxLength: 200 },
-            provider: { type: 'string', enum: VALID_PAYMENT_PROVIDERS },
-            scene: { type: 'string' },
-            returnUrl: { type: 'string', maxLength: 500 },
-            openid: { type: 'string', maxLength: 128 },
-            idempotencyKey: { type: 'string', maxLength: 128 },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      try {
-        const {
-          itemId,
-          quantity = 1,
-          receiverId,
-          giftMessage,
-          provider,
-          scene,
-          returnUrl,
-          openid,
-          idempotencyKey,
-        } = request.body;
-        return await fastify.payment.createShopOrder({
-          userId: request.user.id,
-          recipientUserId: receiverId || null,
-          itemId,
-          quantity,
-          giftMessage,
-          provider,
-          scene,
-          returnUrl,
-          openid,
-          idempotencyKey: idempotencyKey || request.headers['idempotency-key'] || undefined,
-          clientIp: request.ip,
-          request,
-        });
-      } catch (error) {
-        if (error.statusCode) {
-          return reply.code(error.statusCode).send({ error: error.message, code: error.code });
-        }
-        fastify.log.error(error, '[支付] 创建商城直购订单失败');
-        return reply.code(500).send({ error: '创建支付单失败' });
-      }
-    }
-  );
-
-  // 5. 获取我的支付订单列表
+  // 2. 获取我的支付订单列表
   fastify.get(
     '/orders',
     {
@@ -164,16 +35,18 @@ export default async function paymentUserRoutes(fastify) {
             page: { type: 'integer', default: 1, minimum: 1 },
             limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
             status: { type: 'string' },
+            bizType: { type: 'string' },
           },
         },
       },
     },
     async (request, reply) => {
       try {
-        const { page, limit, status } = request.query;
+        const { page, limit, status, bizType } = request.query;
         return await fastify.payment.listOrders({
           userId: request.user.id,
           status: status || null,
+          bizType: bizType || null,
           page,
           limit,
         });
@@ -184,7 +57,7 @@ export default async function paymentUserRoutes(fastify) {
     }
   );
 
-  // 6. 轮询支付订单状态（先鉴权校验归属，再触发节流主动查单补单）
+  // 3. 轮询支付订单状态（先鉴权校验归属，再触发节流主动查单补单）
   fastify.get(
     '/orders/:orderNo/status',
     {
@@ -232,7 +105,7 @@ export default async function paymentUserRoutes(fastify) {
     }
   );
 
-  // 7. 用户取消待支付订单
+  // 4. 用户取消待支付订单
   fastify.post(
     '/orders/:orderNo/cancel',
     {

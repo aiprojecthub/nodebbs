@@ -8,6 +8,7 @@ import {
   cancelOrder,
   refundOrder,
 } from './services/shopService.js';
+import { registerShopPaymentHandler } from './services/shopPaymentService.js';
 import { EVENTS } from '../../constants/events.js';
 
 /**
@@ -88,6 +89,11 @@ async function shopPlugin(fastify, options) {
       }
     });
   }
+
+  // 若支付扩展已启用，自动对接 'shop_order' 法币直购履约/关单/退款闭环
+  fastify.addHook('onReady', async () => {
+    registerShopPaymentHandler(fastify, shopFacade);
+  });
 
   // 注册路由
   fastify.register(shopRoutes, { prefix: '/api/shop' });

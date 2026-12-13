@@ -11,17 +11,22 @@ import { DataTable } from '@/components/common/DataTable';
 import Time from '@/components/common/Time';
 import Link from '@/components/common/Link';
 import { cn } from '@/lib/utils';
-import { paymentApi } from '@/extensions/payment/api';
-import { PaymentCheckoutDialog } from '@/extensions/payment/components/user/PaymentCheckoutDialog';
+import { clientExtensionRegistry } from '@/extensions/client';
+import { ledgerApi } from '@/extensions/ledger/api';
+import { LEDGER_RECHARGE_BIZ_TYPE } from '@/extensions/ledger/constants';
 import {
-  PAYMENT_ORDER_STATUS_META,
-  PAYMENT_PROVIDER_LABELS,
-  formatFen,
-  pickDefaultScene,
-} from '@/extensions/payment/utils/constants';
-import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
+  formatCurrencyAmount,
+  toEditableCurrencyValue,
+} from '@/extensions/ledger/utils/formatters';
 
 export default function UserRechargePage() {
+  const paymentService = clientExtensionRegistry.getService('payment');
+  const paymentApi = paymentService?.api;
+  const PaymentCheckoutDialog = paymentService?.CheckoutDialog;
+  const formatFen = paymentService?.formatFen || ((fen) => toEditableCurrencyValue(fen, 2));
+  const statusMetaMap = paymentService?.PAYMENT_ORDER_STATUS_META || {};
+  const providerLabels = paymentService?.PAYMENT_PROVIDER_LABELS || {};
+
   const [providers, setProviders] = useState([]);
   const [packages, setPackages] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -38,22 +43,31 @@ export default function UserRechargePage() {
   const [activePayment, setActivePayment] = useState(null);
 
   const fetchOrders = useCallback(async (targetPage = 1) => {
+    if (!paymentApi) return;
     try {
-      const res = await paymentApi.getMyOrders({ page: targetPage, limit: 10 });
+      const res = await paymentApi.getMyOrders({
+        page: targetPage,
+        limit: 10,
+        bizType: LEDGER_RECHARGE_BIZ_TYPE,
+      });
       setOrders(res.items || []);
       setOrdersTotal(res.total || 0);
     } catch {
       // ignore
     }
-  }, []);
+  }, [paymentApi]);
 
   useEffect(() => {
     async function load() {
+      if (!paymentApi) {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       try {
         const [provList, pkgList] = await Promise.all([
           paymentApi.getProviders(),
-          paymentApi.getRechargePackages(),
+          ledgerApi.getRechargePackages(),
         ]);
         setProviders(provList || []);
         setPackages(pkgList || []);
@@ -66,7 +80,7 @@ export default function UserRechargePage() {
       }
     }
     load();
-  }, []);
+  }, [paymentApi]);
 
   useEffect(() => {
     fetchOrders(page);
@@ -82,11 +96,13 @@ export default function UserRechargePage() {
       toast.error('当前暂无可用支付渠道');
       return;
     }
-    const scene = pickDefaultScene(provObj);
+    const scene = paymentService?.pickDefaultScene
+      ? paymentService.pickDefaultScene(provObj)
+      : (provObj.supportedScenes?.[0] || '');
 
     setSubmitting(true);
     try {
-      const res = await paymentApi.createRechargeOrder({
+      const res = await ledgerApi.createRechargeOrder({
         packageId: selectedPackageId,
         provider: provObj.provider,
         scene,
@@ -211,7 +227,7 @@ export default function UserRechargePage() {
                       onClick={() => setSelectedProvider(p.provider)}
                       className="min-w-32"
                     >
-                      {p.displayName || PAYMENT_PROVIDER_LABELS[p.provider] || p.provider}
+                      {p.displayName || providerLabels[p.provider] || p.provider}
                       {p.isSandbox && <Badge variant="secondary" className="ml-1.5 text-[10px]">沙箱</Badge>}
                     </Button>
                   );
@@ -245,10 +261,10 @@ export default function UserRechargePage() {
         </Card>
       )}
 
-      {/* 支付历史 */}
+      {/* 充值支付历史 */}
       <Card className="shadow-none">
         <CardHeader>
-          <CardTitle className="text-base">我的支付记录</CardTitle>
+          <CardTitle className="text-base">我的充值记录</CardTitle>
         </CardHeader>
         <CardContent>
           <DataTable
@@ -262,7 +278,7 @@ export default function UserRechargePage() {
               {
                 key: 'provider',
                 label: '渠道',
-                render: (val) => PAYMENT_PROVIDER_LABELS[val] || val,
+                render: (val) => providerLabels[val] || val,
               },
               {
                 key: 'amount',
@@ -273,7 +289,7 @@ export default function UserRechargePage() {
                 key: 'status',
                 label: '状态',
                 render: (val) => {
-                  const meta = PAYMENT_ORDER_STATUS_META[val] || { label: val, variant: 'outline' };
+                  const meta = statusMetaMap[val] || { label: val, variant: 'outline' };
                   return <Badge variant={meta.variant}>{meta.label}</Badge>;
                 },
               },
@@ -285,23 +301,25 @@ export default function UserRechargePage() {
             ]}
             data={orders}
             pagination={{ page, limit: 10, total: ordersTotal, onPageChange: setPage }}
-            emptyMessage="暂无支付记录"
+            emptyMessage="暂无充值记录"
           />
         </CardContent>
       </Card>
 
-      <PaymentCheckoutDialog
-        open={checkoutOpen}
-        onOpenChange={setCheckoutOpen}
-        order={activeOrder}
-        payment={activePayment}
-        onSuccess={() => {
-          fetchOrders(1);
-        }}
-        onCancelled={() => {
-          fetchOrders(1);
-        }}
-      />
+      {PaymentCheckoutDialog && (
+        <PaymentCheckoutDialog
+          open={checkoutOpen}
+          onOpenChange={setCheckoutOpen}
+          order={activeOrder}
+          payment={activePayment}
+          onSuccess={() => {
+            fetchOrders(1);
+          }}
+          onCancelled={() => {
+            fetchOrders(1);
+          }}
+        />
+      )}
     </div>
   );
 }

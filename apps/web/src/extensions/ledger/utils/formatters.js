@@ -38,6 +38,27 @@ export function parseCurrencyInput(value, precision = 0) {
 }
 
 /**
+ * 基于字符串按精确小数位将用户输入解析为非负最小单位整数
+ * 避免浮点误差与静默截断：格式非法或超出允许小数位时返回 null
+ * @param {string|number} value
+ * @param {number} [precision=0]
+ * @returns {number|null}
+ */
+export function parseExactCurrencyInput(value, precision = 0) {
+  const str = String(value ?? '').trim();
+  if (!str) return null;
+  const p = Number.isInteger(precision) && precision > 0 ? precision : 0;
+  const match = str.match(/^(\d*)(?:\.(\d*))?$/);
+  if (!match) return null;
+  const [, intPart, fracPart] = match;
+  if (!intPart && !fracPart) return null;
+  if (fracPart && fracPart.length > p) return null;
+  const scale = 10 ** p;
+  const minor = Number(intPart || '0') * scale + (p > 0 ? Number((fracPart || '').padEnd(p, '0')) : 0);
+  return Number.isSafeInteger(minor) ? minor : null;
+}
+
+/**
  * Convert minor-unit integer to plain editable string (no thousands separators)
  * @param {number} amount
  * @param {number} [precision=0]

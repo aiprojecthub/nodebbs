@@ -3,7 +3,12 @@
  * 用于初始化默认货币等
  */
 
-import { sysCurrencies, sysAccounts, sysTransactions } from '../../extensions/ledger/schema.js';
+import {
+  sysCurrencies,
+  sysAccounts,
+  sysTransactions,
+  ledgerRechargePackages,
+} from '../../extensions/ledger/schema.js';
 import { eq } from 'drizzle-orm';
 import { DEFAULT_CURRENCY_CODE } from '../../extensions/ledger/constants.js';
 import { BaseSeeder } from './base.js';
@@ -142,6 +147,9 @@ export class LedgerSeeder extends BaseSeeder {
 
     await db.delete(sysAccounts);
     this.logger.success('已清空系统账户 (sysAccounts)');
+
+    await db.delete(ledgerRechargePackages);
+    this.logger.success('已清空充值套餐 (ledgerRechargePackages)');
 
     await db.delete(sysCurrencies);
     this.logger.success('已清空系统货币 (sysCurrencies)');

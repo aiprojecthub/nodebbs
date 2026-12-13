@@ -1,5 +1,5 @@
 /**
- * 支付扩展常量定义
+ * 支付扩展常量定义（纯通用收单网关，无具体业务扩展耦合）
  */
 
 export const PAYMENT_PROVIDERS = {
@@ -43,11 +43,6 @@ export const PAYMENT_REFUND_STATUS = {
   PENDING: 'pending',
   SUCCEEDED: 'succeeded',
   FAILED: 'failed',
-};
-
-export const PAYMENT_BIZ_TYPES = {
-  LEDGER_RECHARGE: 'ledger_recharge',
-  SHOP_ORDER: 'shop_order',
 };
 
 export const DEFAULT_FIAT_CURRENCY = 'CNY';

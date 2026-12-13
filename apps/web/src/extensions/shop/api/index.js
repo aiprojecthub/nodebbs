@@ -25,6 +25,11 @@ export const shopApi = {
     });
   },
 
+  // 法币直购商品（需启用可选 payment 扩展）
+  async createExternalOrder(data) {
+    return apiClient.post('/shop/orders/pay', data);
+  },
+
   // 获取商城订单列表（普通用户查本人订单，管理员可查全部）
   async getOrders(params = {}) {
     return apiClient.get('/shop/orders', params);

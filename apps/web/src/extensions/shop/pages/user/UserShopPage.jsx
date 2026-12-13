@@ -86,7 +86,7 @@ export default function UserShopPage() {
           ? paymentService.pickDefaultScene(provObj)
           : (provObj?.supportedScenes?.[0] || '');
 
-        const res = await paymentService.api.createShopOrder({
+        const res = await shopApi.createExternalOrder({
           itemId: selectedItem.id,
           quantity,
           ...(isGift ? { receiverId, giftMessage: message } : {}),

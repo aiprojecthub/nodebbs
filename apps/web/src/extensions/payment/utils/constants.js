@@ -26,6 +26,23 @@ export function formatFen(fen) {
 }
 
 /**
+ * 将用户输入的元金额（字符串/数字）安全解析为整数分（避免浮点精度误差；超过 2 位小数或非法格式返回 null）
+ * @param {string|number} value
+ * @returns {number|null}
+ */
+export function parseYuanToFen(value) {
+  const str = String(value ?? '').trim();
+  if (!str) return null;
+  const match = str.match(/^(\d*)(?:\.(\d*))?$/);
+  if (!match) return null;
+  const [, intPart, fracPart] = match;
+  if (!intPart && !fracPart) return null;
+  if (fracPart && fracPart.length > 2) return null;
+  const fen = Number(intPart || '0') * 100 + Number((fracPart || '').padEnd(2, '0'));
+  return Number.isSafeInteger(fen) ? fen : null;
+}
+
+/**
  * 根据支付渠道配置和当前视口尺寸选择默认支付场景
  * @param {{ provider: string, supportedScenes?: string[] }} providerObj
  * @returns {string}

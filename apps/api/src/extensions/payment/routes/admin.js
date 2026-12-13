@@ -1,7 +1,7 @@
 import { VALID_PAYMENT_PROVIDERS } from '../constants.js';
 
 /**
- * 支付管理后台接口（均需 dashboard.extensions 权限）
+ * 支付管理后台接口（均需 dashboard.extensions 权限；仅含支付渠道 / 订单 / 退款）
  */
 export default async function paymentAdminRoutes(fastify) {
   const adminPreHandler = [fastify.requirePermission('dashboard.extensions')];
@@ -69,131 +69,7 @@ export default async function paymentAdminRoutes(fastify) {
     }
   );
 
-  // 3. 充值套餐 CRUD
-  fastify.get(
-    '/admin/packages',
-    {
-      preHandler: adminPreHandler,
-      schema: {
-        tags: ['payment', 'admin'],
-        description: '获取所有充值套餐（含下架）',
-      },
-    },
-    async (request, reply) => {
-      try {
-        return await fastify.payment.listRechargePackages({ includeInactive: true });
-      } catch (error) {
-        fastify.log.error(error, '[支付管理] 获取充值套餐失败');
-        return reply.code(500).send({ error: '获取充值套餐失败' });
-      }
-    }
-  );
-
-  fastify.post(
-    '/admin/packages',
-    {
-      preHandler: adminPreHandler,
-      schema: {
-        tags: ['payment', 'admin'],
-        description: '创建充值套餐',
-        body: {
-          type: 'object',
-          required: ['name', 'priceAmount', 'targetCurrencyCode', 'creditAmount'],
-          properties: {
-            name: { type: 'string', minLength: 1, maxLength: 100 },
-            description: { type: 'string' },
-            priceAmount: { type: 'integer', minimum: 1 },
-            fiatCurrency: { type: 'string', maxLength: 10 },
-            targetCurrencyCode: { type: 'string', minLength: 1, maxLength: 20 },
-            creditAmount: { type: 'integer', minimum: 1 },
-            bonusCurrencyCode: { type: ['string', 'null'], maxLength: 20 },
-            bonusAmount: { type: 'integer', minimum: 0 },
-            isActive: { type: 'boolean' },
-            displayOrder: { type: 'integer' },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      try {
-        return await fastify.payment.createRechargePackage(request.body);
-      } catch (error) {
-        fastify.log.error(error, '[支付管理] 创建充值套餐失败');
-        return reply.code(error.statusCode || 500).send({ error: error.message || '创建失败' });
-      }
-    }
-  );
-
-  fastify.patch(
-    '/admin/packages/:id',
-    {
-      preHandler: adminPreHandler,
-      schema: {
-        tags: ['payment', 'admin'],
-        description: '更新充值套餐',
-        params: {
-          type: 'object',
-          required: ['id'],
-          properties: { id: { type: 'integer' } },
-        },
-        body: {
-          type: 'object',
-          properties: {
-            name: { type: 'string', minLength: 1, maxLength: 100 },
-            description: { type: ['string', 'null'] },
-            priceAmount: { type: 'integer', minimum: 1 },
-            fiatCurrency: { type: 'string', maxLength: 10 },
-            targetCurrencyCode: { type: 'string', minLength: 1, maxLength: 20 },
-            creditAmount: { type: 'integer', minimum: 1 },
-            bonusCurrencyCode: { type: ['string', 'null'], maxLength: 20 },
-            bonusAmount: { type: 'integer', minimum: 0 },
-            isActive: { type: 'boolean' },
-            displayOrder: { type: 'integer' },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      try {
-        return await fastify.payment.updateRechargePackage(request.params.id, request.body);
-      } catch (error) {
-        if (error.statusCode) {
-          return reply.code(error.statusCode).send({ error: error.message });
-        }
-        fastify.log.error(error, '[支付管理] 更新充值套餐失败');
-        return reply.code(500).send({ error: '更新失败' });
-      }
-    }
-  );
-
-  fastify.delete(
-    '/admin/packages/:id',
-    {
-      preHandler: adminPreHandler,
-      schema: {
-        tags: ['payment', 'admin'],
-        description: '删除充值套餐',
-        params: {
-          type: 'object',
-          required: ['id'],
-          properties: { id: { type: 'integer' } },
-        },
-      },
-    },
-    async (request, reply) => {
-      try {
-        return await fastify.payment.deleteRechargePackage(request.params.id);
-      } catch (error) {
-        if (error.statusCode) {
-          return reply.code(error.statusCode).send({ error: error.message });
-        }
-        fastify.log.error(error, '[支付管理] 删除充值套餐失败');
-        return reply.code(500).send({ error: '删除失败' });
-      }
-    }
-  );
-
-  // 4. 全局支付订单查询
+  // 3. 全局支付订单查询
   fastify.get(
     '/admin/orders',
     {
@@ -225,7 +101,7 @@ export default async function paymentAdminRoutes(fastify) {
     }
   );
 
-  // 5. 手动向渠道同步查单
+  // 4. 手动向渠道同步查单
   fastify.post(
     '/admin/orders/:orderNo/sync',
     {
@@ -254,7 +130,7 @@ export default async function paymentAdminRoutes(fastify) {
     }
   );
 
-  // 6. 管理员发起原路退款
+  // 5. 管理员发起原路退款
   fastify.post(
     '/admin/orders/:orderNo/refund',
     {

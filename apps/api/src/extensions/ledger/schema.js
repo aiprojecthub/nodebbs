@@ -145,3 +145,33 @@ export const sysTransactionsRelations = relations(sysTransactions, ({ one }) => 
     relationName: 'relatedTransactionUser',
   }),
 }));
+
+// 4. Ledger Recharge Packages (法币充值虚拟币套餐，配合可选 payment 扩展使用)
+export const ledgerRechargePackages = pgTable(
+  'ledger_recharge_packages',
+  {
+    ...$defaults,
+    name: varchar('name', { length: 100 }).notNull(),
+    description: text('description'),
+    priceAmount: bigint('price_amount', { mode: 'number' }).notNull(), // 法币售价（分）
+    fiatCurrency: varchar('fiat_currency', { length: 10 }).notNull().default('CNY'),
+    targetCurrencyCode: varchar('target_currency_code', { length: 20 })
+      .notNull()
+      .references(() => sysCurrencies.code, { onDelete: 'restrict' }),
+    creditAmount: bigint('credit_amount', { mode: 'number' }).notNull(), // 基础到账数量（最小货币单位）
+    bonusCurrencyCode: varchar('bonus_currency_code', { length: 20 }).references(
+      () => sysCurrencies.code,
+      { onDelete: 'restrict' }
+    ),
+    bonusAmount: bigint('bonus_amount', { mode: 'number' }).notNull().default(0), // 赠送数量（最小货币单位）
+    isActive: boolean('is_active').notNull().default(true),
+    displayOrder: integer('display_order').notNull().default(0),
+  },
+  (table) => [
+    index('ledger_recharge_packages_active_idx').on(table.isActive),
+    index('ledger_recharge_packages_display_order_idx').on(table.displayOrder),
+    check('ledger_recharge_packages_price_positive', sql`${table.priceAmount} > 0`),
+    check('ledger_recharge_packages_credit_positive', sql`${table.creditAmount} > 0`),
+    check('ledger_recharge_packages_bonus_non_negative', sql`${table.bonusAmount} >= 0`),
+  ]
+);

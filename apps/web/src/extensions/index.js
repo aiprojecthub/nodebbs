@@ -45,12 +45,23 @@ const ALL_WEB_EXTENSIONS = new Map(
           requiresWallet: true,
           order: 10,
         },
+        ...(ENABLED_WEB_EXTENSIONS.includes('payment')
+          ? [
+              {
+                group: 'rewards-shop',
+                href: '/profile/recharge',
+                icon: 'CreditCard',
+                label: '账户充值',
+                requiresWallet: true,
+                order: 15,
+              },
+            ]
+          : []),
       ],
     }),
     defineWebExtension({
       id: 'payment',
       name: '支付系统',
-      dependencies: ['ledger'],
       dashboardNav: [
         {
           group: 'extensions',
@@ -58,16 +69,6 @@ const ALL_WEB_EXTENSIONS = new Map(
           icon: 'CreditCard',
           label: '支付管理',
           permission: 'dashboard.extensions',
-          order: 15,
-        },
-      ],
-      profileNav: [
-        {
-          group: 'rewards-shop',
-          href: '/profile/recharge',
-          icon: 'CreditCard',
-          label: '账户充值',
-          requiresWallet: true,
           order: 15,
         },
       ],

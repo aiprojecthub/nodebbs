@@ -15,6 +15,7 @@ import {
   getShopOrders,
 } from '../services/shopService.js';
 import { shopOrders } from '../schema.js';
+import { createShopExternalPaymentOrder } from '../services/shopPaymentService.js';
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
 import { eq } from 'drizzle-orm';
@@ -514,6 +515,64 @@ export default async function shopRoutes(fastify, options) {
       }
       fastify.log.error(error, '[商城管理] 退款失败');
       return reply.code(500).send({ error: '退款失败' });
+    }
+  });
+
+  // 创建商城商品法币直购支付单（需启用可选 payment 扩展）
+  fastify.post('/orders/pay', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['shop'],
+      description: '创建商城商品法币直购支付单（支付宝 / 微信支付）',
+      security: [{ bearerAuth: [] }],
+      body: {
+        type: 'object',
+        required: ['itemId', 'provider'],
+        properties: {
+          itemId: { type: 'integer' },
+          quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
+          receiverId: { type: 'integer' },
+          giftMessage: { type: 'string', maxLength: 200 },
+          provider: { type: 'string', minLength: 1, maxLength: 30 },
+          scene: { type: 'string' },
+          returnUrl: { type: 'string', maxLength: 500 },
+          openid: { type: 'string', maxLength: 128 },
+          idempotencyKey: { type: 'string', maxLength: 128 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const {
+        itemId,
+        quantity = 1,
+        receiverId,
+        giftMessage,
+        provider,
+        scene,
+        returnUrl,
+        openid,
+      } = request.body;
+      return await createShopExternalPaymentOrder(fastify, {
+        userId: request.user.id,
+        recipientUserId: receiverId || null,
+        itemId,
+        quantity,
+        giftMessage,
+        provider,
+        scene,
+        returnUrl,
+        openid,
+        idempotencyKey: request.body.idempotencyKey || request.headers['idempotency-key'] || null,
+        clientIp: request.ip,
+        request,
+      });
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城] 创建法币直购支付单失败');
+      return reply.code(500).send({ error: '创建支付单失败' });
     }
   });
 }

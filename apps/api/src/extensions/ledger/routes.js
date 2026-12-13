@@ -1,5 +1,12 @@
 import { sysAccounts, sysTransactions, sysCurrencies } from './schema.js';
 import { DEFAULT_CURRENCY_CODE, CURRENCY_KINDS, VALID_CURRENCY_KINDS } from './constants.js';
+import {
+  listRechargePackages,
+  createRechargePackage,
+  updateRechargePackage,
+  deleteRechargePackage,
+  createRechargeOrder,
+} from './services/rechargeService.js';
 import db from '../../db/index.js';
 import { eq, and, or, isNull, notInArray, desc, sql, gte, lt, count } from 'drizzle-orm';
 import { users } from '../../db/schema.js';
@@ -437,6 +444,178 @@ export default async function ledgerRoutes(fastify, options) {
         fastify.log.error(error, '[账本] 管理员操作失败');
         return reply.code(500).send({ error: '操作失败' });
       }
+  });
+
+  // ============ 法币充值套餐与充值建单（配合可选 payment 扩展） ============
+
+  // 获取上架中的充值套餐（公开）
+  fastify.get('/recharge-packages', {
+    schema: {
+      tags: ['ledger'],
+      description: '获取上架中的法币充值套餐列表',
+    },
+  }, async (req, reply) => {
+    try {
+      return await listRechargePackages({ includeInactive: false });
+    } catch (error) {
+      fastify.log.error(error, '[账本] 获取充值套餐失败');
+      return reply.code(500).send({ error: '获取充值套餐失败' });
+    }
+  });
+
+  // 创建法币充值支付单（需启用 payment 扩展）
+  fastify.post('/recharge-orders', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['ledger'],
+      description: '创建法币充值支付单',
+      body: {
+        type: 'object',
+        required: ['packageId', 'provider'],
+        properties: {
+          packageId: { type: 'integer' },
+          provider: { type: 'string', minLength: 1, maxLength: 30 },
+          scene: { type: 'string' },
+          returnUrl: { type: 'string', maxLength: 500 },
+          openid: { type: 'string', maxLength: 128 },
+          idempotencyKey: { type: 'string', maxLength: 128 },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    try {
+      const { packageId, provider, scene, returnUrl, openid, idempotencyKey } = req.body;
+      return await createRechargeOrder(fastify, {
+        userId: req.user.id,
+        packageId,
+        provider,
+        scene,
+        returnUrl,
+        openid,
+        idempotencyKey: idempotencyKey || req.headers['idempotency-key'] || undefined,
+        clientIp: req.ip,
+        request: req,
+      });
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[账本] 创建充值支付单失败');
+      return reply.code(500).send({ error: '创建支付单失败' });
+    }
+  });
+
+  // 管理员：充值套餐 CRUD
+  const adminPreHandler = [fastify.requirePermission('dashboard.extensions')];
+
+  fastify.get('/admin/recharge-packages', {
+    preHandler: adminPreHandler,
+    schema: {
+      tags: ['ledger', 'admin'],
+      description: '获取所有充值套餐（含下架）',
+    },
+  }, async (req, reply) => {
+    try {
+      return await listRechargePackages({ includeInactive: true });
+    } catch (error) {
+      fastify.log.error(error, '[账本管理] 获取充值套餐失败');
+      return reply.code(500).send({ error: '获取充值套餐失败' });
+    }
+  });
+
+  fastify.post('/admin/recharge-packages', {
+    preHandler: adminPreHandler,
+    schema: {
+      tags: ['ledger', 'admin'],
+      description: '创建充值套餐',
+      body: {
+        type: 'object',
+        required: ['name', 'priceAmount', 'targetCurrencyCode', 'creditAmount'],
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 100 },
+          description: { type: ['string', 'null'] },
+          priceAmount: { type: 'integer', minimum: 1 },
+          fiatCurrency: { type: 'string', maxLength: 10 },
+          targetCurrencyCode: { type: 'string', minLength: 1, maxLength: 20 },
+          creditAmount: { type: 'integer', minimum: 1 },
+          bonusCurrencyCode: { type: ['string', 'null'], maxLength: 20 },
+          bonusAmount: { type: 'integer', minimum: 0 },
+          isActive: { type: 'boolean' },
+          displayOrder: { type: 'integer' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    try {
+      return await createRechargePackage(req.body);
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[账本管理] 创建充值套餐失败');
+      return reply.code(500).send({ error: '创建失败' });
+    }
+  });
+
+  fastify.patch('/admin/recharge-packages/:id', {
+    preHandler: adminPreHandler,
+    schema: {
+      tags: ['ledger', 'admin'],
+      description: '更新充值套餐',
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: { id: { type: 'integer' } },
+      },
+      body: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 100 },
+          description: { type: ['string', 'null'] },
+          priceAmount: { type: 'integer', minimum: 1 },
+          fiatCurrency: { type: 'string', maxLength: 10 },
+          targetCurrencyCode: { type: 'string', minLength: 1, maxLength: 20 },
+          creditAmount: { type: 'integer', minimum: 1 },
+          bonusCurrencyCode: { type: ['string', 'null'], maxLength: 20 },
+          bonusAmount: { type: 'integer', minimum: 0 },
+          isActive: { type: 'boolean' },
+          displayOrder: { type: 'integer' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    try {
+      return await updateRechargePackage(req.params.id, req.body);
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message });
+      }
+      fastify.log.error(error, '[账本管理] 更新充值套餐失败');
+      return reply.code(500).send({ error: '更新失败' });
+    }
+  });
+
+  fastify.delete('/admin/recharge-packages/:id', {
+    preHandler: adminPreHandler,
+    schema: {
+      tags: ['ledger', 'admin'],
+      description: '删除充值套餐',
+      params: {
+        type: 'object',
+        required: ['id'],
+        properties: { id: { type: 'integer' } },
+      },
+    },
+  }, async (req, reply) => {
+    try {
+      return await deleteRechargePackage(req.params.id);
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message });
+      }
+      fastify.log.error(error, '[账本管理] 删除充值套餐失败');
+      return reply.code(500).send({ error: '删除失败' });
+    }
   });
 
 }

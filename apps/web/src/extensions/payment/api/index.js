@@ -1,24 +1,12 @@
 import apiClient from '@/lib/api';
 
+/**
+ * 通用支付扩展前端 API（纯收单网关：渠道 / 订单 / 查单 / 取消 / 退款）
+ */
 export const paymentApi = {
   // 公开：获取已启用支付渠道
   async getProviders() {
     return apiClient.get('/payment/providers');
-  },
-
-  // 公开：获取上架中的充值套餐
-  async getRechargePackages() {
-    return apiClient.get('/payment/recharge-packages');
-  },
-
-  // 用户：创建充值支付单
-  async createRechargeOrder(data) {
-    return apiClient.post('/payment/orders/recharge', data);
-  },
-
-  // 用户：创建商城直购支付单
-  async createShopOrder(data) {
-    return apiClient.post('/payment/orders/shop', data);
   },
 
   // 用户：获取我的支付订单
@@ -46,21 +34,6 @@ export const paymentApi = {
         method: 'PATCH',
         body: JSON.stringify(data),
       });
-    },
-    async getPackages() {
-      return apiClient.get('/payment/admin/packages');
-    },
-    async createPackage(data) {
-      return apiClient.post('/payment/admin/packages', data);
-    },
-    async updatePackage(id, data) {
-      return apiClient.request(`/payment/admin/packages/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(data),
-      });
-    },
-    async deletePackage(id) {
-      return apiClient.delete(`/payment/admin/packages/${id}`);
     },
     async getOrders(params = {}) {
       return apiClient.get('/payment/admin/orders', params);
