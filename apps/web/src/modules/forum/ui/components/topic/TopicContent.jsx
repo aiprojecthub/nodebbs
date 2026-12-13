@@ -10,7 +10,7 @@ import TopicMetaLine from '@/modules/forum/components/topic/TopicDetail/TopicMet
 import TopicBody from '@/modules/forum/components/topic/TopicDetail/TopicBody';
 import TopicTags from '@/modules/forum/components/topic/TopicDetail/TopicTags';
 import FirstPostActions from '@/modules/forum/components/topic/TopicDetail/FirstPostActions';
-import TopicActions from '@/app/(main)/topic/[id]/components/TopicActions';
+import TopicActions from '@/modules/forum/ui/components/topic/TopicActions';
 import { useTopicContext } from '@/modules/forum/contexts/TopicContext';
 
 /**

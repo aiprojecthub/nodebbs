@@ -8,6 +8,10 @@ import {
   DEFAULT_QR_LOGIN_URL_PREFIX,
   validateQrLoginUrlPrefix,
 } from '../utils/qrLoginUrl.js';
+import {
+  DEFAULT_SITE_THEME_CONFIG_JSON,
+  validateSiteThemeConfig,
+} from '../utils/siteThemeConfig.js';
 
 /**
  * 设置访问级别
@@ -22,6 +26,7 @@ export const ACCESS_LEVEL = {
  */
 export const CATEGORY_NAMES = {
   general: '通用设置',
+  appearance: '外观主题',
   features: '功能开关',
   user_settings: '用户设置',
   spam_protection: '垃圾注册拦截',
@@ -356,6 +361,17 @@ export const SETTING_KEYS = {
     description: '已登录用户的限速倍数',
     category: 'rate_limit',
     accessLevel: ACCESS_LEVEL.ADMIN,
+  },
+
+  // ============ 外观主题 ============
+  SITE_THEME_CONFIG: {
+    key: 'site_theme_config',
+    defaultValue: DEFAULT_SITE_THEME_CONFIG_JSON,
+    valueType: 'json',
+    description: '站点前台外观与主题定制配置（仅作用于用户端，不影响管理后台）',
+    category: 'appearance',
+    accessLevel: ACCESS_LEVEL.PUBLIC,
+    validate: validateSiteThemeConfig,
   },
 
   // ============ Webhook 设置 ============

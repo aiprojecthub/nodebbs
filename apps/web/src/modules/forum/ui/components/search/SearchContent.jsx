@@ -7,9 +7,9 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Search, AlertCircle, SlidersHorizontal, X, ChevronDown, ChevronUp } from 'lucide-react';
 import CategorySelector from '@/modules/forum/components/topic/CategorySelector';
-import { SearchTopicsTab } from './SearchTopicsTab';
-import { SearchPostsTab } from './SearchPostsTab';
-import { SearchUsersTab } from './SearchUsersTab';
+import { SearchTopicsTab } from '@/modules/forum/ui/components/search/SearchTopicsTab';
+import { SearchPostsTab } from '@/modules/forum/ui/components/search/SearchPostsTab';
+import { SearchUsersTab } from '@/modules/forum/ui/components/search/SearchUsersTab';
 
 /**
  * 搜索页面内容组件

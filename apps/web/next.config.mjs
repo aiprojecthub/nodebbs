@@ -1,22 +1,50 @@
-/** @type {import('next').NextConfig} */
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveForumThemeSwizzles } from './theme-swizzle.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const buildCpus = Number.parseInt(process.env.NEXT_BUILD_CPUS || '', 10);
 
+// 编译期源码级论坛主题 Swizzling（通过 FORUM_THEME=<name> 激活，默认 default）
+const swizzle = resolveForumThemeSwizzles(__dirname, process.env.FORUM_THEME);
+if (swizzle.active) {
+  console.log(
+    `[ForumTheme] 已启用源码主题 "${swizzle.themeName}"，覆写 ${swizzle.overrides.length} 个组件`
+  );
+}
+
+/** @type {import('next').NextConfig} */
 const nextConfig = {
   images: {
     remotePatterns: [
       {
-        protocol: "https",
-        hostname: "**", // 匹配所有域名
+        protocol: 'https',
+        hostname: '**', // 匹配所有域名
       },
       {
-        protocol: "http",
-        hostname: "**",
+        protocol: 'http',
+        hostname: '**',
       },
     ],
   },
   // 启用 standalone 输出模式，用于 Docker 部署
   output: 'standalone',
   // 代理逻辑已迁移至 src/proxy.js，以支持 Docker 运行时环境变量动态注入
+
+  // Turbopack 别名映射（供 next dev --turbopack 使用）
+  turbopack: {
+    resolveAlias: swizzle.turbopackAliases,
+  },
+
+  // Webpack 别名映射（供 next build --webpack 使用）
+  webpack: (config) => {
+    config.resolve = config.resolve || {};
+    config.resolve.alias = {
+      ...(config.resolve.alias || {}),
+      ...swizzle.webpackAliases,
+    };
+    return config;
+  },
 
   // 增加中间件请求体大小限制，支持大文件上传
   experimental: {

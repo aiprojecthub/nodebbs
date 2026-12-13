@@ -7,6 +7,8 @@ import Link from '@/components/common/Link';
 import { Button } from '@/components/ui/button';
 import { Pager } from '@/components/common/Pagination';
 import TopicCard from '@/modules/forum/ui/components/TopicCard';
+import { useForumTheme } from '@/contexts/ThemeContext';
+import { cn } from '@/lib/utils';
 
 export default function TopicFeed({
   topics,
@@ -21,6 +23,11 @@ export default function TopicFeed({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const sort = searchParams.get('sort') || 'latest';
+  const { layout } = useForumTheme();
+  const listStyle = layout?.topicListStyle || 'card';
+  const isComfortable = listStyle === 'comfortable';
+  const isGrid = listStyle === 'grid';
+  const isWideGrid = isGrid && layout?.showRightSidebar === false;
 
   const getPageHref = (targetPage) => {
     const params = new URLSearchParams(searchParams.toString());
@@ -54,11 +61,25 @@ export default function TopicFeed({
 
   return (
     <>
-      <div className="card-base overflow-hidden divide-y divide-border/60">
+      <div
+        data-nb="topic-feed"
+        data-nb-density={listStyle}
+        className={cn(
+          isGrid
+            ? isWideGrid
+              ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4'
+              : 'grid grid-cols-1 sm:grid-cols-2 gap-4'
+            : isComfortable
+              ? 'flex flex-col gap-3'
+              : 'card-base overflow-hidden divide-y divide-border/60'
+        )}
+      >
         {topics.map((topic, index) => (
           <Fragment key={topic.id}>
             <TopicCard topic={topic} sort={sort} />
-            {itemInserts?.[index]}
+            {itemInserts?.[index] && (
+              isGrid ? <div className="col-span-full">{itemInserts[index]}</div> : itemInserts[index]
+            )}
           </Fragment>
         ))}
       </div>

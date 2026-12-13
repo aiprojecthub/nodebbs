@@ -2,7 +2,7 @@ import Link from '@/components/common/Link';
 import { User } from 'lucide-react';
 import UserAvatar from '@/components/user/UserAvatar';
 import { Pager } from '@/components/common/Pagination';
-import { HighlightText } from './HighlightText';
+import { HighlightText } from '@/modules/forum/ui/components/search/HighlightText';
 
 /**
  * 用户搜索结果 Tab 组件

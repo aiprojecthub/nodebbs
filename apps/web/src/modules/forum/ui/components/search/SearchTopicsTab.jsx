@@ -1,7 +1,7 @@
 import { BookOpen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Pager } from '@/components/common/Pagination';
-import { SearchTopicItem } from './SearchTopicItem';
+import { SearchTopicItem } from '@/modules/forum/ui/components/search/SearchTopicItem';
 
 /**
  * 话题搜索结果 Tab 组件

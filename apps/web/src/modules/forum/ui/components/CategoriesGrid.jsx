@@ -139,7 +139,7 @@ export default function CategoriesGrid({ categories = [] }) {
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+        <div data-nb="categories-grid" className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
           {filteredCategories.map((category) => (
             <CategoryCard key={category.id} category={category} />
           ))}
@@ -156,7 +156,7 @@ function CategoryCard({ category }) {
   const totalPosts = category.totalPosts ?? category.postCount ?? 0;
 
   return (
-    <article className="card-base relative flex flex-col justify-between p-4 sm:p-5 hover:bg-muted/35 hover:border-border/80 transition-colors group">
+    <article data-nb="category-card" className="card-base relative flex flex-col justify-between p-4 sm:p-5 hover:bg-muted/35 hover:border-border/80 transition-colors group">
       <div>
         {/* 卡片头部：柔色圆点图标 + 名称/精选 + 统计 */}
         <div className="flex items-start justify-between gap-3">

@@ -1,20 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { Home, ChartBarBig, MessageCircle, Hash } from 'lucide-react';
-import { cn } from '@/lib/utils';
 import { usePathname } from 'next/navigation';
+import { ExternalLink, Compass } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import StickySidebar from '@/components/common/StickySidebar';
-import { isExtensionEnabled } from '@/extensions';
-
-const PRIMARY_NAV_ITEMS = [
-  { href: '/', label: '首页', icon: Home, exact: true },
-  { href: '/categories', label: '全部版块', icon: MessageCircle, exact: true },
-  { href: '/tags', label: '标签广场', icon: Hash },
-  ...(isExtensionEnabled('rewards')
-    ? [{ href: '/rank', label: '排行榜', icon: ChartBarBig }]
-    : []),
-];
+import { useForumTheme } from '@/contexts/ThemeContext';
+import { PRIMARY_NAV_ITEMS } from '@/modules/forum/ui/constants/navigation';
 
 /**
  * 左侧导航
@@ -22,6 +14,8 @@ const PRIMARY_NAV_ITEMS = [
  */
 export default function NavSidebar({ categories = [] }) {
   const pathname = usePathname();
+  const { forumTheme } = useForumTheme();
+  const customNavLinks = forumTheme?.navigation?.customLinks || [];
 
   const isPathActive = (href, exact = false) => {
     if (exact) return pathname === href;
@@ -29,7 +23,7 @@ export default function NavSidebar({ categories = [] }) {
   };
 
   return (
-    <div className="hidden lg:block w-44 shrink-0 self-stretch">
+    <div data-nb="nav-sidebar" className="hidden lg:block w-44 shrink-0 self-stretch">
       <StickySidebar title="导航" priority={0}>
         <nav aria-label="主导航" className="flex flex-col gap-5">
           <div className="flex flex-col gap-1">
@@ -85,6 +79,40 @@ export default function NavSidebar({ categories = [] }) {
                   </Link>
                 );
               })}
+            </div>
+          )}
+
+          {customNavLinks.length > 0 && (
+            <div className="flex flex-col gap-1 pt-4 border-t border-border/60">
+              <div className="px-3 pb-1 text-xs font-semibold text-muted-foreground tracking-wide">
+                站外 / 自定义
+              </div>
+              {customNavLinks.map((link, idx) =>
+                link.external ? (
+                  <a
+                    key={`${link.href}-${idx}`}
+                    href={link.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium text-foreground/70 hover:text-foreground hover:bg-muted/70 transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <Compass className="w-4 h-4 shrink-0 opacity-75" />
+                      <span className="truncate">{link.label}</span>
+                    </span>
+                    <ExternalLink className="w-3 h-3 opacity-60 shrink-0" />
+                  </a>
+                ) : (
+                  <Link
+                    key={`${link.href}-${idx}`}
+                    href={link.href}
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-foreground/70 hover:text-foreground hover:bg-muted/70 transition-colors"
+                  >
+                    <Compass className="w-4 h-4 shrink-0 opacity-75" />
+                    <span className="truncate">{link.label}</span>
+                  </Link>
+                )
+              )}
             </div>
           )}
         </nav>

@@ -27,6 +27,7 @@ import {
   Files,
   FileCode,
   History,
+  Palette,
 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import { cn } from '@/lib/utils';
@@ -132,6 +133,7 @@ function buildDashboardNavItems() {
       children: (grouped.extensions || []).map(mapExtensionNavItem),
     },
     ...(grouped['top-before-settings'] || []).map(mapExtensionNavItem),
+    { href: '/dashboard/appearance', icon: Palette, label: '外观主题', permission: 'dashboard.settings' },
     { href: '/dashboard/settings', icon: Settings, label: '系统配置', permission: 'dashboard.settings' },
   ];
 }

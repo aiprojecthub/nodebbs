@@ -56,15 +56,17 @@ WORKDIR /app
 # 环境变量
 ENV NEXT_TELEMETRY_DISABLED=1
 
-# 可覆盖的构建资源选项
+# 可覆盖的构建资源与源码主题选项
 # 默认空（让 V8 / Next.js 根据物理资源自动设置，高配机器不受影响）
-# 低配机器构建时通过 --build-arg 传入，例如：
-#   docker build --build-arg NODE_OPTIONS="--max-old-space-size=2048" --build-arg NEXT_BUILD_CPUS=2 .
+# 低配机器构建或启用源码级自定义主题时通过 --build-arg 传入，例如：
+#   docker build --build-arg FORUM_THEME=my-brand --build-arg NODE_OPTIONS="--max-old-space-size=2048" --build-arg NEXT_BUILD_CPUS=2 .
 # 经验值：内存给到机器可用内存的 75% 左右，避免 OOM 或频繁 GC
 ARG NODE_OPTIONS=""
 ARG NEXT_BUILD_CPUS=""
+ARG FORUM_THEME="default"
 ENV NODE_OPTIONS=$NODE_OPTIONS
 ENV NEXT_BUILD_CPUS=$NEXT_BUILD_CPUS
+ENV FORUM_THEME=$FORUM_THEME
 
 # 先复制已安装依赖的目录结构（包括所有 node_modules）
 COPY --from=deps /app/ ./

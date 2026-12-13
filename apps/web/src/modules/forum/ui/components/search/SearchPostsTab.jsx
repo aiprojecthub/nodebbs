@@ -3,7 +3,7 @@ import { Hash } from 'lucide-react';
 import { Pager } from '@/components/common/Pagination';
 import Time from '@/components/common/Time';
 import { getPostHref } from '@/utils/topicHref';
-import { HighlightText } from './HighlightText';
+import { HighlightText } from '@/modules/forum/ui/components/search/HighlightText';
 
 function stripMarkdownPreview(text) {
   if (!text) return '';

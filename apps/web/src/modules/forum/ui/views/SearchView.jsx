@@ -1,7 +1,7 @@
 'use client';
 
 import { useSearch } from '@/hooks/useSearch';
-import { SearchContent } from '@/app/(main)/search/components/SearchContent';
+import { SearchContent } from '@/modules/forum/ui/components/search/SearchContent';
 
 /**
  * 搜索结果页（客户端组件）

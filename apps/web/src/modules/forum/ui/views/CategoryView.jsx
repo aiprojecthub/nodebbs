@@ -47,7 +47,7 @@ export default function CategoryView({
         </nav>
 
         {/* 版块头部 */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
+        <div data-nb="category-header" className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
               <span

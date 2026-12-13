@@ -2,14 +2,14 @@
 
 import { useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import Link from '@/components/common/Link';
 import { ArrowLeft } from 'lucide-react';
-import { topicApi } from '@/lib/api';
 import { toast } from 'sonner';
+import Link from '@/components/common/Link';
+import { topicApi } from '@/lib/api';
 import TopicForm from '@/modules/forum/components/topic/TopicForm';
 import RequireAuth from '@/components/auth/RequireAuth';
 
-export default function CreateTopicContent() {
+export default function CreateTopicView() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [submitting, setSubmitting] = useState(false);

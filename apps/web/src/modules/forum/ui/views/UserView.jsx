@@ -3,8 +3,8 @@
 import { Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Loading } from '@/components/common/Loading';
-import UserProfileHeader from '@/app/(main)/users/[id]/components/UserProfileHeader';
-import UserActivityTabs from '@/app/(main)/users/[id]/components/UserActivityTabs';
+import UserProfileHeader from '@/modules/forum/ui/components/user/UserProfileHeader';
+import UserActivityTabs from '@/modules/forum/ui/components/user/UserActivityTabs';
 import { useUserProfile } from '@/hooks/user/useUserProfile';
 
 /**

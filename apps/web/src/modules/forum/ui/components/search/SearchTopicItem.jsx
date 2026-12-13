@@ -2,7 +2,7 @@ import Link from '@/components/common/Link';
 import { Badge } from '@/components/ui/badge';
 import UserAvatar from '@/components/user/UserAvatar';
 import Time from '@/components/common/Time';
-import { HighlightText } from './HighlightText';
+import { HighlightText } from '@/modules/forum/ui/components/search/HighlightText';
 
 /**
  * 搜索专用话题项组件

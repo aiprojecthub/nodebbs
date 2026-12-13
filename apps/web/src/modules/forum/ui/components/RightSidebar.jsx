@@ -24,7 +24,7 @@ export default function RightSidebar({ stats, hotTags = [] }) {
     <div className="flex flex-col gap-4 w-full">
       {/* 卡片 0：未登录访客极简欢迎引导 */}
       {showGuestCard && (
-        <div className="card-base p-4 bg-linear-to-b from-primary/5 to-transparent">
+        <div data-nb="right-sidebar-guest" className="card-base p-4 bg-linear-to-b from-primary/5 to-transparent">
           <div className="flex items-center gap-2 text-sm font-semibold text-foreground mb-1.5">
             <Sparkles className="w-4 h-4 text-primary shrink-0" />
             <span className="truncate">加入 {siteName}</span>
@@ -45,7 +45,7 @@ export default function RightSidebar({ stats, hotTags = [] }) {
 
       {/* 卡片 1：关于社区（仅已登录态展示，避免鉴权加载期闪烁及与访客欢迎卡重复简介） */}
       {!authLoading && isAuthenticated && siteDescription && (
-        <div className="card-base p-4">
+        <div data-nb="right-sidebar-about" className="card-base p-4">
           <h3 className="font-semibold text-foreground mb-2 text-sm flex items-center gap-2">
             <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
             关于社区
@@ -58,7 +58,7 @@ export default function RightSidebar({ stats, hotTags = [] }) {
 
       {/* 卡片 2：热门标签 */}
       {visibleTags.length > 0 && (
-        <div className="card-base p-4">
+        <div data-nb="right-sidebar-tags" className="card-base p-4">
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-semibold text-foreground text-sm flex items-center gap-2">
               <Hash className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -111,7 +111,7 @@ function StatsPanel({ stats }) {
   const totalUsers = stats.totalUsers ?? 0;
 
   return (
-    <div className="card-base p-4">
+    <div data-nb="right-sidebar-stats" className="card-base p-4">
       <h3 className="font-semibold text-foreground mb-3 text-sm flex items-center gap-2">
         <span className="w-1.5 h-1.5 rounded-full bg-chart-1 shrink-0" />
         社区数据

@@ -18,10 +18,7 @@ import {
   Shield,
   Wallet,
   ChevronDown,
-  Home,
-  MessageCircle,
-  Hash,
-  ChartBarBig,
+  ExternalLink,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -46,21 +43,13 @@ import {
 } from '@/components/common/StickySidebar';
 import { useAuth } from '@/contexts/AuthContext';
 import { useSettings } from '@/contexts/SettingsContext';
+import { useForumTheme } from '@/contexts/ThemeContext';
 import { useLedger } from '@/extensions/ledger/contexts/LedgerContext';
 import { usePermission } from '@/hooks/usePermission';
-import { isExtensionEnabled } from '@/extensions';
+import { PRIMARY_NAV_ITEMS } from '@/modules/forum/ui/constants/navigation';
 import { Loading } from '@/components/common/Loading';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-
-const FALLBACK_NAV_ITEMS = [
-  { href: '/', label: '首页', icon: Home, exact: true },
-  { href: '/categories', label: '全部版块', icon: MessageCircle, exact: true },
-  { href: '/tags', label: '标签广场', icon: Hash },
-  ...(isExtensionEnabled('rewards')
-    ? [{ href: '/rank', label: '排行榜', icon: ChartBarBig }]
-    : []),
-];
 
 /**
  * 顶部导航栏
@@ -72,7 +61,9 @@ export default function Header() {
   const pathname = usePathname();
   const { user, isAuthenticated, loading, logout, openLoginDialog, isBanned } = useAuth();
   const { settings } = useSettings();
+  const { layout, forumTheme } = useForumTheme();
   const { isWalletEnabled } = useLedger();
+  const customNavLinks = forumTheme?.navigation?.customLinks || [];
   const { hasDashboardAccess } = usePermission();
   const { hasSidebar, open: sidebarDrawerOpen } = useMobileSidebarState();
 
@@ -118,13 +109,19 @@ export default function Header() {
   };
 
   const isDrawerOpen = hasSidebar ? sidebarDrawerOpen : fallbackDrawerOpen;
+  const isTopNav = layout?.navPosition === 'top';
+  const headerBarClass = {
+    glass: 'h-16 bg-card/95 backdrop-blur-md border-b border-border',
+    solid: 'h-16 bg-card shadow-xs border-b border-border/60',
+    bordered: 'h-16 bg-background border-b border-border',
+  }[layout?.headerStyle || 'glass'] || 'h-16 bg-card/95 backdrop-blur-md border-b border-border';
 
   return (
-    <header className="sticky top-0 z-50">
-      <div className="h-16 bg-card/95 backdrop-blur-md border-b border-border">
-        <div className="max-w-7xl w-full h-full mx-auto px-4 sm:px-6 lg:px-8">
+    <header data-nb="header" data-nb-header-style={layout?.headerStyle || 'glass'} className="sticky top-0 z-50">
+      <div className={headerBarClass}>
+        <div className="forum-container h-full px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-full gap-3">
-            {/* 左侧：移动端抽屉触发器 + 品牌标识 */}
+            {/* 左侧：移动端抽屉触发器 + 品牌标识 + 顶部导航模式主菜单 */}
             <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <Button
                 type="button"
@@ -150,6 +147,57 @@ export default function Header() {
                   </span>
                 )}
               </Link>
+
+              {isTopNav && (
+                <nav
+                  aria-label="顶部主导航"
+                  data-nb="top-nav"
+                  className="hidden lg:flex items-center gap-1 ml-3"
+                >
+                  {PRIMARY_NAV_ITEMS.map((item) => {
+                    const isActive = item.exact
+                      ? pathname === item.href
+                      : pathname === item.href || pathname.startsWith(`${item.href}/`);
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        aria-current={isActive ? 'page' : undefined}
+                        className={cn(
+                          'px-3 py-1.5 rounded-md text-sm font-medium transition-colors whitespace-nowrap',
+                          isActive
+                            ? 'bg-primary/10 text-primary font-semibold'
+                            : 'text-foreground/75 hover:text-foreground hover:bg-muted/70'
+                        )}
+                      >
+                        {item.label}
+                      </Link>
+                    );
+                  })}
+                  {customNavLinks.map((link, idx) =>
+                    link.external ? (
+                      <a
+                        key={`${link.href}-${idx}`}
+                        href={link.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-sm font-medium text-foreground/75 hover:text-foreground hover:bg-muted/70 transition-colors whitespace-nowrap"
+                      >
+                        <span>{link.label}</span>
+                        <ExternalLink className="w-3 h-3 opacity-60" />
+                      </a>
+                    ) : (
+                      <Link
+                        key={`${link.href}-${idx}`}
+                        href={link.href}
+                        className="px-3 py-1.5 rounded-md text-sm font-medium text-foreground/75 hover:text-foreground hover:bg-muted/70 transition-colors whitespace-nowrap"
+                      >
+                        {link.label}
+                      </Link>
+                    )
+                  )}
+                </nav>
+              )}
             </div>
 
             {/* 中间：桌面端搜索框（搜索页自身已有主搜索框，避免双框重复） */}
@@ -381,7 +429,7 @@ export default function Header() {
               </form>
 
               <nav aria-label="移动端主导航" className="flex flex-col gap-1">
-                {FALLBACK_NAV_ITEMS.map((item) => {
+                {PRIMARY_NAV_ITEMS.map((item) => {
                   const Icon = item.icon;
                   const isActive = item.exact
                     ? pathname === item.href
@@ -404,6 +452,34 @@ export default function Header() {
                     </Link>
                   );
                 })}
+                {customNavLinks.length > 0 && (
+                  <div className="pt-2 mt-2 border-t border-border/60 flex flex-col gap-1">
+                    {customNavLinks.map((link, idx) =>
+                      link.external ? (
+                        <a
+                          key={`${link.href}-${idx}`}
+                          href={link.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => setFallbackDrawerOpen(false)}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium text-foreground/75 hover:text-foreground hover:bg-muted/70 transition-colors"
+                        >
+                          <span className="truncate">{link.label}</span>
+                          <ExternalLink className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                        </a>
+                      ) : (
+                        <Link
+                          key={`${link.href}-${idx}`}
+                          href={link.href}
+                          onClick={() => setFallbackDrawerOpen(false)}
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-foreground/75 hover:text-foreground hover:bg-muted/70 transition-colors"
+                        >
+                          <span className="truncate">{link.label}</span>
+                        </Link>
+                      )
+                    )}
+                  </div>
+                )}
               </nav>
             </div>
           </DrawerContent>

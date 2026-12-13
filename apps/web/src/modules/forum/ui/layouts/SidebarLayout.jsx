@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 import { getStatsData, getTagsData } from '@/modules/forum/server';
 import { AdSlot } from '@/extensions/ads/components';
 import RightSidebar from '@/modules/forum/ui/components/RightSidebar';
+import { ForumRightSidebarSlot } from '@/modules/forum/ui/layouts/ForumLayoutSlots';
 
 async function RightSidebarContent() {
   const [stats, hotTags] = await Promise.all([
@@ -59,13 +60,13 @@ export default function SidebarLayout({ children }) {
           {children}
         </div>
 
-        <aside className="hidden xl:flex flex-col w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-(--header-offset) max-h-[calc(100vh-var(--header-offset)-1.5rem)] overflow-y-auto gap-4">
+        <ForumRightSidebarSlot>
           <AdSlot slotCode="home_sidebar_top" />
           <Suspense fallback={<RightSidebarSkeleton />}>
             <RightSidebarContent />
           </Suspense>
           <AdSlot slotCode="home_sidebar_bottom" />
-        </aside>
+        </ForumRightSidebarSlot>
       </div>
       <AdSlot slotCode="home_footer_banner" className="rounded-lg" />
     </div>

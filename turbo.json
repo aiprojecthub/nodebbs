@@ -1,6 +1,7 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "ui": "stream",
+  "globalEnv": ["FORUM_THEME"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

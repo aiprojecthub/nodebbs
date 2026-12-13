@@ -1,8 +1,8 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import ReplyList from './ReplyList';
-import ReplyForm from './ReplyForm';
+import ReplyList from '@/modules/forum/ui/components/topic/ReplyList';
+import ReplyForm from '@/modules/forum/ui/components/topic/ReplyForm';
 import { useTopicContext } from '@/modules/forum/contexts/TopicContext';
 import { useReplyList } from '@/modules/forum/hooks/topic/useReplyList';
 import { useAuth } from '@/contexts/AuthContext';

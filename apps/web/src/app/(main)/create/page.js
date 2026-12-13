@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import CreateTopicContent from './components/CreateTopicContent';
+import { CreateTopicView } from '@/modules/forum/ui';
 
 export const metadata = {
   title: '发布话题',
@@ -9,7 +9,7 @@ export const metadata = {
 export default function CreateTopic() {
   return (
     <Suspense fallback={null}>
-      <CreateTopicContent />
+      <CreateTopicView />
     </Suspense>
   );
 }

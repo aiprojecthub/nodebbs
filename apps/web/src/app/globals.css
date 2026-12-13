@@ -7,7 +7,7 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-sans: var(--site-font-sans);
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
@@ -38,8 +38,8 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: max(0px, calc(var(--radius) - 4px));
+  --radius-md: max(0px, calc(var(--radius) - 2px));
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 }
@@ -54,8 +54,10 @@
  * 4. 统一圆角 --radius，避免切换配色时界面几何形态跳变。
  * ============================================================================ */
 
-/* 1. 默认（极简墨白） */
+/* 1. 默认（极简墨白，同时作为管理后台 /dashboard 的中立基线色板） */
 :root {
+  --site-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --forum-container-max-width: 80rem;
   --radius: 0.625rem;
   --background: oklch(0.985 0 0);
   --foreground: oklch(0.16 0 0);
@@ -124,8 +126,8 @@
   --sidebar-ring: oklch(0.58 0 0);
 }
 
-/* 2. 晴空（经典社区蓝） */
-.ocean {
+/* 2. 晴空（经典社区蓝 — 仅作用于用户端前台，不污染管理后台） */
+html[data-surface="forum"].ocean {
   --background: oklch(0.974 0.006 245);
   --foreground: oklch(0.19 0.018 250);
   --card: oklch(1 0 0);
@@ -159,7 +161,7 @@
   --sidebar-ring: oklch(0.5 0.145 252);
 }
 
-.ocean.dark {
+html[data-surface="forum"].ocean.dark {
   --background: oklch(0.19 0.015 252);
   --foreground: oklch(0.94 0.008 245);
   --card: oklch(0.235 0.018 252);
@@ -193,8 +195,8 @@
   --sidebar-ring: oklch(0.73 0.125 244);
 }
 
-/* 3. 森绿（护眼松林绿） */
-.forest {
+/* 3. 森绿（护眼松林绿 — 仅作用于用户端前台） */
+html[data-surface="forum"].forest {
   --background: oklch(0.974 0.007 152);
   --foreground: oklch(0.19 0.018 158);
   --card: oklch(0.998 0.002 152);
@@ -228,7 +230,7 @@
   --sidebar-ring: oklch(0.47 0.1 158);
 }
 
-.forest.dark {
+html[data-surface="forum"].forest.dark {
   --background: oklch(0.19 0.014 162);
   --foreground: oklch(0.94 0.008 152);
   --card: oklch(0.235 0.017 162);
@@ -262,8 +264,8 @@
   --sidebar-ring: oklch(0.74 0.118 158);
 }
 
-/* 4. 暖纸（书卷暖米 + 琥珀） */
-.paper {
+/* 4. 暖纸（书卷暖米 + 琥珀 — 仅作用于用户端前台） */
+html[data-surface="forum"].paper {
   --background: oklch(0.964 0.014 82);
   --foreground: oklch(0.22 0.022 58);
   --card: oklch(0.992 0.006 82);
@@ -297,7 +299,7 @@
   --sidebar-ring: oklch(0.5 0.12 52);
 }
 
-.paper.dark {
+html[data-surface="forum"].paper.dark {
   --background: oklch(0.195 0.013 62);
   --foreground: oklch(0.935 0.012 80);
   --card: oklch(0.24 0.015 62);
@@ -331,8 +333,8 @@
   --sidebar-ring: oklch(0.77 0.12 66);
 }
 
-/* 5. 极光（重写版 Nord 极地灰蓝，拉开浅色五级灰阶并修复暗色危险色对比度） */
-.nord {
+/* 5. 极光（重写版 Nord 极地灰蓝 — 仅作用于用户端前台） */
+html[data-surface="forum"].nord {
   --background: oklch(0.955 0.008 258);
   --foreground: oklch(0.27 0.024 262);
   --card: oklch(0.99 0.004 258);
@@ -366,7 +368,7 @@
   --sidebar-ring: oklch(0.49 0.088 248);
 }
 
-.nord.dark {
+html[data-surface="forum"].nord.dark {
   --background: oklch(0.305 0.022 263);
   --foreground: oklch(0.952 0.007 258);
   --card: oklch(0.355 0.026 264);
@@ -409,18 +411,30 @@
   }
 }
 
-/* 字号缩放系统 - 通过修改 html 根元素字号来影响所有 rem 单位 */
+/* 字号缩放系统 - 仅作用于用户端前台，避免管理后台表格密度异常 */
 /* 必须在 @layer base 之后定义，以确保优先级 */
-html.font-scale-compact {
+html[data-surface="forum"].font-scale-compact {
   font-size: 14px !important;
 }
 
-html.font-scale-normal {
+html[data-surface="forum"].font-scale-normal {
   font-size: 16px !important;
 }
 
-html.font-scale-comfortable {
+html[data-surface="forum"].font-scale-comfortable {
   font-size: 18px !important;
+}
+
+/* 用户端内容最大宽度容器（响应后台「容器宽度」主题配置，默认 80rem / 1280px） */
+.forum-container {
+  max-width: var(--forum-container-max-width, 80rem);
+  width: 100%;
+  margin-inline: auto;
+}
+
+/* 顶部水平导航模式下桌面端显示首页精选版块快捷胶囊 */
+[data-nb-nav="top"] [data-nb="featured-categories-strip"] {
+  display: flex;
 }
 
 /* Typography Scale - 字号标准规范

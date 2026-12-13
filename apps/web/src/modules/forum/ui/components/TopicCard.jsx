@@ -8,6 +8,7 @@ import Time from '@/components/common/Time';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { getImageUrl, IMAGE_PRESETS, filterValidThumbnails } from '@/utils/image';
+import { useForumTheme } from '@/contexts/ThemeContext';
 
 function formatCompact(num) {
   const n = Number(num) || 0;
@@ -16,7 +17,29 @@ function formatCompact(num) {
   return String(n);
 }
 
+/**
+ * 将列表接口返回的首帖摘要清理为适合网格卡片展示的纯文本（去除常见 Markdown 标记）
+ */
+function formatPlainSnippet(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/(^|\s)[#>*_~-]+(?=\s|$)/g, ' ')
+    .replace(/[*_~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export default function TopicCard({ topic, sort = 'latest' }) {
+  const { layout } = useForumTheme();
+  const listStyle = layout?.topicListStyle || 'card';
+  const isCompact = listStyle === 'compact';
+  const isComfortable = listStyle === 'comfortable';
+  const isGrid = listStyle === 'grid';
+  const showThumbnails = layout?.showTopicThumbnails !== false && !isCompact;
+
   const replyCount = Math.max((topic.postCount || 1) - 1, 0);
   const viewCount = Number(topic.viewCount) || 0;
   const isPinned = topic.isPinned;
@@ -43,13 +66,18 @@ export default function TopicCard({ topic, sort = 'latest' }) {
   }, [thumbListKey]);
 
   const activeThumb = validThumbnails[thumbIdx] || null;
-  // 仅对站内相对 /uploads/ 路径套用 IPX 3:2 缩略预设，确保 SSR 与客户端 src 严格一致（无 hydration mismatch）
+  // 网格卡片使用高清 720x450 封面预设，避免小缩略图拉伸模糊；普通列表使用 144x96 紧凑预设
+  const thumbPreset = isGrid ? IMAGE_PRESETS.thumbnail.cover : IMAGE_PRESETS.thumbnail.card;
   const thumbSrc = activeThumb
     ? activeThumb.startsWith('/uploads/')
-      ? getImageUrl(activeThumb, IMAGE_PRESETS.thumbnail.card)
+      ? getImageUrl(activeThumb, thumbPreset)
       : activeThumb
     : null;
   const extraImageCount = Math.max(0, validThumbnails.length - 1 - thumbIdx);
+  const plainSnippet = useMemo(
+    () => (isGrid ? formatPlainSnippet(topic.snippet) : ''),
+    [isGrid, topic.snippet]
+  );
 
   // 兜底捕获 SSR 首屏在 React 水合完成前即加载失败的图片，避免残留裂图图标
   useEffect(() => {
@@ -59,11 +87,184 @@ export default function TopicCard({ topic, sort = 'latest' }) {
     }
   }, [thumbSrc]);
 
+  // 图文网格卡片形态（杂志感 / Bento 视觉画廊，兼顾有图与纯文话题的视觉平衡）
+  if (isGrid) {
+    const categoryAccent = topic.categoryColor || 'var(--primary)';
+    const hasCover = Boolean(showThumbnails && thumbSrc);
+
+    return (
+      <article
+        data-nb="topic-card"
+        data-nb-pinned={isPinned ? 'true' : undefined}
+        data-nb-density="grid"
+        className={cn(
+          'relative card-base overflow-hidden flex flex-col group transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-sm',
+          isPinned && 'bg-primary/[0.025] dark:bg-primary/[0.06] border-primary/25'
+        )}
+      >
+        {/* 有图话题：内嵌圆角 16:10 高清封面，保留呼吸留白与克制的图数角标 */}
+        {hasCover && (
+          <div className="p-2.5 pb-0">
+            <div className="relative aspect-[16/10] w-full rounded-[max(4px,calc(var(--radius)-4px))] bg-muted/60 overflow-hidden ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]">
+              <img
+                ref={thumbImgRef}
+                src={thumbSrc}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                onError={() => setThumbIdx((prev) => prev + 1)}
+                className="w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+              />
+              {extraImageCount > 0 && (
+                <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-xs text-white text-[11px] font-medium tabular-nums">
+                  +{extraImageCount}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 主体内容区 */}
+        <div className={cn('p-4 flex-1 flex flex-col', hasCover && 'pt-3.5')}>
+          <div className="flex-1 flex flex-col">
+            {/* 顶部元信息行：版块胶囊 + 相对时间 */}
+            <div className="flex items-center justify-between gap-2 text-xs mb-2.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {topic.categoryName && (
+                  <Link
+                    href={`/categories/${topic.categorySlug}`}
+                    className="relative z-10 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium text-foreground/80 hover:text-primary transition-colors max-w-full"
+                    style={{
+                      backgroundColor: topic.categoryColor
+                        ? `color-mix(in oklch, ${topic.categoryColor} 11%, transparent)`
+                        : 'var(--muted)',
+                    }}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: categoryAccent }}
+                    />
+                    <span className="truncate">{topic.categoryName}</span>
+                  </Link>
+                )}
+                {isPinned && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-primary/10 text-primary shrink-0">
+                    <Pin className="w-2.5 h-2.5" />
+                    置顶
+                  </span>
+                )}
+                {topic.acceptedPostId && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 shrink-0">
+                    <CheckCircle2 className="w-2.5 h-2.5" />
+                    已解决
+                  </span>
+                )}
+              </div>
+
+              <Time
+                date={displayTime}
+                fromNow
+                className="text-[11px] text-muted-foreground/85 tabular-nums shrink-0"
+              />
+            </div>
+
+            {/* 标题 */}
+            <h3
+              className={cn(
+                'leading-snug tracking-[-0.01em] wrap-break-word line-clamp-2',
+                hasCover ? 'text-[15px]' : 'text-base'
+              )}
+            >
+              <Link
+                href={`/topic/${topic.id}`}
+                className={cn(
+                  'font-semibold text-foreground visited:text-muted-foreground group-hover:text-primary transition-colors before:absolute before:inset-0 before:z-0 focus-visible:outline-none focus-visible:underline',
+                  isPinned && 'font-bold'
+                )}
+              >
+                {topic.title}
+              </Link>
+            </h3>
+
+            {/* 正文摘要：无图卡片展示 4 行饱满摘要填补视觉权重，有图卡片展示 2 行精炼导语 */}
+            {plainSnippet && (
+              <p
+                className={cn(
+                  'mt-2 text-muted-foreground leading-relaxed wrap-break-word',
+                  hasCover ? 'text-xs line-clamp-2' : 'text-[13px] line-clamp-4'
+                )}
+              >
+                {plainSnippet}
+              </p>
+            )}
+
+            {/* 标签行 */}
+            {visibleTags.length > 0 && (
+              <div className="flex items-center flex-wrap gap-1.5 mt-3">
+                {visibleTags.map((tag) => {
+                  const tagSlug = typeof tag === 'string' ? tag : tag.slug;
+                  const tagName = typeof tag === 'string' ? tag : tag.name;
+                  return (
+                    <Link
+                      key={tagSlug || tagName}
+                      href={`/tags/${tagSlug}`}
+                      className="relative z-10 px-1.5 py-0.5 rounded text-[11px] bg-muted/60 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                    >
+                      #{tagName}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* 底部通透作者与统计栏（内置于卡片统一边距，恒定贴底对齐） */}
+          <div className="mt-4 pt-3 border-t border-border/45 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <Link
+              href={`/users/${topic.username}`}
+              className="relative z-10 flex items-center gap-2 min-w-0 hover:text-primary transition-colors"
+              aria-label={`查看 ${topic.userName || topic.username} 的主页`}
+            >
+              <UserAvatar
+                url={topic.userAvatar}
+                name={topic.userName || topic.username}
+                size="xs"
+                frameMetadata={topic.userAvatarFrame?.itemMetadata}
+              />
+              <span className="font-medium text-foreground/80 truncate max-w-28">
+                {topic.userName || topic.username}
+              </span>
+            </Link>
+
+            <div className="flex items-center gap-3 tabular-nums shrink-0 text-muted-foreground/85">
+              <span className="inline-flex items-center gap-1" title={`${replyCount} 条回复`}>
+                <MessageSquare className="w-3.5 h-3.5 opacity-75" />
+                {formatCompact(replyCount)}
+              </span>
+              <span className="inline-flex items-center gap-1" title={`${viewCount} 次浏览`}>
+                <Eye className="w-3.5 h-3.5 opacity-75" />
+                {formatCompact(viewCount)}
+              </span>
+            </div>
+          </div>
+        </div>
+      </article>
+    );
+  }
+
   return (
     <article
+      data-nb="topic-card"
+      data-nb-pinned={isPinned ? 'true' : undefined}
+      data-nb-density={listStyle}
       className={cn(
-        'relative flex items-start gap-3.5 px-4 py-3.5 hover:bg-muted/40 transition-colors group',
-        isPinned && 'bg-primary/[0.03] dark:bg-primary/[0.07]',
+        'relative flex items-start transition-colors group',
+        isCompact
+          ? 'gap-2.5 px-3.5 py-2.5 hover:bg-muted/40'
+          : isComfortable
+            ? 'gap-4 px-5 py-4 card-base hover:border-primary/35 hover:shadow-xs'
+            : 'gap-3.5 px-4 py-3.5 hover:bg-muted/40',
+        isPinned && 'bg-primary/[0.03] dark:bg-primary/[0.07]'
       )}
     >
       {/* 用户头像（z-10 保持独立可点） */}
@@ -75,7 +276,7 @@ export default function TopicCard({ topic, sort = 'latest' }) {
         <UserAvatar
           url={topic.userAvatar}
           name={topic.userName || topic.username}
-          size="sm"
+          size={isCompact ? 'xs' : isComfortable ? 'md' : 'sm'}
           frameMetadata={topic.userAvatarFrame?.itemMetadata}
         />
       </Link>
@@ -83,7 +284,16 @@ export default function TopicCard({ topic, sort = 'latest' }) {
       {/* 主信息区 */}
       <div className="flex-1 min-w-0">
         {/* 标题行：徽章内联在标题流中，避免长标题换行后第二行缩进错位；标题链接拉伸覆盖整张卡片 */}
-        <h3 className="text-[15px] leading-snug wrap-break-word line-clamp-2">
+        <h3
+          className={cn(
+            'leading-snug wrap-break-word',
+            isCompact
+              ? 'text-sm line-clamp-1'
+              : isComfortable
+                ? 'text-base line-clamp-2'
+                : 'text-[15px] line-clamp-2'
+          )}
+        >
           {isPinned && (
             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mr-1.5 rounded text-xs font-medium bg-primary/10 text-primary align-middle">
               <Pin className="w-3 h-3" />
@@ -185,11 +395,14 @@ export default function TopicCard({ topic, sort = 'latest' }) {
         </div>
       </div>
 
-      {/* 右侧紧凑配图缩略图（形态 A：固定 72×48px 不破坏行高，多图叠加 +N，加载失败自动回退隐藏） */}
-      {thumbSrc && (
+      {/* 右侧紧凑配图缩略图（紧凑模式或站长关闭缩略图时隐藏） */}
+      {showThumbnails && thumbSrc && (
         <div
           aria-hidden="true"
-          className="hidden sm:block relative w-[72px] h-12 rounded-md overflow-hidden bg-muted/60 shrink-0 self-center pointer-events-none ring-1 ring-inset ring-black/10 dark:ring-white/10"
+          className={cn(
+            'hidden sm:block relative rounded-md overflow-hidden bg-muted/60 shrink-0 self-center pointer-events-none ring-1 ring-inset ring-black/10 dark:ring-white/10',
+            isComfortable ? 'w-24 h-16' : 'w-[72px] h-12'
+          )}
         >
           <img
             ref={thumbImgRef}

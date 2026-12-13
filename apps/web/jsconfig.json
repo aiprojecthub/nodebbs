@@ -1,7 +1,8 @@
 {
   "compilerOptions": {
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@forum-ui-default/*": ["./src/modules/forum/ui/*"]
     }
   }
 }

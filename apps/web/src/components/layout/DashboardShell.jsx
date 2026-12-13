@@ -182,7 +182,7 @@ export default function DashboardShell({ children, version }) {
               </Link>
             </Button>
 
-            <ThemeSwitcher />
+            <ThemeSwitcher modeOnly />
             <NotificationPopover />
 
             {user && (

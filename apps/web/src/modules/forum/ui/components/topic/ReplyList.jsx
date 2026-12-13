@@ -2,7 +2,7 @@
 
 import { MessageSquare } from 'lucide-react';
 import { Pager } from '@/components/common/Pagination';
-import ReplyItem from './ReplyItem';
+import ReplyItem from '@/modules/forum/ui/components/topic/ReplyItem';
 
 /**
  * 回复列表 — 纯展示组件

@@ -4,6 +4,8 @@ import { TopicList } from '@/modules/forum/components/topic/TopicList';
 import { TopicSortTabs } from '@/modules/forum/components/topic/TopicSortTabs';
 import { AdSlot } from '@/extensions/ads/components';
 import TopicFeed from '@/modules/forum/ui/components/TopicFeed';
+import ForumHeroBanner from '@/modules/forum/ui/components/ForumHeroBanner';
+import HomeCategoriesShowcase from '@/modules/forum/ui/components/HomeCategoriesShowcase';
 
 /**
  * 首页视图（右侧栏由 app/(main)/(sidebar)/layout.js 常驻承载）
@@ -23,10 +25,17 @@ export default function HomeView({
     <div>
       <h1 className="sr-only">{title}</h1>
 
+      {/* 可选首页欢迎横幅（由后台外观主题配置控制） */}
+      <ForumHeroBanner />
+
+      {/* 可选首页精选版块宫格速览（经典门户 / BBS 风格） */}
+      <HomeCategoriesShowcase categories={featuredCategories} />
+
       {/* 移动端精选版块快捷胶囊（桌面端由左侧 NavSidebar 承载） */}
       {featuredCategories.length > 0 && (
         <nav
           aria-label="精选版块"
+          data-nb="featured-categories-strip"
           className="lg:hidden flex items-center gap-2 overflow-x-auto pb-3 mb-2 -mx-1 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
           <Link

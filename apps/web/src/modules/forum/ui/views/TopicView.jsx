@@ -2,9 +2,9 @@
 
 import { TopicProvider } from '@/modules/forum/contexts/TopicContext';
 import { AdSlot } from '@/extensions/ads/components';
-import TopicContent from '@/app/(main)/topic/[id]/components/TopicContent';
-import ReplySection from '@/app/(main)/topic/[id]/components/ReplySection';
-import TopicSidebar from '@/app/(main)/topic/[id]/components/TopicSidebar';
+import TopicContent from '@/modules/forum/ui/components/topic/TopicContent';
+import ReplySection from '@/modules/forum/ui/components/topic/ReplySection';
+import TopicSidebar from '@/modules/forum/ui/components/topic/TopicSidebar';
 import TopicStickyBar from '@/modules/forum/components/topic/TopicDetail/TopicStickyBar';
 import TopicLiveBanner from '@/modules/forum/components/topic/TopicDetail/TopicLiveBanner';
 
@@ -34,7 +34,7 @@ export default function TopicView({
       targetPostNumber={targetPostNumber}
     >
       <TopicStickyBar />
-      <div className="flex gap-6 w-full items-start">
+      <div data-nb="topic-detail" className="flex gap-6 w-full items-start">
         {/* 主内容区 */}
         <div className="flex-1 min-w-0">
           <AdSlot slotCode="topic_detail_top" className="mb-4 rounded-lg" />
@@ -57,7 +57,7 @@ export default function TopicView({
         </div>
 
         {/* 话题专属右侧栏（仅 xl+ 展示，与 TopicStickyBar 联动避让；预留 4px 负边距+内边距避免 overflow-y-auto 裁切 focus ring） */}
-        <aside className="hidden xl:block w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-[calc(var(--header-offset)+var(--sticky-bar-offset,0px))] max-h-[calc(100vh-var(--header-offset)-var(--sticky-bar-offset,0px)-1.5rem)] overflow-y-auto transition-[top] duration-200 space-y-4">
+        <aside data-nb="topic-sidebar" className="hidden xl:block w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-[calc(var(--header-offset)+var(--sticky-bar-offset,0px))] max-h-[calc(100vh-var(--header-offset)-var(--sticky-bar-offset,0px)-1.5rem)] overflow-y-auto transition-[top] duration-200 space-y-4">
           <AdSlot slotCode="topic_sidebar_top" />
           <TopicSidebar
             totalPosts={totalPosts}

@@ -6,6 +6,10 @@
     "dev": "turbo run dev",
     "ext:check": "node scripts/extensions.mjs check",
     "ext:prune": "node scripts/extensions.mjs prune",
+    "theme:list": "node scripts/theme.mjs list",
+    "theme:create": "node scripts/theme.mjs create",
+    "theme:swizzle": "node scripts/theme.mjs swizzle",
+    "theme:check": "node scripts/theme.mjs check",
     "release": "bash scripts/release.sh"
   },
   "devDependencies": {

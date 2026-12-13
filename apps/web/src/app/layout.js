@@ -12,6 +12,7 @@ import { AppLayout as AppLayoutComponent } from '@/modules/forum/ui';
 
 import ProgressBar from '@/components/common/ProgressBar';
 import { getLayoutData, generateThemeScript, getLayoutMetadata } from '@/lib/server/layout';
+import { normalizeSiteThemeConfig, compileSiteThemeCss } from '@/lib/theme';
 import { Toaster } from '@/components/common/Toaster';
 import { ConfirmPopoverPortal } from '@/components/common/ConfirmPopover';
 
@@ -36,8 +37,12 @@ export default async function RootLayout({ children }) {
   // 获取所有 SSR 数据 (并行)
   const { settings, apiInfo, user, extensionData } = await getLayoutData();
 
-  // 生成初始化脚本
-  const initScript = generateThemeScript();
+  // 解析并编译站点前台主题配置（所有规则自动限定于 html[data-surface="forum"]，不影响管理后台）
+  const siteThemeConfig = normalizeSiteThemeConfig(settings?.site_theme_config?.value);
+  const { tokensCss, customCss } = compileSiteThemeCss(siteThemeConfig);
+
+  // 生成初始化脚本（同步设置 data-surface、前台专属 WebFont 与防闪烁，确保后台零污染与零多余请求）
+  const initScript = generateThemeScript(siteThemeConfig);
 
   // 准备统计脚本
   const analyticsScript = settings?.site_analytics_scripts?.value || '';
@@ -45,6 +50,14 @@ export default async function RootLayout({ children }) {
   return (
     <html lang="zh-CN" suppressHydrationWarning className="overflow-y-scroll">
       <head>
+        <style
+          id="nb-forum-theme-tokens"
+          dangerouslySetInnerHTML={{ __html: tokensCss }}
+        />
+        <style
+          id="nb-forum-theme-custom"
+          dangerouslySetInnerHTML={{ __html: customCss }}
+        />
         <script dangerouslySetInnerHTML={{ __html: initScript }} />
       </head>
       <body className={`antialiased`}>
@@ -56,8 +69,8 @@ export default async function RootLayout({ children }) {
           />
         )}
 
-        <ThemeProvider>
-          <SettingsProvider initialSettings={settings}>
+        <SettingsProvider initialSettings={settings}>
+          <ThemeProvider initialSiteThemeConfig={siteThemeConfig}>
             <AuthProvider initialUser={user}>
               <ExtensionProviders initialData={extensionData}>
                 <ProgressBar>
@@ -67,8 +80,8 @@ export default async function RootLayout({ children }) {
                 </ProgressBar>
               </ExtensionProviders>
             </AuthProvider>
-          </SettingsProvider>
-        </ThemeProvider>
+          </ThemeProvider>
+        </SettingsProvider>
       </body>
     </html>
   );

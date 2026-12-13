@@ -14,7 +14,7 @@ export const metadata = {
 export default function ProfileLayout({ children }) {
   return (
     <RequireAuth>
-      <div className='max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-12'>
+      <div className="forum-container px-4 sm:px-6 lg:px-8 pt-6 pb-12">
         <div className='flex lg:gap-6 items-start'>
           <div className='hidden lg:block w-56 shrink-0 self-stretch'>
             <StickySidebar title='个人中心'>

@@ -1,8 +1,8 @@
 'use client';
 
-import TopicActions from './TopicActions';
-import TopicAuthorCard from './TopicAuthorCard';
-import TopicMeta from './TopicMeta';
+import TopicActions from '@/modules/forum/ui/components/topic/TopicActions';
+import TopicAuthorCard from '@/modules/forum/ui/components/topic/TopicAuthorCard';
+import TopicMeta from '@/modules/forum/ui/components/topic/TopicMeta';
 import TopicReadingProgress from '@/modules/forum/components/topic/TopicDetail/TopicReadingProgress';
 
 /**

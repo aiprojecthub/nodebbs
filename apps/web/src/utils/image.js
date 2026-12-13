@@ -19,6 +19,7 @@ export const IMAGE_PRESETS = {
   thumbnail: {
     sm: 'embed,f_webp,s_150x150',
     card: 'fit_cover,f_webp,s_144x96',
+    cover: 'fit_cover,f_webp,s_720x450',
     md: 'embed,f_webp,s_300x300',
     lg: 'embed,f_webp,s_600x600',
   },
