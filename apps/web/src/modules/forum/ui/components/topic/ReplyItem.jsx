@@ -126,7 +126,14 @@ export default function ReplyItem({
             onOpenReward={() => setRewardDialogOpen(true)}
             onOpenRewardList={() => setRewardListOpen(true)}
             onReport={() => {
-              setReportTarget({ type: 'post', id: localReply.id, title: `回复 #${localReply.postNumber}` });
+              const authorName = localReply.userName || localReply.userUsername;
+              setReportTarget({
+                type: 'post',
+                id: localReply.id,
+                title: authorName
+                  ? `#${localReply.postNumber} · ${authorName}`
+                  : `#${localReply.postNumber}`,
+              });
               setReportDialogOpen(true);
             }}
             isAccepted={isAccepted}

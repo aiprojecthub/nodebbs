@@ -103,6 +103,9 @@ export default function UserProfileHeader({ user }) {
                   <SendMessageButton
                     recipientId={user.id}
                     recipientName={user.name || user.username}
+                    recipientUsername={user.username}
+                    recipientAvatar={user.avatar}
+                    recipientAvatarFrame={user.avatarFrame?.itemMetadata}
                     recipientMessagePermission={user.messagePermission}
                     variant="outline"
                     className=""
