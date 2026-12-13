@@ -14,6 +14,7 @@ export function CreditsBadge({ amount, currencyCode = DEFAULT_CURRENCY_CODE, var
   const currency = currencies.find(c => c.code === currencyCode);
   const symbol = currency?.symbol;
   const name = currency?.name || currencyCode;
+  const precision = currency?.precision ?? 0;
 
   return (
     <div className={`flex items-center gap-1 ${className}`}>
@@ -22,8 +23,8 @@ export function CreditsBadge({ amount, currencyCode = DEFAULT_CURRENCY_CODE, var
       ) : (
         <Coins className={`${isLarge ? 'h-5 w-5' : 'h-4 w-4'} text-yellow-500`} />
       )}
-      <span className={`${isLarge ? 'text-xl' : 'text-base'} font-bold text-yellow-600`}>
-        {formatCredits(amount)}
+      <span className={`${isLarge ? 'text-xl' : 'text-base'} font-bold text-yellow-600 tabular-nums`}>
+        {formatCredits(amount, precision)}
       </span>
       {!symbol && (
         <span className={`${isLarge ? 'text-sm' : 'text-xs'} text-muted-foreground font-normal`}>

@@ -14,11 +14,12 @@ export function LedgerProvider({ children, activeCurrencies = [] }) {
     const defaultCurrency = activeCurrencies.find(
       c => c.code === DEFAULT_CURRENCY_CODE && c.isActive
     );
+    const hasAnyActiveCurrency = activeCurrencies.some(c => c.isActive);
 
     return {
       isRewardsEnabled: !!defaultCurrency,
-      isWalletEnabled: !!defaultCurrency,
-      isShopEnabled: !!defaultCurrency,
+      isWalletEnabled: hasAnyActiveCurrency,
+      isShopEnabled: hasAnyActiveCurrency,
       currencies: activeCurrencies,
       defaultCurrency: defaultCurrency || null,
       loading: false,
@@ -72,4 +73,21 @@ export function useCurrencyName(code = DEFAULT_CURRENCY_CODE) {
  */
 export function useDefaultCurrencyName() {
   return useCurrencyName(DEFAULT_CURRENCY_CODE);
+}
+
+/**
+ * 获取指定货币的小数精度
+ * @param {string} [code]
+ * @returns {number}
+ */
+export function useCurrencyPrecision(code = DEFAULT_CURRENCY_CODE) {
+  const { currencies, defaultCurrency } = useLedger();
+
+  return useMemo(() => {
+    if (code === DEFAULT_CURRENCY_CODE && defaultCurrency) {
+      return defaultCurrency.precision ?? 0;
+    }
+    const currency = currencies.find(c => c.code === code);
+    return currency?.precision ?? 0;
+  }, [code, currencies, defaultCurrency]);
 }

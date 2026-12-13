@@ -13,10 +13,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ITEM_TYPES, getItemTypeLabel } from '../../utils/itemTypes';
+import { ITEM_TYPES, getItemTypeLabel } from '@/extensions/shop/utils/itemTypes';
 import { badgesApi } from '@/extensions/badges/api';
 import { ledgerApi } from '@/extensions/ledger/api';
 import { DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/constants';
+import { parseCurrencyInput, toEditableCurrencyValue } from '@/extensions/ledger/utils/formatters';
 import UserAvatar from '@/components/user/UserAvatar';
 import { useAuth } from '@/contexts/AuthContext';
 import { FormDialog } from '@/components/common/FormDialog';
@@ -87,6 +88,7 @@ export function ShopItemFormDialog({
   const [currencies, setCurrencies] = useState([]);
   const [badges, setBadges] = useState([]);
   const [loadingBadges, setLoadingBadges] = useState(false);
+  const [fiatPriceInput, setFiatPriceInput] = useState('');
 
   // 当类型为勋章时获取勋章列表
   useEffect(() => {
@@ -132,15 +134,22 @@ export function ShopItemFormDialog({
     }
   }, [open]);
 
+  const selectedCurrencyPrecision = useMemo(() => {
+    const curr = currencies.find((c) => c.code === formData.currencyCode);
+    return curr?.precision ?? 0;
+  }, [currencies, formData.currencyCode]);
+
   useEffect(() => {
     if (mode === 'edit' && initialData) {
+      const currCode = initialData.currencyCode || DEFAULT_CURRENCY_CODE;
+      const currPrecision = currencies.find((c) => c.code === currCode)?.precision ?? 0;
       setFormData({
         type: initialData.type,
         consumeType: initialData.consumeType || 'non_consumable',
         name: initialData.name,
         description: initialData.description || '',
-        price: initialData.price,
-        currencyCode: initialData.currencyCode || DEFAULT_CURRENCY_CODE,
+        price: toEditableCurrencyValue(initialData.price, currPrecision),
+        currencyCode: currCode,
         imageUrl: initialData.imageUrl || '',
         stock: initialData.stock,
         maxOwn: initialData.maxOwn,
@@ -148,13 +157,23 @@ export function ShopItemFormDialog({
         isActive: initialData.isActive,
         metadata: initialData.metadata || '',
       });
+      let initialFiatYuan = '';
+      try {
+        const parsed = initialData.metadata ? JSON.parse(initialData.metadata) : {};
+        if (parsed?.fiatPriceFen > 0) {
+          initialFiatYuan = toEditableCurrencyValue(parsed.fiatPriceFen, 2);
+        }
+      } catch {
+        initialFiatYuan = '';
+      }
+      setFiatPriceInput(initialFiatYuan);
     } else if (mode === 'create') {
       setFormData({
         type: ITEM_TYPES.AVATAR_FRAME,
         consumeType: 'non_consumable',
         name: '',
         description: '',
-        price: 0,
+        price: '0',
         currencyCode: DEFAULT_CURRENCY_CODE,
         imageUrl: '',
         stock: null,
@@ -163,8 +182,24 @@ export function ShopItemFormDialog({
         isActive: true,
         metadata: '',
       });
+      setFiatPriceInput('');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, initialData, open]);
+
+  // 编辑模式下，待货币列表异步加载完成后按币种精度同步回填价格展示
+  useEffect(() => {
+    if (open && mode === 'edit' && initialData && currencies.length > 0) {
+      const currCode = initialData.currencyCode || DEFAULT_CURRENCY_CODE;
+      const currPrecision = currencies.find((c) => c.code === currCode)?.precision ?? 0;
+      if (currPrecision > 0) {
+        setFormData((prev) => ({
+          ...prev,
+          price: toEditableCurrencyValue(initialData.price, currPrecision),
+        }));
+      }
+    }
+  }, [open, mode, initialData, currencies]);
 
   // 解析已关联的勋章 ID
   const selectedBadgeId = useMemo(() => {
@@ -183,6 +218,27 @@ export function ShopItemFormDialog({
   );
   const previewMetadata = metadataJsonStatus === 'valid' ? formData.metadata : null;
 
+  // 人民币直购价（元，写入 metadata.fiatPriceFen 供支付宝/微信直购）
+  const handleFiatPriceChange = (rawYuan) => {
+    setFiatPriceInput(rawYuan);
+    try {
+      const meta = formData.metadata ? JSON.parse(formData.metadata) : {};
+      const nextMeta = typeof meta === 'object' && meta !== null ? { ...meta } : {};
+      const parsedFen = rawYuan === '' ? 0 : parseCurrencyInput(rawYuan, 2);
+      if (rawYuan === '' || !Number.isFinite(parsedFen) || parsedFen <= 0) {
+        delete nextMeta.fiatPriceFen;
+      } else {
+        nextMeta.fiatPriceFen = parsedFen;
+      }
+      setFormData((prev) => ({
+        ...prev,
+        metadata: Object.keys(nextMeta).length > 0 ? JSON.stringify(nextMeta, null, 2) : '',
+      }));
+    } catch {
+      // 元数据非合法 JSON 时不强制覆盖，交由下方 JSON 校验提示
+    }
+  };
+
   const handleSubmit = () => {
     if (!formData.name.trim()) {
       return;
@@ -191,7 +247,12 @@ export function ShopItemFormDialog({
       toast.error('元数据 JSON 格式有误，请修正后再保存');
       return;
     }
-    onSubmit(formData);
+    const minorUnitPrice = parseCurrencyInput(formData.price, selectedCurrencyPrecision);
+    onSubmit({
+      ...formData,
+      price: Math.max(0, minorUnitPrice),
+      maxOwn: formData.consumeType === 'consumable' ? formData.maxOwn : null,
+    });
   };
 
   return (
@@ -317,11 +378,14 @@ export function ShopItemFormDialog({
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <div className="space-y-2">
-              <Label htmlFor="shopItemPrice">价格</Label>
+              <Label htmlFor="shopItemPrice">
+                价格{selectedCurrencyPrecision > 0 ? ` (${selectedCurrencyPrecision}位小数)` : ''}
+              </Label>
               <Input
                 id="shopItemPrice"
                 type="number"
                 min="0"
+                step={selectedCurrencyPrecision > 0 ? (1 / 10 ** selectedCurrencyPrecision).toFixed(selectedCurrencyPrecision) : '1'}
                 value={formData.price}
                 onChange={(e) =>
                   setFormData((prev) => ({ ...prev, price: e.target.value }))
@@ -385,6 +449,67 @@ export function ShopItemFormDialog({
                 placeholder="0"
                 className="tabular-nums"
               />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <Label htmlFor="shopItemConsumeType">消耗属性</Label>
+              <Select
+                value={formData.consumeType}
+                onValueChange={(value) =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    consumeType: value,
+                    ...(value === 'non_consumable' ? { maxOwn: null } : {}),
+                  }))
+                }
+              >
+                <SelectTrigger id="shopItemConsumeType" className="w-full">
+                  <SelectValue placeholder="选择消耗属性" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="non_consumable">非消耗品（不可重复购买，如头像框/勋章）</SelectItem>
+                  <SelectItem value="consumable">消耗品（可重复购买与使用，如改名卡/置顶卡）</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            {formData.consumeType === 'consumable' && (
+              <div className="space-y-2">
+                <Label htmlFor="shopItemMaxOwn">单用户持有上限</Label>
+                <Input
+                  id="shopItemMaxOwn"
+                  type="number"
+                  min="1"
+                  value={formData.maxOwn === null ? '' : formData.maxOwn}
+                  onChange={(e) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      maxOwn: e.target.value === '' ? null : e.target.value,
+                    }))
+                  }
+                  placeholder="留空表示不限"
+                  className="tabular-nums"
+                />
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <Label htmlFor="shopItemFiatPrice">人民币直购价（元，可选）</Label>
+              <Input
+                id="shopItemFiatPrice"
+                type="number"
+                min="0"
+                step="0.01"
+                value={fiatPriceInput}
+                onChange={(e) => handleFiatPriceChange(e.target.value)}
+                placeholder="留空则仅支持站内货币购买"
+                className="tabular-nums"
+              />
+              <p className="text-xs text-muted-foreground">
+                填写后用户可直接通过支付宝/微信支付购买该商品
+              </p>
             </div>
           </div>
         </div>

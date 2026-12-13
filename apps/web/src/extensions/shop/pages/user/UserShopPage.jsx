@@ -3,16 +3,18 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { ShoppingCart } from 'lucide-react';
+import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDefaultCurrencyName, DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/contexts/LedgerContext';
-import { shopApi, rewardsApi, ledgerApi } from '@/lib/api';
-import { toast } from 'sonner';
+import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
+import { shopApi, ledgerApi } from '@/lib/api';
+import { clientExtensionRegistry } from '@/extensions/client';
 import { useShopItems } from '@/extensions/shop/hooks/useShopItems';
 import { ItemTypeSelector } from '@/extensions/shop/components/shared/ItemTypeSelector';
-import { PurchaseDialog } from '../../components/user/PurchaseDialog';
-import { ItemPurchaseSuccessDialog } from '../../components/user/ItemPurchaseSuccessDialog';
-import { BadgeUnlockDialog } from '../../components/user/BadgeUnlockDialog';
-import { ShopItemGrid } from '../../components/user/ShopItemGrid';
+import { PurchaseDialog } from '@/extensions/shop/components/user/PurchaseDialog';
+import { ItemPurchaseSuccessDialog } from '@/extensions/shop/components/user/ItemPurchaseSuccessDialog';
+import { BadgeUnlockDialog } from '@/extensions/shop/components/user/BadgeUnlockDialog';
+import { ShopItemGrid } from '@/extensions/shop/components/user/ShopItemGrid';
 
 export default function UserShopPage() {
   const router = useRouter();
@@ -33,8 +35,16 @@ export default function UserShopPage() {
   const [purchasedItem, setPurchasedItem] = useState(null); // Track purchased item for success dialog
 
   const [accounts, setAccounts] = useState([]);
+  const [paymentProviders, setPaymentProviders] = useState([]);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [activePayOrder, setActivePayOrder] = useState(null);
+  const [activePayChannel, setActivePayChannel] = useState(null);
+  const [pendingCheckoutContext, setPendingCheckoutContext] = useState(null);
   const { items, loading, refetch: refetchItems, setItems } = useShopItems({ type: itemType });
   
+  const paymentService = clientExtensionRegistry.getService('payment');
+  const PaymentCheckoutDialog = paymentService?.CheckoutDialog;
+
   const fetchAccounts = async () => {
     try {
       if (isAuthenticated) {
@@ -48,7 +58,10 @@ export default function UserShopPage() {
 
   useEffect(() => {
     fetchAccounts();
-  }, [isAuthenticated]);
+    if (paymentService?.api) {
+      paymentService.api.getProviders().then((list) => setPaymentProviders(list || [])).catch(() => {});
+    }
+  }, [isAuthenticated, paymentService]);
 
   const handleBuyClick = (item, mode = 'buy') => {
     if (!isAuthenticated) {
@@ -62,10 +75,34 @@ export default function UserShopPage() {
 
   const handleBuy = async (data = {}) => {
     if (!selectedItem) return;
-    const { isGift, receiverId, message, quantity = 1 } = data;
+    const { isGift, receiverId, message, quantity = 1, paymentProvider } = data;
 
     setIsBuying(true);
     try {
+      // 外部法币直购（支付宝 / 微信支付）
+      if (paymentProvider && paymentService?.api) {
+        const provObj = paymentProviders.find((p) => p.provider === paymentProvider);
+        const scene = paymentService.pickDefaultScene
+          ? paymentService.pickDefaultScene(provObj)
+          : (provObj?.supportedScenes?.[0] || '');
+
+        const res = await paymentService.api.createShopOrder({
+          itemId: selectedItem.id,
+          quantity,
+          ...(isGift ? { receiverId, giftMessage: message } : {}),
+          provider: paymentProvider,
+          scene,
+          returnUrl: typeof window !== 'undefined' ? window.location.href : undefined,
+        });
+
+        setBuyDialogOpen(false);
+        setPendingCheckoutContext({ item: selectedItem, isGift: !!isGift, quantity });
+        setActivePayOrder(res.order);
+        setActivePayChannel(res.payment);
+        setCheckoutOpen(true);
+        return;
+      }
+
       if (isGift) {
         await shopApi.giftItem(selectedItem.id, receiverId, message, quantity);
         toast.success('赠送成功！');
@@ -113,7 +150,9 @@ export default function UserShopPage() {
     }
   };
 
-  const currentPointsBalance = accounts.find(a => a.currency.code === DEFAULT_CURRENCY_CODE)?.balance || 0;
+  const defaultAccount = accounts.find((a) => a.currency.code === DEFAULT_CURRENCY_CODE);
+  const currentPointsBalance = defaultAccount?.balance || 0;
+  const defaultCurrencyPrecision = defaultAccount?.currency?.precision ?? 0;
 
   return (
     <div className="space-y-6">
@@ -139,8 +178,8 @@ export default function UserShopPage() {
                <div className="bg-card/50 backdrop-blur-sm border border-border/50 rounded-xl px-5 py-3 shadow-none min-w-45">
                   <div className="flex flex-col md:items-end items-center gap-1">
                      <span className="text-xs font-medium text-muted-foreground">当前余额</span>
-                     <div className="text-2xl font-bold text-foreground flex items-baseline gap-1">
-                        {currentPointsBalance.toLocaleString()}
+                     <div className="text-2xl font-bold text-foreground flex items-baseline gap-1 tabular-nums">
+                        {formatCurrencyAmount(currentPointsBalance, defaultCurrencyPrecision)}
                         <span className="text-xs font-normal text-muted-foreground">{currencyName}</span>
                      </div>
                   </div>
@@ -166,11 +205,44 @@ export default function UserShopPage() {
         open={buyDialogOpen}
         item={selectedItem}
         accounts={accounts}
+        paymentProviders={paymentProviders}
         onConfirm={handleBuy}
         onCancel={() => setBuyDialogOpen(false)}
         initialMode={buyMode}
         purchasing={isBuying}
       />
+
+      {/* 支付宝 / 微信直购收银台（按需由 payment 扩展注入） */}
+      {PaymentCheckoutDialog && (
+        <PaymentCheckoutDialog
+          open={checkoutOpen}
+          onOpenChange={setCheckoutOpen}
+          order={activePayOrder}
+          payment={activePayChannel}
+          onSuccess={() => {
+            setCheckoutOpen(false);
+            const ctx = pendingCheckoutContext;
+            if (ctx) {
+              if (ctx.isGift) {
+                toast.success('赠送成功！');
+              } else if (ctx.item?.type === 'badge') {
+                setUnlockedBadge(ctx.item);
+                setShowUnlockDialog(true);
+              } else if (ctx.item) {
+                setPurchasedItem(ctx.item);
+                setShowViewItemsDialog(true);
+              }
+            }
+            setPendingCheckoutContext(null);
+            setSelectedItem(null);
+            refetchItems();
+            fetchAccounts();
+          }}
+          onCancelled={() => {
+            refetchItems();
+          }}
+        />
+      )}
 
       {/* 购买成功跳转对话框 */}
       <ItemPurchaseSuccessDialog

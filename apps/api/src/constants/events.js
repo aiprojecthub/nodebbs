@@ -9,6 +9,7 @@
  *   USER_CHECKIN  → { userId, streak }
  *   USER_DELETION_REQUESTED → { userId, username }
  *   USER_DELETED  → { userId, username }
+ *   BADGE_DELETED → { badgeId }
  */
 export const EVENTS = {
   TOPIC_CREATED: 'topic.created',
@@ -17,4 +18,5 @@ export const EVENTS = {
   USER_CHECKIN: 'user.checkin',
   USER_DELETION_REQUESTED: 'user.deletion_requested',
   USER_DELETED: 'user.deleted',
+  BADGE_DELETED: 'badge.deleted',
 };

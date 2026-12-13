@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { Loader2, Check, Gift, X, Minus, Plus } from 'lucide-react';
 import {
   DialogFooter,
 } from '@/components/ui/dialog';
@@ -10,8 +11,9 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Separator } from '@/components/ui/separator';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Loader2, Check, Gift, X, Minus, Plus } from 'lucide-react';
-import { CreditsBadge } from '../../../ledger/components/common/CreditsBadge';
+import { cn } from '@/lib/utils';
+import { CreditsBadge } from '@/extensions/ledger/components/common/CreditsBadge';
+import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
 import { getItemTypeLabel } from '@/extensions/shop/utils/itemTypes';
 import UserAvatar from '@/components/user/UserAvatar';
 import { searchApi } from '@/lib/api';
@@ -27,11 +29,21 @@ import { searchApi } from '@/lib/api';
  * @param {Function} props.onCancel - 取消回调
  * @param {boolean} props.purchasing - 购买进行中
  */
-export function PurchaseDialog({ open, item, accounts = [], onConfirm, onCancel, purchasing, initialMode = 'buy' }) {
+export function PurchaseDialog({
+  open,
+  item,
+  accounts = [],
+  paymentProviders = [],
+  onConfirm,
+  onCancel,
+  purchasing,
+  initialMode = 'buy',
+}) {
   const [mode, setMode] = useState('buy');
   const [receiver, setReceiver] = useState(null);
   const [message, setMessage] = useState('');
   const [quantity, setQuantity] = useState(1);
+  const [payMethod, setPayMethod] = useState('ledger'); // 'ledger' | 'alipay' | 'wechat'
 
   useEffect(() => {
     if (open) {
@@ -39,6 +51,7 @@ export function PurchaseDialog({ open, item, accounts = [], onConfirm, onCancel,
       setReceiver(null);
       setMessage('');
       setQuantity(1);
+      setPayMethod('ledger');
     }
   }, [open, initialMode]);
 
@@ -58,7 +71,10 @@ export function PurchaseDialog({ open, item, accounts = [], onConfirm, onCancel,
   const renderUserItem = (user, transformed, onSelect, isHighlighted) => (
     <div
       key={transformed.id}
-      className={`flex items-center gap-3 p-3 cursor-pointer transition-colors ${isHighlighted ? 'bg-accent' : 'hover:bg-muted'}`}
+      className={cn(
+        'flex items-center gap-3 p-3 cursor-pointer transition-colors',
+        isHighlighted ? 'bg-accent' : 'hover:bg-muted'
+      )}
       onClick={onSelect}
     >
       <UserAvatar url={transformed.avatar} name={transformed.label} size="sm" />
@@ -98,6 +114,22 @@ export function PurchaseDialog({ open, item, accounts = [], onConfirm, onCancel,
   const totalPrice = item.price * effectiveQty;
   const canAfford = balance >= totalPrice;
 
+  // 解析法币直购价格（分）
+  let fiatUnitFen = 0;
+  try {
+    const parsedMeta = typeof item.metadata === 'string' ? JSON.parse(item.metadata) : (item.metadata || {});
+    if (parsedMeta?.fiatPriceFen > 0) {
+      fiatUnitFen = Number(parsedMeta.fiatPriceFen);
+    } else if (account?.currency?.kind === 'fiat_balance' && Number(account?.currency?.precision) === 2) {
+      fiatUnitFen = Number(item.price);
+    }
+  } catch {
+    fiatUnitFen = 0;
+  }
+  const supportsDirectFiat = fiatUnitFen > 0 && paymentProviders.length > 0;
+  const isExternalPay = supportsDirectFiat && payMethod !== 'ledger';
+  const totalFiatFen = fiatUnitFen * effectiveQty;
+
   // 自用购买资格：非消耗品已拥有、或消耗品已达自己的持有上限，则不能再自用购买（但可赠送）
   const ownedCount = item.ownedCount || 0;
   const isAlreadyOwned = !isQuantifiable && item.owned === true;
@@ -111,22 +143,29 @@ export function PurchaseDialog({ open, item, accounts = [], onConfirm, onCancel,
     if (mode !== 'gift' && item.maxOwn !== null) {
       max = Math.min(max, Math.max(0, item.maxOwn - ownedCount));
     }
-    if (item.price > 0) max = Math.min(max, Math.floor(balance / item.price));
+    if (!isExternalPay && item.price > 0) {
+      max = Math.min(max, Math.floor(balance / item.price));
+    }
     return Math.max(0, max);
   };
 
   const maxQty = getMaxQuantity();
 
   const handleConfirm = () => {
+    const payExtra = isExternalPay ? { paymentProvider: payMethod } : {};
     if (mode === 'gift') {
       if (!receiver) return;
-      onConfirm({ isGift: true, receiverId: receiver.id, message, quantity: effectiveQty });
+      onConfirm({ isGift: true, receiverId: receiver.id, message, quantity: effectiveQty, ...payExtra });
     } else {
-      onConfirm({ quantity: effectiveQty });
+      onConfirm({ quantity: effectiveQty, ...payExtra });
     }
   };
 
-  const isDisabled = purchasing || !canAfford || (isQuantifiable && maxQty <= 0) || (mode === 'gift' && !receiver);
+  const isDisabled =
+    purchasing ||
+    (!isExternalPay && !canAfford) ||
+    (isQuantifiable && maxQty <= 0) ||
+    (mode === 'gift' && !receiver);
 
   return (
     <FormDialog
@@ -259,21 +298,59 @@ export function PurchaseDialog({ open, item, accounts = [], onConfirm, onCancel,
           </div>
         )}
 
+        {/* 支付方式切换（商品支持人民币直购且已开启在线支付渠道时展示） */}
+        {supportsDirectFiat && (
+          <div className="space-y-1.5">
+            <Label className="text-xs">支付方式</Label>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={payMethod === 'ledger' ? 'default' : 'outline'}
+                onClick={() => setPayMethod('ledger')}
+              >
+                站内余额
+              </Button>
+              {paymentProviders.map((p) => (
+                <Button
+                  key={p.provider}
+                  type="button"
+                  size="sm"
+                  variant={payMethod === p.provider ? 'default' : 'outline'}
+                  onClick={() => setPayMethod(p.provider)}
+                >
+                  {p.displayName} (¥{(totalFiatFen / 100).toFixed(2)})
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* 结算摘要 */}
         <div className="rounded-lg border bg-card p-3 space-y-2 text-sm">
           {/* 单价 × 数量 */}
           {isQuantifiable && (
             <div className="flex justify-between text-muted-foreground">
               <span>小计</span>
-              <span>{item.price} × {effectiveQty}</span>
+              <span>
+                {isExternalPay
+                  ? `¥${(fiatUnitFen / 100).toFixed(2)} × ${effectiveQty}`
+                  : `${formatCurrencyAmount(item.price, account?.currency?.precision ?? 0)} × ${effectiveQty}`}
+              </span>
             </div>
           )}
           {/* 应付 */}
           <div className="flex justify-between font-medium">
             <span>应付</span>
-            <CreditsBadge amount={totalPrice} currencyCode={item.currencyCode} />
+            {isExternalPay ? (
+              <span className="font-bold text-primary tabular-nums">
+                ¥{(totalFiatFen / 100).toFixed(2)}
+              </span>
+            ) : (
+              <CreditsBadge amount={totalPrice} currencyCode={item.currencyCode} />
+            )}
           </div>
-          {!canAfford && (
+          {!isExternalPay && !canAfford && (
             <>
               <Separator />
               <div className="text-xs text-destructive text-right">余额不足</div>

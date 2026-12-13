@@ -8,6 +8,7 @@ import {
   revokeUserBadge,
   updateUserBadgeDisplay,
   listBadgeMetrics,
+  invalidateBadgeEffectsCache,
 } from '../services/badgeService.js';
 import db from '../../../db/index.js';
 import { users, badges } from '../../../db/schema.js';
@@ -147,7 +148,7 @@ export default async function badgeRoutes(fastify, options) {
     }
   }, async (request, reply) => {
     const { id } = request.params;
-    const badge = await updateBadge(id, request.body);
+    const badge = await updateBadge(id, request.body, fastify);
     return badge;
   });
 
@@ -180,7 +181,7 @@ export default async function badgeRoutes(fastify, options) {
     }
 
     const { id } = request.params;
-    await deleteBadge(id);
+    await deleteBadge(id, fastify);
     return { success: true };
   });
 
@@ -199,12 +200,13 @@ export default async function badgeRoutes(fastify, options) {
         properties: {
           userId: { type: 'integer', description: '用户 ID' },
           badgeId: { type: 'integer', description: '徽章 ID' },
-          reason: { type: 'string', description: '授予原因（可选）' }
+          reason: { type: 'string', description: '授予原因（可选）' },
+          expiresAt: { type: ['string', 'null'], description: '过期时间 ISO 字符串（可选，null 表示永久）' }
         }
       }
     }
   }, async (request, reply) => {
-    const { userId, badgeId, reason } = request.body;
+    const { userId, badgeId, reason, expiresAt } = request.body;
     
     // 检查用户是否存在（可选，数据库约束也会处理，但提前检查更友好）
     const [userExists] = await db
@@ -228,23 +230,34 @@ export default async function badgeRoutes(fastify, options) {
     
     if (!badgeExists) return reply.code(404).send({ error: '徽章不存在' });
 
-    const result = await grantBadge(userId, badgeId, 'admin_manual');
-
-    // 发送通知
-    await fastify.notification.send({
-      userId: userId,
-      type: 'badge_earned',
-      triggeredByUserId: request.user.id,
-      message: `恭喜！你获得了 "${badgeExists.name}" 勋章`,
-      metadata: {
-        badgeId: badgeExists.id,
-        badgeName: badgeExists.name,
-        iconUrl: badgeExists.iconUrl,
-        slug: badgeExists.slug
-      }
+    const result = await grantBadge(userId, badgeId, 'admin_manual', {
+      reason: reason || null,
+      expiresAt: expiresAt || null,
+      cache: fastify.cache,
     });
 
-    return { success: true, badge: result, message: '徽章授予成功' };
+    // 仅新获得时发送通知，避免重复授予刷屏
+    if (result.isNew) {
+      await fastify.notification.send({
+        userId: userId,
+        type: 'badge_earned',
+        triggeredByUserId: request.user.id,
+        message: `恭喜！你获得了 "${badgeExists.name}" 勋章`,
+        metadata: {
+          badgeId: badgeExists.id,
+          badgeName: badgeExists.name,
+          iconUrl: badgeExists.iconUrl,
+          slug: badgeExists.slug,
+          ...(reason ? { reason } : {}),
+        },
+      });
+    }
+
+    return {
+      success: true,
+      badge: result,
+      message: result.isNew ? '徽章授予成功' : '用户已拥有该勋章',
+    };
   });
 
   // 管理员：撤销用户徽章
@@ -266,7 +279,7 @@ export default async function badgeRoutes(fastify, options) {
   }, async (request, reply) => {
     const { userId, badgeId } = request.body;
     
-    const success = await revokeUserBadge(userId, badgeId);
+    const success = await revokeUserBadge(userId, badgeId, { cache: fastify.cache });
     if (!success) {
          return reply.code(404).send({ error: '未找到该用户持有的此徽章，或者撤销失败' });
     }
@@ -306,8 +319,11 @@ export default async function badgeRoutes(fastify, options) {
       return reply.code(404).send({ error: '勋章不存在或无权操作' });
     }
     
-    // 清除用户缓存，确保 /auth/me 返回最新的勋章数据
-    await fastify.clearUserCache(userId);
+    // 清除用户缓存与勋章被动效果缓存，确保 /auth/me 与佩戴效果立即生效
+    await Promise.all([
+      fastify.clearUserCache(userId),
+      invalidateBadgeEffectsCache(fastify.cache, userId),
+    ]);
     
     return { success: true, userBadge: result };
   });

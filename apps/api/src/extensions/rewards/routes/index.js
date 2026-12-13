@@ -25,7 +25,7 @@ export default async function rewardsRoutes(fastify) {
           targetType: { type: 'string', minLength: 1, maxLength: 30 },
           targetId: { type: 'number' },
           postId: { type: 'number' },
-          amount: { type: 'number', minimum: 1 },
+          amount: { type: 'integer', minimum: 1 },
           message: { type: 'string', maxLength: 200 },
         },
       },
@@ -90,34 +90,42 @@ export default async function rewardsRoutes(fastify) {
 
       const ledgerType = resolved.ledgerType || `reward_${targetType}`;
 
-      // 执行转账
-      const { fromTx } = await fastify.ledger.transfer({
-        fromUserId: request.user.id,
-        toUserId: resolved.recipientId,
-        amount,
-        currencyCode: DEFAULT_CURRENCY_CODE,
-        type: ledgerType,
-        referenceType: 'reward_transfer',
-        referenceId: `${ledgerType}_${Date.now()}`,
-        description: publicMessage || resolved.defaultDescription || '打赏内容',
-        metadata: {
-          message: publicMessage,
-          targetType,
-          targetId,
-          source: 'rewards-extension',
-          ...(resolved.ledgerMetadata || {}),
-        },
-      });
+      // 在同一事务内原子执行转账 + 落打赏记录
+      const { fromTx, reward } = await db.transaction(async (tx) => {
+        const transferResult = await fastify.ledger.transfer({
+          fromUserId: request.user.id,
+          toUserId: resolved.recipientId,
+          amount,
+          currencyCode: DEFAULT_CURRENCY_CODE,
+          type: ledgerType,
+          referenceType: 'reward_transfer',
+          referenceId: `${ledgerType}_${Date.now()}`,
+          description: publicMessage || resolved.defaultDescription || '打赏内容',
+          metadata: {
+            message: publicMessage,
+            targetType,
+            targetId,
+            source: 'rewards-extension',
+            ...(resolved.ledgerMetadata || {}),
+          },
+          tx,
+        });
 
-      // 记录打赏；审核开启时 message 先不落列
-      const [reward] = await db.insert(postRewards).values({
-        targetType,
-        postId: targetId,
-        fromUserId: request.user.id,
-        toUserId: resolved.recipientId,
-        amount,
-        message: publicMessage,
-      }).returning({ id: postRewards.id });
+        // 记录打赏；审核开启时 message 先不落列
+        const [rewardRow] = await tx
+          .insert(postRewards)
+          .values({
+            targetType,
+            postId: targetId,
+            fromUserId: request.user.id,
+            toUserId: resolved.recipientId,
+            amount,
+            message: publicMessage,
+          })
+          .returning({ id: postRewards.id });
+
+        return { fromTx: transferResult.fromTx, reward: rewardRow };
+      });
 
       // 留言转入审核（通过后写回 post_rewards.message）；非阻断——打赏已成功，转审失败不回滚
       if (moderateMsg) {
@@ -166,11 +174,16 @@ export default async function rewardsRoutes(fastify) {
         balance: fromTx.balanceAfter,
       };
     } catch (error) {
-      if (error.message.includes('Insufficient funds')) {
+      if (error.code === 'INSUFFICIENT_FUNDS' || error.message.includes('Insufficient funds')) {
         const currencyName = await fastify.ledger.getCurrencyName(DEFAULT_CURRENCY_CODE).catch(() => '');
         return reply.code(400).send({ error: `${currencyName}余额不足` });
       }
-      if (error.message.includes('未启用')) return reply.code(403).send({ error: error.message });
+      if (error.code === 'ACCOUNT_FROZEN') {
+        return reply.code(403).send({ error: '账户已被冻结，暂时无法打赏' });
+      }
+      if (error.code === 'CURRENCY_INACTIVE' || error.message.includes('未启用')) {
+        return reply.code(403).send({ error: '奖励系统未启用' });
+      }
 
       fastify.log.error(error, '[打赏] 失败');
       return reply.code(500).send({ error: '打赏失败' });

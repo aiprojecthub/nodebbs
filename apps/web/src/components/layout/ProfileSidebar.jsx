@@ -13,6 +13,7 @@ import {
   ShieldOff,
   Gift,
   Coins,
+  CreditCard,
   ShoppingCart,
   Package,
   ChevronDown,
@@ -28,6 +29,7 @@ import { cn } from '@/lib/utils';
 
 const PROFILE_EXT_ICON_MAP = {
   Wallet,
+  CreditCard,
   ShoppingCart,
   Package,
   Medal,

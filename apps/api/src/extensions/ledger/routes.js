@@ -1,7 +1,7 @@
 import { sysAccounts, sysTransactions, sysCurrencies } from './schema.js';
-import { DEFAULT_CURRENCY_CODE } from './constants.js';
+import { DEFAULT_CURRENCY_CODE, CURRENCY_KINDS, VALID_CURRENCY_KINDS } from './constants.js';
 import db from '../../db/index.js';
-import { eq, and, desc, sql, gte, lt, count } from 'drizzle-orm';
+import { eq, and, or, isNull, notInArray, desc, sql, gte, lt, count } from 'drizzle-orm';
 import { users } from '../../db/schema.js';
 
 export default async function ledgerRoutes(fastify, options) {
@@ -28,58 +28,75 @@ export default async function ledgerRoutes(fastify, options) {
     return results;
   });
 
-  // 辅助函数：获取系统统计
+  // 辅助函数：获取系统统计（带 60 秒短缓存，利用复合索引）
   async function getSystemStats(currency) {
-      const currencyCode = currency.code;
-      
+    const currencyCode = currency.code;
+    const compute = async () => {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       const tomorrow = new Date(today);
       tomorrow.setDate(tomorrow.getDate() + 1);
 
-      // 1. 总流通量
-      const [circulation] = await db
-        .select({ total: sql`sum(${sysAccounts.balance})` })
+      // 1. 总流通量 + 总冻结量 + 账户数（合并单次聚合扫描）
+      const [accountAgg] = await db
+        .select({
+          totalCirculation: sql`COALESCE(sum(${sysAccounts.balance}), 0)`,
+          totalFrozen: sql`COALESCE(sum(${sysAccounts.frozenBalance}), 0)`,
+          userCount: count(),
+        })
         .from(sysAccounts)
         .where(eq(sysAccounts.currencyCode, currencyCode));
-      
+
+      // 仅统计实际余额入账/扣减流水，排除 hold/release 预占流转（避免与 capture 重复计数）
+      const settledDirectionFilter = or(
+        isNull(sysTransactions.direction),
+        notInArray(sysTransactions.direction, ['hold', 'release'])
+      );
+
       // 2. 今日获取
       const [earned] = await db
         .select({ total: sql`sum(${sysTransactions.amount})` })
         .from(sysTransactions)
-        .where(and(
+        .where(
+          and(
             eq(sysTransactions.currencyCode, currencyCode),
             gte(sysTransactions.amount, 0),
+            settledDirectionFilter,
             gte(sysTransactions.createdAt, today),
             lt(sysTransactions.createdAt, tomorrow)
-        ));
+          )
+        );
 
       // 3. 今日消耗
       const [spent] = await db
         .select({ total: sql`sum(${sysTransactions.amount})` })
         .from(sysTransactions)
-        .where(and(
+        .where(
+          and(
             eq(sysTransactions.currencyCode, currencyCode),
             lt(sysTransactions.amount, 0),
+            settledDirectionFilter,
             gte(sysTransactions.createdAt, today),
             lt(sysTransactions.createdAt, tomorrow)
-        ));
-
-      // 4. 用户数量
-      const [usersCount] = await db
-        .select({ count: count() })
-        .from(sysAccounts)
-        .where(eq(sysAccounts.currencyCode, currencyCode));
+          )
+        );
 
       return {
-          scope: 'system',
-          currency: currencyCode,
-          info: currency,
-          totalCirculation: Number(circulation?.total || 0),
-          todayEarned: Number(earned?.total || 0),
-          todaySpent: Math.abs(Number(spent?.total || 0)),
-          userCount: Number(usersCount?.count || 0)
+        scope: 'system',
+        currency: currencyCode,
+        info: currency,
+        totalCirculation: Number(accountAgg?.totalCirculation || 0),
+        totalFrozen: Number(accountAgg?.totalFrozen || 0),
+        todayEarned: Number(earned?.total || 0),
+        todaySpent: Math.abs(Number(spent?.total || 0)),
+        userCount: Number(accountAgg?.userCount || 0),
       };
+    };
+
+    if (fastify.cache?.remember) {
+      return await fastify.cache.remember(`ledger:stats:${currencyCode}`, 60, compute);
+    }
+    return await compute();
   }
 
   // 2. 获取交易记录 (统一接口)
@@ -127,11 +144,16 @@ export default async function ledgerRoutes(fastify, options) {
            username: users.username,
            currencyCode: sysTransactions.currencyCode,
            currencyName: sysCurrencies.name,
+           currencyPrecision: sysCurrencies.precision,
            amount: sysTransactions.amount,
            balance: sysTransactions.balanceAfter, // 前端使用的别名
+           frozenBalance: sysTransactions.frozenBalanceAfter,
+           direction: sysTransactions.direction,
            type: sysTransactions.type,
            referenceType: sysTransactions.referenceType,
            referenceId: sysTransactions.referenceId,
+           idempotencyKey: sysTransactions.idempotencyKey,
+           parentTransactionId: sysTransactions.parentTransactionId,
            description: sysTransactions.description,
            createdAt: sysTransactions.createdAt,
            metadata: sysTransactions.metadata
@@ -179,17 +201,26 @@ export default async function ledgerRoutes(fastify, options) {
           targetUserId = userId;
       }
 
-      const [account] = await db.select()
-        .from(sysAccounts)
-        .where(and(
-            eq(sysAccounts.userId, targetUserId),
-            eq(sysAccounts.currencyCode, currency)
-        ));
+      const [[account], [currencyRow]] = await Promise.all([
+        db
+          .select()
+          .from(sysAccounts)
+          .where(and(eq(sysAccounts.userId, targetUserId), eq(sysAccounts.currencyCode, currency)))
+          .limit(1),
+        db
+          .select({ precision: sysCurrencies.precision, kind: sysCurrencies.kind })
+          .from(sysCurrencies)
+          .where(eq(sysCurrencies.code, currency))
+          .limit(1),
+      ]);
 
       return {
           userId: targetUserId,
           currency,
-          balance: account ? Number(account.balance) : 0
+          precision: currencyRow?.precision ?? 0,
+          kind: currencyRow?.kind ?? CURRENCY_KINDS.VIRTUAL_POINTS,
+          balance: account ? Number(account.balance) : 0,
+          frozenBalance: account ? Number(account.frozenBalance || 0) : 0,
       };
   });
 
@@ -204,6 +235,8 @@ export default async function ledgerRoutes(fastify, options) {
           code: sysCurrencies.code,
           name: sysCurrencies.name,
           symbol: sysCurrencies.symbol,
+          precision: sysCurrencies.precision,
+          kind: sysCurrencies.kind,
           isActive: sysCurrencies.isActive
       }).from(sysCurrencies).where(eq(sysCurrencies.isActive, true));
   });
@@ -230,7 +263,9 @@ export default async function ledgerRoutes(fastify, options) {
           return {
               currency: c,
               balance: acc ? Number(acc.balance) : 0,
+              frozenBalance: acc ? Number(acc.frozenBalance || 0) : 0,
               totalEarned: acc ? Number(acc.totalEarned) : 0,
+              totalSpent: acc ? Number(acc.totalSpent) : 0,
               isFrozen: acc ? acc.isFrozen : false
           };
       });
@@ -256,6 +291,8 @@ export default async function ledgerRoutes(fastify, options) {
             code: sysCurrencies.code,
             name: sysCurrencies.name,
             symbol: sysCurrencies.symbol,
+            precision: sysCurrencies.precision,
+            kind: sysCurrencies.kind,
             isActive: sysCurrencies.isActive,
             // 隐藏 config
         }).from(sysCurrencies).where(eq(sysCurrencies.isActive, true));
@@ -269,25 +306,74 @@ export default async function ledgerRoutes(fastify, options) {
       preHandler: [fastify.requirePermission('dashboard.extensions')],
       schema: {
           tags: ['ledger', 'admin'],
-          description: '创建或更新货币配置（仅管理员）'
-          // ... 剩余 schema
+          description: '创建或更新货币配置（仅管理员）',
+          body: {
+              type: 'object',
+              required: ['code', 'name'],
+              properties: {
+                  code: { type: 'string', minLength: 1, maxLength: 20 },
+                  name: { type: 'string', minLength: 1, maxLength: 50 },
+                  symbol: { type: 'string', maxLength: 10 },
+                  precision: { type: 'integer', minimum: 0, maximum: 8 },
+                  kind: { type: 'string', enum: VALID_CURRENCY_KINDS },
+                  isActive: { type: 'boolean' },
+                  config: { type: ['string', 'null'] },
+                  metadata: { type: ['string', 'null'] },
+              },
+          },
       }
   }, async (req, reply) => {
-      const { code, name, symbol, rate, isActive, config } = req.body;
+      const { code, name, symbol, precision, kind, isActive, config, metadata } = req.body;
+
+      const [existing] = await db
+        .select()
+        .from(sysCurrencies)
+        .where(eq(sysCurrencies.code, code))
+        .limit(1);
+
+      // 已产生交易流水的货币禁止修改小数精度，避免历史金额语义失真
+      if (existing && precision !== undefined && Number(precision) !== Number(existing.precision)) {
+        const [{ count: txCount }] = await db
+          .select({ count: count() })
+          .from(sysTransactions)
+          .where(eq(sysTransactions.currencyCode, code));
+        if (Number(txCount) > 0) {
+          return reply.code(400).send({ error: '该货币已有交易流水，禁止修改小数精度' });
+        }
+      }
+
+      const nextPrecision = precision !== undefined ? Number(precision) : (existing?.precision ?? 0);
+      const nextKind = kind || existing?.kind || CURRENCY_KINDS.VIRTUAL_POINTS;
+      const nextIsActive = isActive !== undefined ? isActive : (existing?.isActive ?? true);
+
       await db.insert(sysCurrencies).values({
           code,
           name,
           symbol,
-          isActive: isActive !== undefined ? isActive : true,
-          config: config
+          precision: nextPrecision,
+          kind: nextKind,
+          isActive: nextIsActive,
+          config: config !== undefined ? config : null,
+          metadata: metadata !== undefined ? metadata : null,
       }).onConflictDoUpdate({
           target: sysCurrencies.code,
-          set: { name, symbol, isActive, config }
+          set: {
+            name,
+            symbol,
+            precision: nextPrecision,
+            kind: nextKind,
+            isActive: nextIsActive,
+            ...(config !== undefined ? { config } : {}),
+            ...(metadata !== undefined ? { metadata } : {}),
+          },
       });
 
-      // 清除货币名称缓存
+      // 清除货币名称与统计缓存
       if (fastify.cache) {
-        await fastify.cache.invalidate(`currency:name:${code}`);
+        await Promise.all([
+          fastify.cache.invalidate(`currency:name:${code}`),
+          fastify.cache.invalidate(`ledger:stats:${code}`),
+        ]);
       }
 
       return { success: true };
@@ -305,7 +391,7 @@ export default async function ledgerRoutes(fastify, options) {
             properties: {
                 userId: { type: 'integer' },
                 currency: { type: 'string' },
-                amount: { type: 'number', minimum: 0 },
+                amount: { type: 'integer', minimum: 1 },
                 type: { type: 'string', enum: ['grant', 'deduct'] },
                 description: { type: 'string' }
             }
@@ -315,30 +401,42 @@ export default async function ledgerRoutes(fastify, options) {
       const { userId, currency, amount, type, description } = req.body;
       const service = fastify.ledger;
 
-      if (type === 'grant') {
+      try {
+        if (type === 'grant') {
           await service.grant({
-              userId,
-              amount,
-              currencyCode: currency,
-              type: 'admin_grant',
-              referenceType: 'admin_operation',
-              referenceId: req.user.id, // 管理员ID作为参考
-              description: description || '管理员后台发放'
+            userId,
+            amount,
+            currencyCode: currency,
+            type: 'admin_grant',
+            referenceType: 'admin_operation',
+            referenceId: req.user.id, // 管理员ID作为参考
+            description: description || '管理员后台发放',
+            allowInactiveCurrency: true,
+            ignoreFrozen: true,
           });
-      } else {
+        } else {
           await service.deduct({
-              userId,
-              amount,
-              currencyCode: currency,
-              type: 'admin_deduct',
-              referenceType: 'admin_operation',
-              referenceId: req.user.id,
-              description: description || '管理员后台扣除',
-              allowNegative: true // 允许扣成负数? 暂时允许，符合管理员强制操作
+            userId,
+            amount,
+            currencyCode: currency,
+            type: 'admin_deduct',
+            referenceType: 'admin_operation',
+            referenceId: req.user.id,
+            description: description || '管理员后台扣除',
+            allowNegative: true, // 允许管理员强制扣除
+            allowInactiveCurrency: true,
+            ignoreFrozen: true,
           });
-      }
+        }
 
-      return { success: true };
+        return { success: true };
+      } catch (error) {
+        if (error.statusCode) {
+          return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        }
+        fastify.log.error(error, '[账本] 管理员操作失败');
+        return reply.code(500).send({ error: '操作失败' });
+      }
   });
 
 }

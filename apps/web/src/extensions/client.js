@@ -11,6 +11,9 @@ import { LedgerProvider } from '@/extensions/ledger/contexts/LedgerContext';
 import { AdsProvider } from '@/extensions/ads/components';
 import { EmojiProvider } from '@/components/common/Emoji/EmojiProvider';
 import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
+import { paymentApi } from '@/extensions/payment/api';
+import { PaymentCheckoutDialog } from '@/extensions/payment/components/user/PaymentCheckoutDialog';
+import { pickDefaultScene } from '@/extensions/payment/utils/constants';
 
 function LedgerExtensionProvider({ initialData, children }) {
   return (
@@ -43,6 +46,13 @@ const CLIENT_BINDINGS = {
   },
   shop: {},
   badges: {},
+  payment: {
+    service: {
+      api: paymentApi,
+      CheckoutDialog: PaymentCheckoutDialog,
+      pickDefaultScene,
+    },
+  },
 };
 
 const clientExtensions = extensionRegistry.list.map((ext) => ({
@@ -50,9 +60,12 @@ const clientExtensions = extensionRegistry.list.map((ext) => ({
   ...(CLIENT_BINDINGS[ext.id] || {}),
 }));
 
+const clientExtensionMap = new Map(clientExtensions.map((ext) => [ext.id, ext]));
+
 export const clientExtensionRegistry = {
   list: clientExtensions,
   has: (id) => extensionRegistry.has(id),
+  getService: (id) => (extensionRegistry.has(id) ? clientExtensionMap.get(id)?.service || null : null),
   getSlotItems(slotName) {
     const items = [];
     for (const ext of clientExtensions) {

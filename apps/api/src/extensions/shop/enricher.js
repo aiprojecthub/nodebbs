@@ -1,20 +1,13 @@
 import { userEnricher } from '../../services/user/index.js';
 import db from '../../db/index.js';
-import { eq, and, inArray } from 'drizzle-orm';
-import { shopItems, userItems } from '../../db/schema.js';
-import { DEFAULT_CURRENCY_CODE } from '../ledger/constants.js';
+import { eq, and, or, isNull, gt, inArray } from 'drizzle-orm';
+import { shopItems, userItems } from './schema.js';
 
-export default function registerShopEnricher(fastify) {
+export default function registerShopEnricher() {
   // 注册头像框增强 (单用户)
   userEnricher.register('avatar_frame', async (user) => {
     // 初始化默认值
     if (user.avatarFrame === undefined) user.avatarFrame = null;
-
-    // 检查积分货币是否启用
-    if (fastify && fastify.ledger) {
-      const isCreditsActive = await fastify.ledger.isCurrencyActive(DEFAULT_CURRENCY_CODE);
-      if (!isCreditsActive) return;
-    }
 
     try {
       const [foundAvatarFrame] = await db
@@ -31,7 +24,8 @@ export default function registerShopEnricher(fastify) {
           and(
             eq(userItems.userId, user.id),
             eq(userItems.isEquipped, true),
-            eq(shopItems.type, 'avatar_frame')
+            eq(shopItems.type, 'avatar_frame'),
+            or(isNull(userItems.expiresAt), gt(userItems.expiresAt, new Date()))
           )
         )
         .limit(1);
@@ -51,12 +45,6 @@ export default function registerShopEnricher(fastify) {
 
     if (usersList.length === 0) return;
 
-    // 检查积分货币是否启用
-    if (fastify && fastify.ledger) {
-      const isCreditsActive = await fastify.ledger.isCurrencyActive(DEFAULT_CURRENCY_CODE);
-      if (!isCreditsActive) return;
-    }
-
     const userIds = usersList.map((u) => u.id);
 
     try {
@@ -64,7 +52,6 @@ export default function registerShopEnricher(fastify) {
         .select({
           userId: userItems.userId,
           itemMetadata: shopItems.metadata,
-          // 根据需要可以添加更多字段
         })
         .from(userItems)
         .innerJoin(shopItems, eq(userItems.itemId, shopItems.id))
@@ -72,7 +59,8 @@ export default function registerShopEnricher(fastify) {
           and(
             inArray(userItems.userId, userIds),
             eq(userItems.isEquipped, true),
-            eq(shopItems.type, 'avatar_frame')
+            eq(shopItems.type, 'avatar_frame'),
+            or(isNull(userItems.expiresAt), gt(userItems.expiresAt, new Date()))
           )
         );
 

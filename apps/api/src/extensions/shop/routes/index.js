@@ -12,7 +12,9 @@ import {
   giftItem,
   getEquippedAvatarFrame,
   useItem,
+  getShopOrders,
 } from '../services/shopService.js';
+import { shopOrders } from '../schema.js';
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
 import { eq } from 'drizzle-orm';
@@ -192,6 +194,9 @@ export default async function shopRoutes(fastify, options) {
       const result = await deleteShopItem(itemId);
       return result;
     } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
       fastify.log.error(error, '[商城管理] 删除商品失败');
       return reply.code(500).send({ error: '删除失败' });
     }
@@ -215,6 +220,7 @@ export default async function shopRoutes(fastify, options) {
         type: 'object',
         properties: {
           quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
+          idempotencyKey: { type: 'string', maxLength: 128 },
         },
       },
     },
@@ -222,11 +228,16 @@ export default async function shopRoutes(fastify, options) {
     try {
       const { itemId } = request.params;
       const quantity = request.body?.quantity || 1;
-      const result = await buyItem(request.user.id, itemId, quantity);
+      const idempotencyKey = request.body?.idempotencyKey || request.headers['idempotency-key'] || undefined;
+      const result = await buyItem(request.user.id, itemId, quantity, {
+        ledger: fastify.ledger,
+        shop: fastify.shop,
+        idempotencyKey,
+      });
       return result;
     } catch (error) {
-      if (error.message.includes('余额不足') || error.message.includes('已经拥有') || error.message.includes('库存不足') || error.message.includes('持有上限') || error.message.includes('最多还能') || error.message.includes('非消耗品')) {
-        return reply.code(400).send({ error: error.message });
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
       }
       fastify.log.error(error, '[商城] 购买失败');
       return reply.code(500).send({ error: '购买失败' });
@@ -255,6 +266,7 @@ export default async function shopRoutes(fastify, options) {
           receiverId: { type: 'integer' },
           message: { type: 'string', maxLength: 200 },
           quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
+          idempotencyKey: { type: 'string', maxLength: 128 },
         },
       },
     },
@@ -262,11 +274,16 @@ export default async function shopRoutes(fastify, options) {
     try {
       const { itemId } = request.params;
       const { receiverId, message, quantity = 1 } = request.body;
-      const result = await giftItem(request.user.id, receiverId, itemId, message, quantity);
+      const idempotencyKey = request.body?.idempotencyKey || request.headers['idempotency-key'] || undefined;
+      const result = await giftItem(request.user.id, receiverId, itemId, message, quantity, {
+        ledger: fastify.ledger,
+        shop: fastify.shop,
+        idempotencyKey,
+      });
       return result;
     } catch (error) {
-      if (error.message.includes('余额不足') || error.message.includes('已经拥有') || error.message.includes('库存不足') || error.message.includes('不能赠送') || error.message.includes('用户不存在') || error.message.includes('持有上限') || error.message.includes('最多还能') || error.message.includes('非消耗品')) {
-        return reply.code(400).send({ error: error.message });
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
       }
       fastify.log.error(error, '[商城] 赠送失败');
       return reply.code(500).send({ error: '赠送失败' });
@@ -319,13 +336,16 @@ export default async function shopRoutes(fastify, options) {
   }, async (request, reply) => {
     try {
       const { userItemId } = request.params;
-      const result = await equipItem(request.user.id, userItemId);
+      const result = await equipItem(request.user.id, userItemId, { shop: fastify.shop });
       
       // 只返回 avatarFrame，前端根据操作类型直接更新 isEquipped
       const avatarFrame = await getEquippedAvatarFrame(request.user.id);
       
       return { ...result, avatarFrame };
     } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
       if (error.message.includes('未找到')) {
         return reply.code(404).send({ error: error.message });
       }
@@ -395,14 +415,105 @@ export default async function shopRoutes(fastify, options) {
   }, async (request, reply) => {
     try {
       const { userItemId } = request.params;
-      const result = await useItem(request.user.id, userItemId, request.body);
+      const result = await useItem(request.user.id, userItemId, request.body, { shop: fastify.shop });
       return result;
     } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
       if (error.message.includes('未找到') || error.message.includes('不是消耗品') || error.message.includes('数量不足')) {
         return reply.code(400).send({ error: error.message });
       }
       fastify.log.error(error, '[商城] 使用道具失败');
       return reply.code(500).send({ error: '使用失败' });
+    }
+  });
+
+  // 查询商城订单列表（默认查本人订单；管理员传 scope=all 或 userId 可查看全站/指定用户）
+  fastify.get('/orders', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['shop'],
+      description: '获取商城订单列表',
+      security: [{ bearerAuth: [] }],
+      querystring: {
+        type: 'object',
+        properties: {
+          page: { type: 'integer', default: 1, minimum: 1 },
+          limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
+          status: { type: 'string', enum: ['pending', 'paid', 'fulfilled', 'cancelled', 'refunded'] },
+          userId: { type: 'integer' },
+          scope: { type: 'string', enum: ['mine', 'all'], default: 'mine' },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { page = 1, limit = 20, status = null, userId = null, scope = 'mine' } = request.query;
+      const canManage = await fastify.permission.can(request, 'dashboard.extensions');
+      const isAllScope = canManage && (scope === 'all' || Boolean(userId));
+      const targetUserId = isAllScope ? (userId || null) : request.user.id;
+      return await getShopOrders({
+        userId: targetUserId,
+        status,
+        page,
+        limit,
+        isAdmin: isAllScope,
+      });
+    } catch (error) {
+      fastify.log.error(error, '[商城] 获取订单列表失败');
+      return reply.code(500).send({ error: '查询失败' });
+    }
+  });
+
+  // 管理员：站内余额商城订单退款（外部支付订单请前往支付管理原路退款）
+  fastify.post('/orders/:orderNo/refund', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['shop', 'admin'],
+      description: '管理员对站内余额结算的商城订单执行退款（收回道具/勋章并冲正账本流水）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['orderNo'],
+        properties: {
+          orderNo: { type: 'string' },
+        },
+      },
+      body: {
+        type: 'object',
+        properties: {
+          reason: { type: 'string', maxLength: 200 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { orderNo } = request.params;
+      const reason = request.body?.reason || '管理员商城退款';
+
+      const [existing] = await db
+        .select({ paymentChannel: shopOrders.paymentChannel, paymentOrderNo: shopOrders.paymentOrderNo })
+        .from(shopOrders)
+        .where(eq(shopOrders.orderNo, orderNo))
+        .limit(1);
+
+      if (!existing) {
+        return reply.code(404).send({ error: '订单不存在' });
+      }
+      if (existing.paymentChannel === 'external_payment') {
+        return reply.code(400).send({
+          error: `该订单通过外部支付（${existing.paymentOrderNo || ''}）完成，请前往「支付管理」发起原路退款（将自动联动收回商品）`,
+        });
+      }
+
+      return await fastify.shop.refundOrder(orderNo, { reason });
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城管理] 退款失败');
+      return reply.code(500).send({ error: '退款失败' });
     }
   });
 }

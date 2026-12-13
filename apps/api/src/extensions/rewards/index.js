@@ -1,4 +1,7 @@
 import fp from 'fastify-plugin';
+import { eq } from 'drizzle-orm';
+import db from '../../db/index.js';
+import { userCheckIns } from './schema.js';
 import rewardsRoutes from './routes/index.js';
 import checkInRoutes from './routes/checkin.js';
 import { createRewardMessageAdapter } from './moderation.js';
@@ -31,6 +34,24 @@ async function rewardsPlugin(fastify) {
     listTargetTypes() {
       return Array.from(targetHandlers.keys());
     },
+  });
+
+  // 在所有扩展就绪后，若勋章扩展已启用，注入连续签到指标（消除 badges -> rewards 隐式依赖）
+  fastify.addHook('onReady', async () => {
+    if (fastify.badges?.registerMetric) {
+      fastify.badges.registerMetric(
+        'checkin_streak',
+        async (userId) => {
+          const [creditInfo] = await db
+            .select({ streak: userCheckIns.checkInStreak })
+            .from(userCheckIns)
+            .where(eq(userCheckIns.userId, userId))
+            .limit(1);
+          return creditInfo ? creditInfo.streak : 0;
+        },
+        { label: '连续签到 (Check-in Streak)' }
+      );
+    }
   });
 
   // 注册路由

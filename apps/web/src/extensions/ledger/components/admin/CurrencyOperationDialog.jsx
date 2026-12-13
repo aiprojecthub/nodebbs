@@ -1,11 +1,12 @@
 import { useState } from 'react';
+import { Loader2, Plus, Minus } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Loader2, Plus, Minus } from 'lucide-react';
 import { SearchSelect } from '@/components/common/SearchSelect';
 import { FormDialog } from '@/components/common/FormDialog';
 import { userApi } from '@/lib/api';
+import { parseCurrencyInput } from '@/extensions/ledger/utils/formatters';
 import {
     Select,
     SelectContent,
@@ -62,10 +63,12 @@ export function CurrencyOperationDialog({ open, onOpenChange, onSubmit, submitti
     };
 
     const currentConfig = config[mode];
+    const selectedCurrency = currencies.find((c) => c.code === formData.currency);
+    const selectedPrecision = selectedCurrency?.precision ?? 0;
 
-    // 解析 amount 字符串为数字
-    const amountNumber = formData.amount === '' ? 0 : parseFloat(formData.amount);
-    const isAmountValid = formData.amount !== '' && !isNaN(amountNumber) && amountNumber > 0;
+    // 按当前选中币种精度将输入值换算为最小整数单位
+    const minorAmount = formData.amount === '' ? 0 : parseCurrencyInput(formData.amount, selectedPrecision);
+    const isAmountValid = formData.amount !== '' && Number.isSafeInteger(minorAmount) && minorAmount > 0;
 
     const handleSubmit = () => {
         if (!formData.user || !formData.currency || !isAmountValid) {
@@ -74,9 +77,9 @@ export function CurrencyOperationDialog({ open, onOpenChange, onSubmit, submitti
         onSubmit({
             userId: formData.user.id,
             currency: formData.currency,
-            amount: amountNumber,
+            amount: minorAmount,
             description: formData.description,
-            type: mode
+            type: mode,
         });
     };
 
@@ -131,12 +134,15 @@ export function CurrencyOperationDialog({ open, onOpenChange, onSubmit, submitti
 
 
                 <div className="space-y-2">
-                    <Label htmlFor="amount">{currentConfig.amountLabel}</Label>
+                    <Label htmlFor="amount">
+                        {currentConfig.amountLabel}
+                        {selectedPrecision > 0 ? ` (${selectedPrecision}位小数)` : ''}
+                    </Label>
                     <Input
                         id="amount"
                         type="number"
                         min="0"
-                        step="0.01"
+                        step={selectedPrecision > 0 ? (1 / 10 ** selectedPrecision).toFixed(selectedPrecision) : '1'}
                         value={formData.amount}
                         onChange={(e) => setFormData((prev) => ({ ...prev, amount: e.target.value }))}
                         placeholder={currentConfig.amountPlaceholder}

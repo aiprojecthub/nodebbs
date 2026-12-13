@@ -128,38 +128,30 @@ function buildPayload(data) {
 /**
  * 创建抽奖（草稿，未绑 topic）。
  * 余额不足 → 400；ledger 故障 → 503。
+ * 通过 ledger.deduct({ tx }) 与 lottery 行写入在同一事务内原子提交。
  */
 export async function createLottery(data, userId, ledger) {
   validateLotteryData(data);
   const payload = buildPayload(data);
   const totalFreeze = payload.winnersCount * payload.pointsPerWinner;
+  const freezeRefId = totalFreeze > 0 ? makeRefId('freeze', 'new', userId) : null;
 
-  // 1. 先扣积分（独立事务）
-  let freezeRefId = null;
-  if (totalFreeze > 0) {
-    freezeRefId = makeRefId('freeze', 'new', userId);
-    try {
-      await ledger.deduct({
-        userId,
-        amount: totalFreeze,
-        currencyCode: DEFAULT_CURRENCY_CODE,
-        type: 'lottery_freeze',
-        referenceType: 'lottery',
-        referenceId: freezeRefId,
-        description: '抽奖冻结',
-        metadata: { phase: 'create' },
-      });
-    } catch (e) {
-      if (/Insufficient/.test(e?.message || '')) {
-        throw err('积分余额不足', 400);
-      }
-      throw err(`账本服务不可用：${e.message}`, 503);
-    }
-  }
-
-  // 2. 写入 lottery + ref（一个事务里）
   try {
     return await db.transaction(async (tx) => {
+      if (totalFreeze > 0) {
+        await ledger.deduct({
+          userId,
+          amount: totalFreeze,
+          currencyCode: DEFAULT_CURRENCY_CODE,
+          type: 'lottery_freeze',
+          referenceType: 'lottery',
+          referenceId: freezeRefId,
+          description: '抽奖冻结',
+          metadata: { phase: 'create' },
+          tx,
+        });
+      }
+
       const [row] = await tx
         .insert(lotteries)
         .values({
@@ -182,26 +174,17 @@ export async function createLottery(data, userId, ledger) {
 
       return { id: row.id };
     });
-  } catch (insertErr) {
-    // 反向补偿：把已扣的积分发回
-    if (freezeRefId && totalFreeze > 0) {
-      try {
-        await ledger.grant({
-          userId,
-          amount: totalFreeze,
-          currencyCode: DEFAULT_CURRENCY_CODE,
-          type: 'lottery_refund',
-          referenceType: 'lottery',
-          referenceId: `${freezeRefId}_rollback`,
-          description: '抽奖创建失败回滚',
-          metadata: { phase: 'create-rollback' },
-        });
-      } catch (refundErr) {
-        // 不再抛 — 让原错误冒泡，refund 失败仅记录日志
-        console.error('[lottery] create rollback refund failed:', refundErr);
-      }
+  } catch (e) {
+    if (e?.code === 'INSUFFICIENT_FUNDS' || /Insufficient/.test(e?.message || '')) {
+      throw err('积分余额不足', 400);
     }
-    throw insertErr;
+    if (e?.code === 'ACCOUNT_FROZEN') {
+      throw err('账户已被冻结，暂时无法发起抽奖', 403);
+    }
+    if (e?.code === 'CURRENCY_INACTIVE') {
+      throw err('积分系统未启用', 403);
+    }
+    throw e;
   }
 }
 

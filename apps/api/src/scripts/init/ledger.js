@@ -18,6 +18,7 @@ export const DEFAULT_CURRENCIES = [
     name: '积分',
     symbol: 'pts',
     precision: 0,
+    kind: 'virtual_points',
     isActive: false,
     metadata: JSON.stringify({
       icon: 'coins',
@@ -38,6 +39,7 @@ export const DEFAULT_CURRENCIES = [
     name: '金币',
     symbol: 'g',
     precision: 2,
+    kind: 'paid_coin',
     isActive: false, // 默认不启用，作为示例
     metadata: JSON.stringify({
       icon: 'circle-dollar-sign',

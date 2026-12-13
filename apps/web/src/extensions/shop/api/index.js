@@ -8,13 +8,26 @@ export const shopApi = {
   },
 
   // 购买商品
-  async buyItem(itemId, quantity = 1) {
-    return apiClient.post(`/shop/items/${itemId}/buy`, { quantity });
+  async buyItem(itemId, quantity = 1, idempotencyKey) {
+    return apiClient.post(`/shop/items/${itemId}/buy`, {
+      quantity,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
   },
 
   // 赠送商品
-  async giftItem(itemId, receiverId, message, quantity = 1) {
-    return apiClient.post(`/shop/items/${itemId}/gift`, { receiverId, message, quantity });
+  async giftItem(itemId, receiverId, message, quantity = 1, idempotencyKey) {
+    return apiClient.post(`/shop/items/${itemId}/gift`, {
+      receiverId,
+      message,
+      quantity,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
+  },
+
+  // 获取商城订单列表（普通用户查本人订单，管理员可查全部）
+  async getOrders(params = {}) {
+    return apiClient.get('/shop/orders', params);
   },
 
   // 使用消耗品
@@ -65,6 +78,11 @@ export const shopApi = {
     // 删除商品 (Admin Only)
     async deleteItem(itemId) {
       return apiClient.delete(`/shop/items/${itemId}`);
+    },
+
+    // 退款站内余额商城订单 (Admin Only)
+    async refundOrder(orderNo, data = {}) {
+      return apiClient.post(`/shop/orders/${encodeURIComponent(orderNo)}/refund`, data);
     },
   },
 };

@@ -1,26 +1,22 @@
-import { checkBadgeConditions } from './services/badgeService.js';
-import { DEFAULT_CURRENCY_CODE } from '../ledger/constants.js';
+import { checkBadgeConditions, invalidateBadgeEffectsCache } from './services/badgeService.js';
 import { EVENTS } from '../../constants/events.js';
 
 /**
  * 触发指定用户的勋章解锁检查并在获得新勋章时发送通知。
- * 暴露给业务模块通过 fastify.badges.triggerCheck(userId) 调用。
+ * 暴露给业务模块通过 fastify.badges.triggerCheck(userId, { metricTypes }) 调用。
  *
  * @param {import('fastify').FastifyInstance} fastify
  * @param {number} userId
+ * @param {{ metricTypes?: string[] }} [options]
  */
-export async function triggerBadgeCheck(fastify, userId) {
+export async function triggerBadgeCheck(fastify, userId, options = {}) {
   if (!userId) return [];
   try {
-    if (fastify.ledger) {
-      const isCreditsActive = await fastify.ledger.isCurrencyActive(DEFAULT_CURRENCY_CODE);
-      if (!isCreditsActive) return [];
-    }
-
     fastify.log.debug(`[勋章] 正在检查用户 ${userId} 的解锁条件`);
-    const newBadges = await checkBadgeConditions(userId);
+    const newBadges = await checkBadgeConditions(userId, options);
 
     if (newBadges && newBadges.length > 0) {
+      await invalidateBadgeEffectsCache(fastify.cache, userId);
       fastify.log.info(`[勋章] 用户 ${userId} 解锁了 ${newBadges.length} 枚新勋章`);
 
       for (const badge of newBadges) {
@@ -57,7 +53,9 @@ export function registerBadgeListeners(fastify) {
 
   fastify.eventBus.on(EVENTS.USER_CHECKIN, (payload) => {
     const userId = payload?.userId || payload?.user?.id;
-    if (userId) triggerBadgeCheck(fastify, userId);
+    if (userId) {
+      triggerBadgeCheck(fastify, userId, { metricTypes: ['checkin_streak', 'registration_days'] });
+    }
   });
 
   fastify.log.info('[勋章] 事件监听器已注册');

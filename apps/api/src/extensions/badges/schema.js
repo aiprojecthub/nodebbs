@@ -6,6 +6,7 @@ import {
   timestamp,
   boolean,
   index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 import { users } from '../../db/schema.js';
@@ -63,12 +64,15 @@ export const userBadges = pgTable(
       .references(() => badges.id, { onDelete: 'cascade' }),
     
     earnedAt: timestamp('earned_at', { withTimezone: true }).defaultNow(), // 获得时间
-    source: varchar('source', { length: 50 }), // 来源：'system_grant', 'shop_buy', 'admin_grant'
+    expiresAt: timestamp('expires_at', { withTimezone: true }), // 过期时间（null=永久，用于限时/活动/会员勋章）
+    source: varchar('source', { length: 50 }), // 来源：'system_rule', 'shop_buy', 'shop_gift', 'admin_manual'
+    reason: text('reason'), // 授予原因（如管理员手动颁发备注）
     
     isDisplayed: boolean('is_displayed').notNull().default(true), // 用户是否选择展示
     displayOrder: integer('display_order').notNull().default(0), // 用户自定义展示顺序
   },
   (table) => [
+    uniqueIndex('user_badges_user_badge_uniq').on(table.userId, table.badgeId),
     index('user_badges_user_idx').on(table.userId),
     index('user_badges_badge_idx').on(table.badgeId),
     index('user_badges_earned_at_idx').on(table.earnedAt),

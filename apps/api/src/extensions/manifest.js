@@ -8,6 +8,7 @@
  */
 export const ENABLED_EXTENSIONS = [
   'ledger',
+  'payment',
   'shop',
   'badges',
   'rewards',

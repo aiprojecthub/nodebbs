@@ -11,7 +11,6 @@ import {
 import { DEFAULT_CURRENCY_CODE } from '../../ledger/constants.js';
 import { users, userItems, shopItems } from '../../../db/schema.js';
 import { eq, sql, desc, ilike, and, inArray, ne, count, gt } from 'drizzle-orm';
-import { getPassiveEffects } from '../../badges/services/badgeService.js';
 import { EVENTS } from '../../../constants/events.js';
 
 
@@ -112,8 +111,10 @@ export async function checkIn(fastify, userId) {
     return { message: 'done' };
   }
 
-  // 2. 获取被动效果
-  const effects = await getPassiveEffects(userId);
+  // 2. 获取被动效果（可选依赖 badges 扩展，避免 rewards -> badges 硬耦合）
+  const effects = fastify.badges?.getPassiveEffects
+    ? await fastify.badges.getPassiveEffects(userId).catch(() => ({}))
+    : {};
 
   // 3. 发放奖励 (Ledger)
   try {

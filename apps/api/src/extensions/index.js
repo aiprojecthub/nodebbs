@@ -7,6 +7,7 @@
 import { defineExtension } from './loader.js';
 import { ENABLED_EXTENSIONS } from './manifest.js';
 import ledgerPlugin from './ledger/index.js';
+import paymentPlugin from './payment/index.js';
 import shopPlugin from './shop/index.js';
 import badgesPlugin from './badges/index.js';
 import rewardsPlugin from './rewards/index.js';
@@ -23,6 +24,12 @@ const ALL_EXTENSIONS = new Map(
       plugin: ledgerPlugin,
     }),
     defineExtension({
+      id: 'payment',
+      name: '支付系统',
+      dependencies: ['ledger'],
+      plugin: paymentPlugin,
+    }),
+    defineExtension({
       id: 'shop',
       name: '积分商城',
       dependencies: ['ledger'],
@@ -32,7 +39,6 @@ const ALL_EXTENSIONS = new Map(
     defineExtension({
       id: 'badges',
       name: '勋章系统',
-      dependencies: ['ledger'],
       staticDirs: ['badges'],
       plugin: badgesPlugin,
     }),

@@ -1,29 +1,43 @@
 import db from '../../../db/index.js';
 import { badges, userBadges } from '../schema.js';
-import { userCheckIns } from '../../rewards/schema.js';
-import { users, shopItems } from '../../../db/schema.js';
-import { eq, and, sql, inArray, count } from 'drizzle-orm';
+import { users } from '../../../db/schema.js';
+import { eq, and, or, isNull, gt, inArray, count } from 'drizzle-orm';
+import { EVENTS } from '../../../constants/events.js';
+
+const BADGE_EFFECTS_CACHE_TTL = 600; // 10 分钟
+
+function badgeEffectsCacheKey(userId) {
+  return `badges:effects:${userId}`;
+}
+
+/**
+ * 失效指定用户（或一批用户）的勋章被动效果缓存
+ */
+export async function invalidateBadgeEffectsCache(cache, userIds) {
+  if (!cache?.invalidate) return;
+  const list = Array.isArray(userIds) ? userIds : [userIds];
+  const keys = [...new Set(list.filter(Boolean).map((id) => badgeEffectsCacheKey(id)))];
+  if (keys.length === 0) return;
+  try {
+    await cache.invalidate(keys);
+  } catch (error) {
+    console.warn('[勋章] 清除被动效果缓存失败:', error);
+  }
+}
+
+/**
+ * 勋章未过期过滤条件
+ */
+function notExpiredBadgeCondition(now = new Date()) {
+  return or(isNull(userBadges.expiresAt), gt(userBadges.expiresAt, now));
+}
 
 /**
  * 勋章解锁指标计算器注册表
- * 底座/扩展内置通用指标（registration_days / checkin_streak），
- * 业务指标（如 forum 的 post_count / topic_count / like_received_count）由各业务模块注入。
+ * 勋章扩展仅内置通用核心指标（registration_days）；
+ * 其他扩展/业务指标（如 rewards 的 checkin_streak、forum 的 post_count 等）由对应扩展或业务模块主动注入。
  */
 const metricProviders = new Map([
-  [
-    'checkin_streak',
-    {
-      label: '连续签到 (Check-in Streak)',
-      provider: async (userId) => {
-        const [creditInfo] = await db
-          .select({ streak: userCheckIns.checkInStreak })
-          .from(userCheckIns)
-          .where(eq(userCheckIns.userId, userId))
-          .limit(1);
-        return creditInfo ? creditInfo.streak : 0;
-      },
-    },
-  ],
   [
     'registration_days',
     {
@@ -62,49 +76,108 @@ export function listBadgeMetrics() {
 }
 
 /**
- * 授予用户徽章
- * @param {string} userId - 用户 ID
- * @param {string} badgeId - 徽章 ID
- * @param {string} source - 徽章来源 (例如 'system', 'admin', 'event')
- * @returns {Promise<object>} 新授予的徽章记录
+ * 检查用户是否已拥有指定有效（未过期）勋章
+ * @param {number} userId
+ * @param {number} badgeId
+ * @param {object} [tx=db]
+ * @returns {Promise<boolean>}
  */
-export async function grantBadge(userId, badgeId, source = 'system') {
-  // 检查是否已拥有
-  const [existing] = await db
-    .select()
+export async function hasUserBadge(userId, badgeId, tx = db) {
+  const [existing] = await tx
+    .select({ id: userBadges.id })
     .from(userBadges)
-    .where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, badgeId)))
+    .where(
+      and(
+        eq(userBadges.userId, userId),
+        eq(userBadges.badgeId, badgeId),
+        notExpiredBadgeCondition()
+      )
+    )
     .limit(1);
+  return !!existing;
+}
 
-  if (existing) {
-    return { ...existing, isNew: false }; // 已拥有，标记为非新获取
-  }
+/**
+ * 授予用户徽章（基于唯一索引 ON CONFLICT DO NOTHING 保证并发幂等，支持外部事务透传、原因与过期时间）
+ * 若用户曾拥有但已过期，则自动续期/重新激活并视为新获得。
+ * @param {number} userId - 用户 ID
+ * @param {number} badgeId - 徽章 ID
+ * @param {string} [source='system'] - 徽章来源
+ * @param {{ tx?: object, reason?: string|null, expiresAt?: Date|string|null, cache?: object }} [options]
+ * @returns {Promise<object>} 徽章记录及 isNew 标记
+ */
+export async function grantBadge(
+  userId,
+  badgeId,
+  source = 'system',
+  { tx = db, reason = null, expiresAt = null, cache = null } = {}
+) {
+  const now = new Date();
+  const parsedExpiresAt = expiresAt ? new Date(expiresAt) : null;
 
-  const [granted] = await db
+  const inserted = await tx
     .insert(userBadges)
     .values({
       userId,
       badgeId,
       source,
-      earnedAt: new Date(),
+      reason: reason || null,
+      expiresAt: parsedExpiresAt,
+      earnedAt: now,
+    })
+    .onConflictDoNothing({
+      target: [userBadges.userId, userBadges.badgeId],
     })
     .returning();
 
-  return { ...granted, isNew: true }; // 新授予，标记为新获取
+  if (inserted.length > 0) {
+    await invalidateBadgeEffectsCache(cache, userId);
+    return { ...inserted[0], isNew: true };
+  }
+
+  const [existing] = await tx
+    .select()
+    .from(userBadges)
+    .where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, badgeId)))
+    .limit(1);
+
+  // 若旧记录已过期，允许重新激活并刷新过期时间与来源
+  if (existing && existing.expiresAt && new Date(existing.expiresAt) <= now) {
+    const [reactivated] = await tx
+      .update(userBadges)
+      .set({
+        source,
+        reason: reason || existing.reason,
+        expiresAt: parsedExpiresAt,
+        earnedAt: now,
+      })
+      .where(eq(userBadges.id, existing.id))
+      .returning();
+
+    await invalidateBadgeEffectsCache(cache, userId);
+    return { ...reactivated, isNew: true };
+  }
+
+  return { ...existing, isNew: false };
 }
 
 /**
- * 撤销用户的徽章
- * @param {string} userId - 用户 ID
- * @param {string} badgeId - 徽章 ID
+ * 撤销用户的徽章（支持外部事务透传）
+ * @param {number} userId - 用户 ID
+ * @param {number} badgeId - 徽章 ID
+ * @param {{ tx?: object, cache?: object }} [options]
  * @returns {Promise<boolean>} 是否成功撤销
  */
-export async function revokeUserBadge(userId, badgeId) {
-  const result = await db
+export async function revokeUserBadge(userId, badgeId, { tx = db, cache = null } = {}) {
+  const result = await tx
     .delete(userBadges)
     .where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, badgeId)))
     .returning();
-  
+
+  if (result.length > 0) {
+    await invalidateBadgeEffectsCache(cache, userId);
+  }
+
   return result.length > 0;
 }
 
@@ -155,25 +228,33 @@ export async function getBadges(options = {}) {
 }
 
 /**
- * 获取用户拥有的徽章
+ * 获取用户拥有的有效（未过期）徽章
  */
 export async function getUserBadges(userId) {
   return await db
     .select({
       id: userBadges.id,
       earnedAt: userBadges.earnedAt,
+      expiresAt: userBadges.expiresAt,
+      reason: userBadges.reason,
       isDisplayed: userBadges.isDisplayed,
-      badge: badges
+      badge: badges,
     })
     .from(userBadges)
     .innerJoin(badges, eq(userBadges.badgeId, badges.id))
-    .where(and(eq(userBadges.userId, userId), eq(badges.isActive, true)))
+    .where(
+      and(
+        eq(userBadges.userId, userId),
+        eq(badges.isActive, true),
+        notExpiredBadgeCondition()
+      )
+    )
     .orderBy(userBadges.displayOrder);
 }
 
 /**
- * 批量获取用户的徽章
- * @param {number[]} userIds 
+ * 批量获取用户的有效（未过期）徽章
+ * @param {number[]} userIds
  * @returns {Promise<Object>} Map of userId -> badges array
  */
 export async function getUsersBadges(userIds) {
@@ -184,25 +265,33 @@ export async function getUsersBadges(userIds) {
       userId: userBadges.userId,
       id: userBadges.id,
       earnedAt: userBadges.earnedAt,
+      expiresAt: userBadges.expiresAt,
       isDisplayed: userBadges.isDisplayed,
-      badge: badges
+      badge: badges,
     })
     .from(userBadges)
     .innerJoin(badges, eq(userBadges.badgeId, badges.id))
-    .where(and(inArray(userBadges.userId, userIds), eq(badges.isActive, true)))
+    .where(
+      and(
+        inArray(userBadges.userId, userIds),
+        eq(badges.isActive, true),
+        notExpiredBadgeCondition()
+      )
+    )
     .orderBy(userBadges.displayOrder);
 
   // Group by userId
   const map = {};
-  userIds.forEach(id => map[id] = []);
-  
-  result.forEach(item => {
+  userIds.forEach((id) => (map[id] = []));
+
+  result.forEach((item) => {
     if (map[item.userId]) {
       map[item.userId].push({
         id: item.id,
         earnedAt: item.earnedAt,
+        expiresAt: item.expiresAt,
         isDisplayed: item.isDisplayed,
-        badge: item.badge
+        badge: item.badge,
       });
     }
   });
@@ -219,14 +308,26 @@ export async function createBadge(data) {
 }
 
 /**
- * 更新徽章
+ * 更新徽章（同步失效持有该勋章用户的被动效果缓存）
  */
-export async function updateBadge(id, data) {
+export async function updateBadge(id, data, fastify = null) {
   const [badge] = await db
     .update(badges)
     .set({ ...data })
     .where(eq(badges.id, id))
     .returning();
+
+  if (badge && fastify?.cache) {
+    const holders = await db
+      .select({ userId: userBadges.userId })
+      .from(userBadges)
+      .where(eq(userBadges.badgeId, id));
+    await invalidateBadgeEffectsCache(
+      fastify.cache,
+      holders.map((h) => h.userId)
+    );
+  }
+
   return badge;
 }
 
@@ -234,9 +335,10 @@ export async function updateBadge(id, data) {
 
 /**
  * 检查并授予用户符合条件的徽章
- * @param {string} userId - 用户 ID
+ * @param {number} userId - 用户 ID
+ * @param {{ metricTypes?: string[] }} [options] - 可选指标过滤（仅评估与当前触发事件相关的勋章）
  */
-export async function checkBadgeConditions(userId) {
+export async function checkBadgeConditions(userId, { metricTypes } = {}) {
   // 1. 获取用户基础信息
   const [user] = await db
     .select({
@@ -249,11 +351,17 @@ export async function checkBadgeConditions(userId) {
 
   if (!user) return [];
 
-  // 2. 获取所有激活的徽章
-  const allBadges = await db
-    .select()
-    .from(badges)
-    .where(eq(badges.isActive, true));
+  // 2. 并行获取所有激活勋章与用户当前有效（未过期）勋章 ID，直接跳过已拥有勋章
+  const [allBadges, ownedRows] = await Promise.all([
+    db.select().from(badges).where(eq(badges.isActive, true)),
+    db
+      .select({ badgeId: userBadges.badgeId })
+      .from(userBadges)
+      .where(and(eq(userBadges.userId, userId), notExpiredBadgeCondition())),
+  ]);
+
+  const ownedBadgeIds = new Set(ownedRows.map((r) => r.badgeId));
+  const metricFilter = Array.isArray(metricTypes) && metricTypes.length > 0 ? new Set(metricTypes) : null;
 
   // 3. 按需延迟计算各类指标（同一用户本次检查内缓存结果，避免无谓查询）
   const metricCache = new Map();
@@ -275,20 +383,23 @@ export async function checkBadgeConditions(userId) {
   const newBadges = [];
 
   for (const badge of allBadges) {
+    if (ownedBadgeIds.has(badge.id)) continue;
     if (!badge.unlockCondition) continue;
 
     try {
       const condition = JSON.parse(badge.unlockCondition);
       if (!condition?.type || condition.type === 'manual') continue;
+      if (metricFilter && !metricFilter.has(condition.type)) continue;
 
       const currentValue = await getMetricValue(condition.type);
       const qualified = currentValue !== null && currentValue >= (condition.threshold || 0);
 
       if (qualified) {
-        // 尝试授予徽章 (幂等)
+        // 尝试授予徽章（数据库唯一索引幂等）
         const result = await grantBadge(userId, badge.id, 'system_rule');
         if (result && result.isNew) {
           newBadges.push(badge);
+          ownedBadgeIds.add(badge.id);
         }
       }
     } catch (error) {
@@ -300,60 +411,44 @@ export async function checkBadgeConditions(userId) {
 }
 
 /**
- * 删除徽章
+ * 删除徽章（通过 EVENTS.BADGE_DELETED 通知商城等监听者联动下架关联商品，并清理效果缓存）
+ * @param {number} id
+ * @param {import('fastify').FastifyInstance} [fastify]
  */
-export async function deleteBadge(id) {
-  // 1. 查找可能关联此徽章的商店商品
-  // 获取所有激活的徽章类型商品并检查其元数据
-  const allBadgeItems = await db
-    .select()
-    .from(shopItems)
-    .where(and(eq(shopItems.type, 'badge'), eq(shopItems.isActive, true)));
-
-  const itemsToDisable = [];
-  for (const item of allBadgeItems) {
-    try {
-      if (!item.metadata) continue;
-      let meta = item.metadata;
-      if (typeof meta === 'string') {
-        try { meta = JSON.parse(meta); } catch (error) { /* ignore */ }
-      }
-      // 以防万一，验证双重编码
-      if (typeof meta === 'string') {
-        try { meta = JSON.parse(meta); } catch (error) { /* ignore */ }
-      }
-
-      if (meta && (meta.badgeId === id || meta.badgeId === Number(id))) {
-        itemsToDisable.push(item.id);
-      }
-    } catch (error) {
-      // ignore parse error
-    }
+export async function deleteBadge(id, fastify = null) {
+  let holderUserIds = [];
+  if (fastify?.cache) {
+    const holders = await db
+      .select({ userId: userBadges.userId })
+      .from(userBadges)
+      .where(eq(userBadges.badgeId, id));
+    holderUserIds = holders.map((h) => h.userId);
   }
 
-  // 2. 禁用相关商品 (软禁用)
-  if (itemsToDisable.length > 0) {
-    await db
-      .update(shopItems)
-      .set({ isActive: false })
-      .where(sql`${shopItems.id} IN ${itemsToDisable}`);
-  }
-
-  // 3. 删除徽章 (级联删除将处理 user_badges)
   await db.delete(badges).where(eq(badges.id, id));
+
+  if (holderUserIds.length > 0) {
+    await invalidateBadgeEffectsCache(fastify.cache, holderUserIds);
+  }
+
+  if (fastify?.eventBus) {
+    fastify.eventBus.emit(EVENTS.BADGE_DELETED, { badgeId: Number(id) });
+  }
+
   return true;
 }
 
 /**
- * 获取用户所有被动效果
+ * 获取用户当前佩戴（isDisplayed = true）且未过期勋章的所有被动效果（支持缓存）
  * @param {number} userId
+ * @param {object|null} [cache=null] - 可选 fastify.cache 实例
  * @returns {Promise<Object>} { checkInBonus: 0, checkInBonusPercent: 0, replyCostReductionPercent: 0, ... }
  */
-export async function getPassiveEffects(userId) {
-  try {
-    // 1. 获取用户拥有的所有徽章
+export async function getPassiveEffects(userId, cache = null) {
+  const compute = async () => {
+    // 1. 获取用户拥有且启用中的有效勋章，仅统计已佩戴展示（isDisplayed !== false）的勋章
     const userBadgeList = await getUserBadges(userId);
-    
+
     // 2. 初始化效果汇总
     const effects = {
       checkInBonus: 0, // 签到额外固定积分
@@ -361,23 +456,23 @@ export async function getPassiveEffects(userId) {
       replyCostReductionPercent: 0, // 回复消耗减免百分比
     };
 
-    // 3. 遍历徽章计算效果
+    // 3. 遍历已佩戴勋章计算效果
     for (const item of userBadgeList) {
+      if (item.isDisplayed === false) continue;
       const badge = item.badge;
       if (!badge.isActive) continue;
 
-      // 解析元数据中的 effects 字段
-      // 假设结构: metadata: { effects: { checkInBonus: 10, ... } }
       try {
         if (!badge.metadata) continue;
-        
-        const metadata = typeof badge.metadata === 'string' 
-          ? JSON.parse(badge.metadata) 
-          : badge.metadata;
+
+        const metadata =
+          typeof badge.metadata === 'string'
+            ? JSON.parse(badge.metadata)
+            : badge.metadata;
 
         if (metadata.effects) {
           const badgeEffects = metadata.effects;
-          
+
           if (badgeEffects.checkInBonus) {
             effects.checkInBonus += Number(badgeEffects.checkInBonus) || 0;
           }
@@ -397,6 +492,13 @@ export async function getPassiveEffects(userId) {
     if (effects.replyCostReductionPercent > 100) effects.replyCostReductionPercent = 100;
 
     return effects;
+  };
+
+  try {
+    if (cache?.remember) {
+      return await cache.remember(badgeEffectsCacheKey(userId), BADGE_EFFECTS_CACHE_TTL, compute);
+    }
+    return await compute();
   } catch (error) {
     console.error('[勋章] 获取被动效果失败:', error);
     return {};

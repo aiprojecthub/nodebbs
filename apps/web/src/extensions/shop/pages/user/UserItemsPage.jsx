@@ -1,11 +1,13 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { Package } from 'lucide-react';
+import { Package, ReceiptText } from 'lucide-react';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useUserItems } from '@/extensions/shop/hooks/useUserItems';
 import { useItemActions } from '@/extensions/shop/hooks/useItemActions';
 import { ItemTypeSelector } from '@/extensions/shop/components/shared/ItemTypeSelector';
 import { ItemInventoryGrid } from '../../components/user/ItemInventoryGrid';
+import { ShopOrdersTable } from '../../components/shared/ShopOrdersTable';
 import { FormDialog } from '@/components/common/FormDialog';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -58,6 +60,7 @@ function getHandler(action) {
 }
 
 export default function UserItemsPage() {
+  const [activeTab, setActiveTab] = useState('inventory');
   const [itemType, setItemType] = useState('all');
   const { updateUser } = useAuth();
 
@@ -142,18 +145,36 @@ export default function UserItemsPage() {
         </div>
       </div>
 
-      {/* Item Type Selector & Grid */}
-      <ItemTypeSelector value={itemType} onChange={setItemType} excludedTypes={[]}>
-        <ItemInventoryGrid
-          items={items}
-          onEquip={handleEquip}
-          onUnequip={handleUnequip}
-          onUse={handleUseClick}
-          actioningItemId={actioningItemId}
-          loading={loading}
-          itemType={itemType}
-        />
-      </ItemTypeSelector>
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <TabsList>
+          <TabsTrigger value="inventory" className="gap-1.5">
+            <Package className="h-4 w-4" />
+            我的道具
+          </TabsTrigger>
+          <TabsTrigger value="orders" className="gap-1.5">
+            <ReceiptText className="h-4 w-4" />
+            购买记录
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="inventory" className="mt-4">
+          <ItemTypeSelector value={itemType} onChange={setItemType} excludedTypes={[]}>
+            <ItemInventoryGrid
+              items={items}
+              onEquip={handleEquip}
+              onUnequip={handleUnequip}
+              onUse={handleUseClick}
+              actioningItemId={actioningItemId}
+              loading={loading}
+              itemType={itemType}
+            />
+          </ItemTypeSelector>
+        </TabsContent>
+
+        <TabsContent value="orders" className="mt-4">
+          <ShopOrdersTable isAdmin={false} />
+        </TabsContent>
+      </Tabs>
 
       {/* 通用确认对话框（具体 action 可注册专用对话框绕过此处） */}
       <FormDialog

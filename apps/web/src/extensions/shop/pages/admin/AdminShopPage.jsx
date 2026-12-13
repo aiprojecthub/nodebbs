@@ -3,17 +3,20 @@
 import { useState } from 'react';
 import { confirm } from '@/components/common/ConfirmPopover';
 import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PageHeader } from '@/components/common/PageHeader';
-import { ShoppingCart, Plus } from 'lucide-react';
+import { ShoppingCart, Plus, ReceiptText } from 'lucide-react';
 import { shopApi } from '@/lib/api';
 import { toast } from 'sonner';
 import { useShopItems } from '../../hooks/useShopItems';
 import { ShopItemTable } from '../../components/admin/ShopItemTable';
 import { ShopItemFormDialog } from '../../components/admin/ShopItemFormDialog';
+import { ShopOrdersTable } from '../../components/shared/ShopOrdersTable';
 import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
 
 export default function AdminShopPage() {
   const currencyName = useDefaultCurrencyName();
+  const [activeTab, setActiveTab] = useState('items');
   const [showDialog, setShowDialog] = useState(false);
   const [dialogMode, setDialogMode] = useState('create'); // 'create' or 'edit'
   const [selectedItem, setSelectedItem] = useState(null);
@@ -94,28 +97,48 @@ export default function AdminShopPage() {
     <div className="space-y-6">
       <PageHeader
         title='商城管理'
-        description={`管理${currencyName}商城的商品`}
+        description={`管理${currencyName}商城的商品与订单记录`}
         actions={
-          <Button onClick={openCreateDialog}>
-            <Plus className="h-4 w-4" />
-            新建商品
-          </Button>
+          activeTab === 'items' ? (
+            <Button onClick={openCreateDialog}>
+              <Plus className="h-4 w-4" />
+              新建商品
+            </Button>
+          ) : null
         }
       />
 
-      {/* Shop Items Table */}
-      <ShopItemTable
-        items={items}
-        loading={loading}
-        pagination={{
-          page,
-          total,
-          limit,
-          onPageChange: setPage,
-        }}
-        onEdit={openEditDialog}
-        onDelete={handleDeleteClick}
-      />
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <TabsList>
+          <TabsTrigger value="items" className="gap-1.5">
+            <ShoppingCart className="h-4 w-4" />
+            商品管理
+          </TabsTrigger>
+          <TabsTrigger value="orders" className="gap-1.5">
+            <ReceiptText className="h-4 w-4" />
+            订单记录
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="items" className="mt-4">
+          <ShopItemTable
+            items={items}
+            loading={loading}
+            pagination={{
+              page,
+              total,
+              limit,
+              onPageChange: setPage,
+            }}
+            onEdit={openEditDialog}
+            onDelete={handleDeleteClick}
+          />
+        </TabsContent>
+
+        <TabsContent value="orders" className="mt-4">
+          <ShopOrdersTable isAdmin={true} />
+        </TabsContent>
+      </Tabs>
 
       {/* Create/Edit Dialog */}
       <ShopItemFormDialog

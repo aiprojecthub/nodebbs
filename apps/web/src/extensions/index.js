@@ -11,6 +11,7 @@ import { createWebExtensionRegistry, defineWebExtension } from '@/extensions/reg
 
 export const ENABLED_WEB_EXTENSIONS = [
   'ledger',
+  'payment',
   'shop',
   'badges',
   'rewards',
@@ -43,6 +44,31 @@ const ALL_WEB_EXTENSIONS = new Map(
           label: '我的钱包',
           requiresWallet: true,
           order: 10,
+        },
+      ],
+    }),
+    defineWebExtension({
+      id: 'payment',
+      name: '支付系统',
+      dependencies: ['ledger'],
+      dashboardNav: [
+        {
+          group: 'extensions',
+          href: '/dashboard/payment',
+          icon: 'CreditCard',
+          label: '支付管理',
+          permission: 'dashboard.extensions',
+          order: 15,
+        },
+      ],
+      profileNav: [
+        {
+          group: 'rewards-shop',
+          href: '/profile/recharge',
+          icon: 'CreditCard',
+          label: '账户充值',
+          requiresWallet: true,
+          order: 15,
         },
       ],
     }),
@@ -83,7 +109,6 @@ const ALL_WEB_EXTENSIONS = new Map(
     defineWebExtension({
       id: 'badges',
       name: '勋章系统',
-      dependencies: ['ledger'],
       dashboardNav: [
         {
           group: 'extensions',
@@ -100,7 +125,6 @@ const ALL_WEB_EXTENSIONS = new Map(
           href: '/profile/badges',
           icon: 'Medal',
           label: '我的勋章',
-          requiresWallet: true,
           order: 40,
         },
       ],

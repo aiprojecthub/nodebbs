@@ -5,13 +5,15 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Wallet, Trophy, TrendingUp } from 'lucide-react';
+import { Wallet, Trophy, TrendingUp, CreditCard } from 'lucide-react';
 import Link from '@/components/common/Link';
+import { isExtensionEnabled } from '@/extensions';
 import { ledgerApi } from '../../api';
 import { DEFAULT_CURRENCY_CODE } from '../../constants';
 import { rewardsApi } from '@/lib/api';
 import { CheckInStatus } from '../../components/user/CheckInStatus';
 import { LedgerTransactionTable } from '../../components/common/LedgerTransactionTable';
+import { formatCurrencyAmount } from '../../utils/formatters';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -86,7 +88,15 @@ export default function UserWalletPage() {
             </p>
           </div>
 
-          <div className="shrink-0">
+          <div className="shrink-0 flex items-center gap-2">
+            {isExtensionEnabled('payment') && (
+              <Link href="/profile/recharge">
+                <Button className="gap-2 shadow-sm">
+                  <CreditCard className="h-4 w-4" />
+                  账户充值
+                </Button>
+              </Link>
+            )}
             <Link href="/rank">
               <Button variant="outline" className="gap-2 bg-background/50 backdrop-blur-sm hover:bg-background/80 transition-colors border-border/50 shadow-sm">
                 <Trophy className="h-4 w-4 text-yellow-500" />
@@ -156,15 +166,20 @@ export default function UserWalletPage() {
                  </CardTitle>
                </CardHeader>
                <CardContent>
-                 <div className="text-3xl font-bold flex items-center gap-2">
-                   <span>{account.balance}</span>
+                 <div className="text-3xl font-bold flex items-center gap-2 tabular-nums">
+                   <span>{formatCurrencyAmount(account.balance, account.currency.precision ?? 0)}</span>
                    <span className="text-xl opacity-50">{account.currency.symbol}</span>
                  </div>
-                 <div className="mt-4 flex items-center gap-4 text-xs text-muted-foreground">
-                   <div className="flex items-center gap-1">
+                 <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                   <div className="flex items-center gap-1 tabular-nums">
                      <TrendingUp className="h-3 w-3 text-green-500" />
-                     累计获得: {account.totalEarned}
+                     累计获得: {formatCurrencyAmount(account.totalEarned, account.currency.precision ?? 0)}
                    </div>
+                   {Number(account.frozenBalance) > 0 && (
+                     <Badge variant="secondary" className="h-5 px-1.5 tabular-nums">
+                       冻结中: {formatCurrencyAmount(account.frozenBalance, account.currency.precision ?? 0)}
+                     </Badge>
+                   )}
                    {account.isFrozen && (
                      <Badge variant="destructive" className="h-5 px-1.5">已冻结</Badge>
                    )}

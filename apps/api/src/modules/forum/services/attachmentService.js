@@ -763,21 +763,21 @@ export async function incrementDownloadCount(itemId) {
 }
 
 /**
- * 积分购买附件组：从购买者转账给话题作者，并落购买记录。
+ * 积分购买附件组：在同一事务内原子写入购买记录并从购买者转账给话题作者。
  *
- * 事务边界与抽奖一致：ledger 自带事务、无法并入本地事务，故先转账后写记录；
- * 记录写入撞 UNIQUE（并发重复购买）时回退退款，避免重复扣费。
+ * 利用 ON CONFLICT DO NOTHING 幂等去重 + ledger.transfer({ tx }) 事务透传，
+ * 避免并发重复扣费，且任意一步失败均自动整体回滚。
  *
  * @param {number} attachmentId
  * @param {object} user - 购买者（request.user）
  * @param {object} deps
  * @param {object} deps.ledger - fastify.ledger
  * @param {object} deps.permission - fastify.permission
- * @param {object} [deps.logger] - fastify.log，用于记录需要人工核对的退款失败
+ * @param {object} [deps.logger] - fastify.log
  * @returns {Promise<{success: true, amountPaid: number}>}
  * @throws {Error & {statusCode}} 400 / 403 / 404
  */
-export async function purchaseAttachment(attachmentId, user, { ledger, permission, logger } = {}) {
+export async function purchaseAttachment(attachmentId, user, { ledger, permission } = {}) {
   if (!ledger) {
     throw Object.assign(new Error('积分系统未启用'), { statusCode: 400 });
   }
@@ -794,9 +794,7 @@ export async function purchaseAttachment(attachmentId, user, { ledger, permissio
     throw Object.assign(new Error('不能购买自己的附件'), { statusCode: 400 });
   }
 
-  // 复用下载判权：话题被软删 / 转入待审核 / 移到不可读分类之后就不该再收费，
-  // 否则积分扣掉了、下载路由却一直 404，且没有退款路径。
-  // needPurchase 正是「可购买」状态；allowed 说明已购或本就有权，幂等返回。
+  // 复用下载判权：话题被软删 / 转入待审核 / 移到不可读分类之后就不该再收费
   const access = await resolveDownloadAccess({ attachment: group, user, permission });
   if (access.allowed) {
     return { success: true, amountPaid: 0 };
@@ -809,24 +807,43 @@ export async function purchaseAttachment(attachmentId, user, { ledger, permissio
 
   const amount = group.pointsCost;
   const groupFiles = await findGroupFiles(attachmentId);
-  // 流水描述会长期留在双方账单里，要能事后辨认出买的是什么，
-  // 故不用 resolveTitle 的展示兜底（多文件时是「附件」），退到首个文件名
   const label = group.title || groupFiles[0]?.originalName || '附件';
 
   try {
-    await ledger.transfer({
-      fromUserId: userId,
-      toUserId: group.userId,
-      amount,
-      currencyCode: DEFAULT_CURRENCY_CODE,
-      type: 'attachment_purchase',
-      referenceType: 'attachment',
-      referenceId: String(attachmentId),
-      description: `购买附件「${label}」`,
-      metadata: { attachmentId, topicId: group.topicId },
+    return await db.transaction(async (tx) => {
+      // 先幂等插入购买记录；若已存在（并发重复购买），直接跳过转账并返回成功
+      const inserted = await tx
+        .insert(attachmentPurchases)
+        .values({
+          attachmentId,
+          userId,
+          amountPaid: amount,
+        })
+        .onConflictDoNothing()
+        .returning({ id: attachmentPurchases.id });
+
+      if (inserted.length === 0) {
+        return { success: true, amountPaid: 0 };
+      }
+
+      // 在同一事务内扣款转账；若余额不足/账户冻结/异常，整笔事务回滚
+      await ledger.transfer({
+        fromUserId: userId,
+        toUserId: group.userId,
+        amount,
+        currencyCode: DEFAULT_CURRENCY_CODE,
+        type: 'attachment_purchase',
+        referenceType: 'attachment',
+        referenceId: String(attachmentId),
+        description: `购买附件「${label}」`,
+        metadata: { attachmentId, topicId: group.topicId },
+        tx,
+      });
+
+      return { success: true, amountPaid: amount };
     });
   } catch (err) {
-    if (/Insufficient/i.test(err?.message || '')) {
+    if (err?.code === 'INSUFFICIENT_FUNDS' || /Insufficient/i.test(err?.message || '')) {
       const currencyName = await ledger
         .getCurrencyName(DEFAULT_CURRENCY_CODE)
         .catch(() => DEFAULT_CURRENCY_CODE);
@@ -834,51 +851,11 @@ export async function purchaseAttachment(attachmentId, user, { ledger, permissio
         statusCode: 400,
       });
     }
+    if (err?.code === 'ACCOUNT_FROZEN') {
+      throw Object.assign(new Error('账户已被冻结，暂时无法购买附件'), { statusCode: 403 });
+    }
     throw err;
   }
-
-  try {
-    await db.insert(attachmentPurchases).values({
-      attachmentId,
-      userId,
-      amountPaid: amount,
-    });
-  } catch (err) {
-    // 转账已经提交，购买记录却没落库——无论什么原因都必须把钱退回去，
-    // 否则用户既下不了载、重试还会被再扣一次
-    const isDuplicate = err.code === '23505' || err.cause?.code === '23505';
-    try {
-      await ledger.transfer({
-        fromUserId: group.userId,
-        toUserId: userId,
-        amount,
-        currencyCode: DEFAULT_CURRENCY_CODE,
-        type: 'attachment_purchase_refund',
-        referenceType: 'attachment',
-        referenceId: String(attachmentId),
-        description: isDuplicate ? '重复购买附件退款' : '附件购买失败退款',
-        metadata: { attachmentId },
-      });
-    } catch (refundErr) {
-      // 退款可能因作者余额已被花掉 / 货币停用而失败。此时用户被重复扣费，
-      // 必须留下可检索的记录供人工核对，不能静默吞掉。
-      logger?.error(
-        { err: refundErr, attachmentId, userId, payeeUserId: group.userId, amount },
-        '附件购买退款失败，需人工核对'
-      );
-    }
-
-    // UNIQUE 冲突 = 并发下已有一笔购买成功，用户实际已拥有该附件，按成功返回
-    if (isDuplicate) {
-      return { success: true, amountPaid: 0 };
-    }
-
-    // 其他失败（连接中断 / 死锁 / 语句超时…）：钱已退回，把错误抛给调用方让用户重试
-    logger?.error({ err, attachmentId, userId }, '附件购买记录写入失败，已退款');
-    throw err;
-  }
-
-  return { success: true, amountPaid: amount };
 }
 
 /**

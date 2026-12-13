@@ -16,6 +16,7 @@ import { MessageSeeder } from './message.js';
 import { StorageSeeder } from './storage.js';
 import { RewardsSeeder } from './rewards.js';
 import { LedgerSeeder } from './ledger.js';
+import { PaymentSeeder } from './payment.js';
 
 import { BadgesSeeder } from './badges.js';
 import { ShopSeeder } from './shop.js';
@@ -27,6 +28,7 @@ import { ENABLED_EXTENSIONS } from '../../extensions/manifest.js';
 
 const EXTENSION_SEEDER_MAP = {
   ledger: LedgerSeeder,
+  payment: PaymentSeeder,
   rewards: RewardsSeeder,
   badges: BadgesSeeder,
   shop: ShopSeeder,

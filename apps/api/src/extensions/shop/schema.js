@@ -1,5 +1,6 @@
 import {
   integer,
+  bigint,
   pgTable,
   varchar,
   text,
@@ -7,10 +8,12 @@ import {
   boolean,
   index,
   uniqueIndex,
+  check,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { users } from '../../db/schema.js';
 import { DEFAULT_CURRENCY_CODE } from '../ledger/constants.js';
+import { sysCurrencies, sysTransactions } from '../ledger/schema.js';
 import { $defaults } from '../../db/columns.js';
 
 // ============ 商城商品表 ============
@@ -25,8 +28,11 @@ export const shopItems = pgTable(
     consumeType: varchar('consume_type', { length: 20 }).notNull().default('non_consumable'),
     name: varchar('name', { length: 100 }).notNull(), // 商品名称
     description: text('description'), // 商品描述
-    price: integer('price').notNull(), // 价格（积分）
-    currencyCode: varchar('currency_code', { length: 20 }).notNull().default(DEFAULT_CURRENCY_CODE), // 货币类型
+    price: bigint('price', { mode: 'number' }).notNull(), // 价格（最小货币单位）
+    currencyCode: varchar('currency_code', { length: 20 })
+      .notNull()
+      .default(DEFAULT_CURRENCY_CODE)
+      .references(() => sysCurrencies.code, { onDelete: 'restrict' }), // 货币类型
     imageUrl: varchar('image_url', { length: 500 }), // 商品图片
     stock: integer('stock'), // 库存（null=无限）
     // 单用户最大持有数量（null=无限，non_consumable 自动视为 1）
@@ -40,11 +46,88 @@ export const shopItems = pgTable(
     index('shop_items_is_active_idx').on(table.isActive),
     index('shop_items_display_order_idx').on(table.displayOrder),
     index('shop_items_consume_type_idx').on(table.consumeType),
+    check('shop_items_price_non_negative', sql`${table.price} >= 0`),
+    check('shop_items_stock_non_negative', sql`${table.stock} IS NULL OR ${table.stock} >= 0`),
   ]
 );
 
 export const shopItemsRelations = relations(shopItems, ({ many }) => ({
   userItems: many(userItems),
+  orders: many(shopOrders),
+}));
+
+// ============ 商城订单表（含成交快照，原生兼容 P2 外部支付状态机） ============
+export const shopOrders = pgTable(
+  'shop_orders',
+  {
+    ...$defaults,
+    orderNo: varchar('order_no', { length: 64 }).notNull().unique(),
+    buyerUserId: integer('buyer_user_id').references(() => users.id, { onDelete: 'set null' }),
+    recipientUserId: integer('recipient_user_id').references(() => users.id, { onDelete: 'set null' }),
+    orderType: varchar('order_type', { length: 20 }).notNull().default('purchase'), // 'purchase' | 'gift'
+
+    // 商品关联与成交快照（商品后续改价/改名不影响订单历史）
+    itemId: integer('item_id')
+      .notNull()
+      .references(() => shopItems.id, { onDelete: 'restrict' }),
+    itemSnapshot: text('item_snapshot').notNull(), // JSON: { id, name, type, consumeType, unitPrice, currencyCode, imageUrl, metadata }
+    quantity: integer('quantity').notNull().default(1),
+    unitPrice: bigint('unit_price', { mode: 'number' }).notNull(),
+    totalAmount: bigint('total_amount', { mode: 'number' }).notNull(),
+    currencyCode: varchar('currency_code', { length: 20 })
+      .notNull()
+      .default(DEFAULT_CURRENCY_CODE)
+      .references(() => sysCurrencies.code, { onDelete: 'restrict' }),
+
+    // 结算渠道与状态机
+    paymentChannel: varchar('payment_channel', { length: 30 }).notNull().default('ledger'), // 'ledger' | 'external_payment'
+    paymentOrderNo: varchar('payment_order_no', { length: 64 }), // P2 关联 payment_orders.order_no
+    ledgerTransactionId: integer('ledger_transaction_id').references(() => sysTransactions.id, {
+      onDelete: 'set null',
+    }),
+    idempotencyKey: varchar('idempotency_key', { length: 128 }),
+
+    // pending -> paid -> fulfilled | cancelled | refunded
+    status: varchar('status', { length: 20 }).notNull().default('fulfilled'),
+    giftMessage: varchar('gift_message', { length: 200 }),
+    fulfilledAt: timestamp('fulfilled_at', { withTimezone: true }),
+    refundedAt: timestamp('refunded_at', { withTimezone: true }),
+    metadata: text('metadata'),
+  },
+  (table) => [
+    index('shop_orders_buyer_idx').on(table.buyerUserId, table.createdAt),
+    index('shop_orders_recipient_idx').on(table.recipientUserId),
+    index('shop_orders_item_idx').on(table.itemId),
+    index('shop_orders_status_idx').on(table.status),
+    index('shop_orders_payment_no_idx').on(table.paymentOrderNo),
+    uniqueIndex('shop_orders_idempotency_key_uniq')
+      .on(table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    check('shop_orders_quantity_positive', sql`${table.quantity} > 0`),
+    check('shop_orders_unit_price_non_negative', sql`${table.unitPrice} >= 0`),
+    check('shop_orders_total_amount_non_negative', sql`${table.totalAmount} >= 0`),
+  ]
+);
+
+export const shopOrdersRelations = relations(shopOrders, ({ one }) => ({
+  buyer: one(users, {
+    fields: [shopOrders.buyerUserId],
+    references: [users.id],
+    relationName: 'shopOrderBuyer',
+  }),
+  recipient: one(users, {
+    fields: [shopOrders.recipientUserId],
+    references: [users.id],
+    relationName: 'shopOrderRecipient',
+  }),
+  item: one(shopItems, {
+    fields: [shopOrders.itemId],
+    references: [shopItems.id],
+  }),
+  ledgerTransaction: one(sysTransactions, {
+    fields: [shopOrders.ledgerTransactionId],
+    references: [sysTransactions.id],
+  }),
 }));
 
 // ============ 用户商品拥有表（背包） ============
@@ -57,7 +140,7 @@ export const userItems = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     itemId: integer('item_id')
       .notNull()
-      .references(() => shopItems.id, { onDelete: 'cascade' }),
+      .references(() => shopItems.id, { onDelete: 'restrict' }),
     isEquipped: boolean('is_equipped').notNull().default(false), // 是否装备中（非消耗品用）
     // 持有数量（消耗品/订阅型累加，非消耗品固定为 1）
     quantity: integer('quantity').notNull().default(1),
@@ -72,6 +155,7 @@ export const userItems = pgTable(
     index('user_items_item_idx').on(table.itemId),
     index('user_items_equipped_idx').on(table.isEquipped),
     index('user_items_status_idx').on(table.status),
+    check('user_items_quantity_non_negative', sql`${table.quantity} >= 0`),
   ]
 );
 
@@ -98,7 +182,7 @@ export const userItemLogs = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     itemId: integer('item_id')
       .notNull()
-      .references(() => shopItems.id, { onDelete: 'cascade' }),
+      .references(() => shopItems.id, { onDelete: 'restrict' }),
     userItemId: integer('user_item_id')
       .notNull()
       .references(() => userItems.id, { onDelete: 'cascade' }),

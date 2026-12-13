@@ -13,12 +13,12 @@ import {
 } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getPostHref } from '@/utils/topicHref';
+import { formatCurrencyAmount } from '../../utils/formatters';
 
-// 简单的辅助函数，避免依赖 rewards 扩展
-function formatAmount(amount) {
-    if (typeof amount !== 'number') return '0';
-    const sign = amount > 0 ? '+' : '';
-    return `${sign}${amount.toLocaleString()}`;
+function formatAmount(amount, precision = 0) {
+  if (typeof amount !== 'number') return '0';
+  const sign = amount > 0 ? '+' : '';
+  return `${sign}${formatCurrencyAmount(amount, precision)}`;
 }
 
 function getAmountColorClass(amount) {
@@ -90,16 +90,20 @@ export function LedgerTransactionTable({
     {
       label: '金额',
       key: 'amount',
-      render: (value) => (
-        <span className={`font-semibold ${getAmountColorClass(value)}`}>
-          {formatAmount(value)}
+      render: (value, row) => (
+        <span className={`font-semibold tabular-nums ${getAmountColorClass(value)}`}>
+          {formatAmount(value, row.currencyPrecision ?? 0)}
         </span>
       ),
     },
     {
       label: '余额',
       key: 'balance',
-      render: (value) => <span className="font-medium">{value}</span>,
+      render: (value, row) => (
+        <span className="font-medium tabular-nums">
+          {formatCurrencyAmount(value, row.currencyPrecision ?? 0)}
+        </span>
+      ),
     },
     {
       label: '描述',

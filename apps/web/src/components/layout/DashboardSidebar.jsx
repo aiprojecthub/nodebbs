@@ -15,6 +15,7 @@ import {
   MessagesSquare,
   ShoppingCart,
   Coins,
+  CreditCard,
   Store,
   ChevronDown,
   ChevronRight,
@@ -36,6 +37,7 @@ import { extensionRegistry } from '@/extensions';
 
 const EXTENSION_ICON_MAP = {
   Coins,
+  CreditCard,
   ShoppingCart,
   Medal,
   Megaphone,

@@ -6,6 +6,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from '@/components/ui/select';
 import { DataTable } from '@/components/common/DataTable';
 import { FormDialog } from '@/components/common/FormDialog';
 import { CurrencyOperationDialog } from './CurrencyOperationDialog';
@@ -13,6 +20,12 @@ import { Plus, ArrowUpCircle, ArrowDownCircle } from 'lucide-react';
 import { ledgerApi } from '../../api';
 import { DEFAULT_CURRENCY_CODE } from '../../constants';
 import { toast } from 'sonner';
+
+const CURRENCY_KIND_LABELS = {
+    virtual_points: '社区积分 / 赠金',
+    paid_coin: '充值虚拟币',
+    fiat_balance: '法币余额',
+};
 
 export function LedgerCurrencies() {
     const [currencies, setCurrencies] = useState([]);
@@ -29,6 +42,8 @@ export function LedgerCurrencies() {
         code: '',
         name: '',
         symbol: '',
+        precision: 0,
+        kind: 'virtual_points',
         isActive: true,
         config: {}
     });
@@ -82,6 +97,8 @@ export function LedgerCurrencies() {
             code: '',
             name: '',
             symbol: '',
+            precision: 0,
+            kind: 'virtual_points',
             isActive: true,
             config: {} // Start empty
         });
@@ -100,7 +117,9 @@ export function LedgerCurrencies() {
         setFormData({
             code: currency.code,
             name: currency.name,
-            symbol: currency.symbol,
+            symbol: currency.symbol || '',
+            precision: currency.precision ?? 0,
+            kind: currency.kind || 'virtual_points',
             isActive: currency.isActive,
             config: normalizeConfig(config)
         });
@@ -145,6 +164,8 @@ export function LedgerCurrencies() {
             code: formData.code,
             name: formData.name,
             symbol: formData.symbol,
+            precision: Number(formData.precision) || 0,
+            kind: formData.kind || 'virtual_points',
             isActive: formData.isActive,
             config: JSON.stringify(serializeConfig(formData.config))
         };
@@ -157,7 +178,7 @@ export function LedgerCurrencies() {
             fetchCurrencies();
         } catch (err) {
             console.error(err);
-            toast.error('保存货币失败');
+            toast.error(err?.message || '保存货币失败');
         } finally {
             setSubmitting(false);
         }
@@ -216,6 +237,20 @@ export function LedgerCurrencies() {
                         </span>
                     )},
                     { key: 'symbol', label: '符号' },
+                    {
+                        key: 'kind',
+                        label: '属性',
+                        render: (kind) => (
+                            <span className="text-xs text-muted-foreground">
+                                {CURRENCY_KIND_LABELS[kind] || CURRENCY_KIND_LABELS.virtual_points}
+                            </span>
+                        ),
+                    },
+                    {
+                        key: 'precision',
+                        label: '小数位',
+                        render: (precision) => <span className="font-mono tabular-nums">{precision ?? 0}</span>,
+                    },
                     { 
                         key: 'isActive', 
                         label: '状态', 
@@ -280,6 +315,44 @@ export function LedgerCurrencies() {
                             required 
                             placeholder="例如: 💰" 
                         />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="grid gap-2">
+                            <Label htmlFor="kind">货币属性</Label>
+                            <Select
+                                value={formData.kind}
+                                onValueChange={(value) => setFormData({ ...formData, kind: value })}
+                            >
+                                <SelectTrigger id="kind" className="w-full">
+                                    <SelectValue placeholder="选择属性" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value="virtual_points">社区积分 / 赠金</SelectItem>
+                                    <SelectItem value="paid_coin">充值虚拟币</SelectItem>
+                                    <SelectItem value="fiat_balance">法币余额</SelectItem>
+                                </SelectContent>
+                            </Select>
+                        </div>
+
+                        <div className="grid gap-2">
+                            <Label htmlFor="precision">小数精度 (0~8)</Label>
+                            <Input
+                                id="precision"
+                                name="precision"
+                                type="number"
+                                min="0"
+                                max="8"
+                                value={formData.precision}
+                                disabled={!!editingCurrency}
+                                onChange={(e) => setFormData({ ...formData, precision: e.target.value })}
+                                placeholder="0 表示整数，2 表示按分存储"
+                                className="tabular-nums"
+                            />
+                            <p className="text-xs text-muted-foreground">
+                                {editingCurrency ? '创建后为保证历史账目准确不可修改精度' : '0=纯整数（积分）；2=两位小数（元/分）'}
+                            </p>
+                        </div>
                     </div>
 
                     <div className="flex items-center justify-between">

@@ -132,21 +132,21 @@ export function registerForumEconomyListeners(fastify) {
     });
   }
 
-  // ============ 2. 论坛行为触发勋章检查（依赖 badges 扩展） ============
+  // ============ 2. 论坛行为触发勋章检查（依赖 badges 扩展，按事件精准过滤指标） ============
   if (fastify.badges?.triggerCheck) {
     eventBus.on(EVENTS.TOPIC_CREATED, (payload) => {
       const userId = payload?.userId || payload?.user?.id;
-      if (userId) fastify.badges.triggerCheck(userId);
+      if (userId) fastify.badges.triggerCheck(userId, { metricTypes: ['topic_count', 'registration_days'] });
     });
 
     eventBus.on(EVENTS.POST_CREATED, (payload) => {
       const userId = payload?.userId || payload?.user?.id;
-      if (userId) fastify.badges.triggerCheck(userId);
+      if (userId) fastify.badges.triggerCheck(userId, { metricTypes: ['post_count'] });
     });
 
     eventBus.on(EVENTS.POST_LIKED, (payload) => {
       if (payload?.postAuthorId) {
-        fastify.badges.triggerCheck(payload.postAuthorId);
+        fastify.badges.triggerCheck(payload.postAuthorId, { metricTypes: ['like_received_count'] });
       }
     });
   }
