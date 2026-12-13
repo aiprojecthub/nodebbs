@@ -206,6 +206,8 @@ export const DEFAULT_SITE_THEME_CONFIG = {
     style: 'compact',
     tagline: '',
     showPoweredBy: true,
+    showDefaultLinks: true,
+    links: [],
     columns: [],
   },
   customCss: '',
@@ -455,6 +457,11 @@ export function normalizeSiteThemeConfig(raw) {
         rawFooter.showPoweredBy !== undefined
           ? Boolean(rawFooter.showPoweredBy)
           : DEFAULT_SITE_THEME_CONFIG.footer.showPoweredBy,
+      showDefaultLinks:
+        rawFooter.showDefaultLinks !== undefined
+          ? Boolean(rawFooter.showDefaultLinks)
+          : DEFAULT_SITE_THEME_CONFIG.footer.showDefaultLinks,
+      links: normalizeLinkList(rawFooter.links, 8),
       columns: normalizeFooterColumns(rawFooter.columns),
     },
     customCss: typeof parsed.customCss === 'string' ? parsed.customCss : '',

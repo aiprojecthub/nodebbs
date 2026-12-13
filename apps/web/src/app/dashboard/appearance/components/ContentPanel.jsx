@@ -1,10 +1,12 @@
 'use client';
 
-import { Plus, Trash2, ExternalLink } from 'lucide-react';
+import { Plus, Trash2, ExternalLink, Info } from 'lucide-react';
+import Link from '@/components/common/Link';
 import {
   ANNOUNCEMENT_STYLE_OPTIONS,
   FOOTER_STYLE_OPTIONS,
 } from '@/lib/theme';
+import { useSettings } from '@/contexts/SettingsContext';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -19,10 +21,112 @@ import {
 import { cn } from '@/lib/utils';
 import HeroPanel from '@/app/dashboard/appearance/components/HeroPanel';
 
+const HTTP_URL_REGEX = /^https?:\/\//i;
+
+function LinkListEditor({
+  links,
+  onChange,
+  labelPlaceholder = '名称（如 文档）',
+  hrefPlaceholder = '/path 或 https://...',
+  compact = false,
+}) {
+  const controlHeight = compact ? 'h-7' : 'h-8';
+  const iconButtonSize = compact ? 'h-7 w-7' : 'h-8 w-8';
+
+  const handleHrefChange = (idx, link, rawHref) => {
+    const prevIsHttp = HTTP_URL_REGEX.test((link.href || '').trim());
+    const nextTrimmed = rawHref.trim();
+    const nextIsHttp = HTTP_URL_REGEX.test(nextTrimmed);
+    const nextIsRelative = nextTrimmed.startsWith('/');
+
+    // 仅在 URL 形态切换时自动联动新窗口开关，不覆盖用户后续手动切换
+    let nextExternal = link.external;
+    if (!prevIsHttp && nextIsHttp) {
+      nextExternal = true;
+    } else if (prevIsHttp && nextIsRelative) {
+      nextExternal = false;
+    }
+
+    const next = [...links];
+    next[idx] = { ...link, href: rawHref, external: nextExternal };
+    onChange(next);
+  };
+
+  return (
+    <div className="space-y-2">
+      {links.map((link, idx) => (
+        <div
+          key={idx}
+          className="p-2.5 rounded-md border border-border bg-muted/20 space-y-2"
+        >
+          <div className="flex items-center gap-2">
+            <Input
+              value={link.label}
+              onChange={(e) => {
+                const next = [...links];
+                next[idx] = { ...link, label: e.target.value };
+                onChange(next);
+              }}
+              placeholder={labelPlaceholder}
+              maxLength={32}
+              className={cn(controlHeight, 'text-xs flex-1')}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="删除链接"
+              onClick={() => onChange(links.filter((_, i) => i !== idx))}
+              className={cn(
+                iconButtonSize,
+                'text-muted-foreground hover:text-destructive shrink-0',
+              )}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              value={link.href}
+              onChange={(e) => handleHrefChange(idx, link, e.target.value)}
+              placeholder={hrefPlaceholder}
+              maxLength={300}
+              className={cn(controlHeight, 'text-xs font-mono flex-1')}
+            />
+            <button
+              type="button"
+              title="在新标签页中打开"
+              aria-pressed={Boolean(link.external)}
+              onClick={() => {
+                const next = [...links];
+                next[idx] = { ...link, external: !link.external };
+                onChange(next);
+              }}
+              className={cn(
+                controlHeight,
+                'px-2 rounded-md border text-[11px] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors',
+                link.external
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-border text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <ExternalLink className="w-3 h-3" />
+              新窗口
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function ContentPanel({ draft, onChange }) {
+  const { settings } = useSettings();
   const announcement = draft.announcement;
   const customLinks = draft.navigation?.customLinks || [];
   const footer = draft.footer;
+  const footerLinks = Array.isArray(footer.links) ? footer.links : [];
+  const hasFooterHtml = Boolean(settings?.site_footer_html?.value?.trim());
 
   const updateAnnouncement = (patch) => {
     onChange({
@@ -162,69 +266,12 @@ export default function ContentPanel({ draft, onChange }) {
             自动显示在顶部水平导航、左侧导航栏和移动端抽屉中（最多 8 项），适合挂载官网、文档或 GitHub。
           </p>
 
-          <div className="space-y-2">
-            {customLinks.map((link, idx) => (
-              <div
-                key={idx}
-                className="p-2.5 rounded-md border border-border bg-muted/20 space-y-2"
-              >
-                <div className="flex items-center gap-2">
-                  <Input
-                    value={link.label}
-                    onChange={(e) => {
-                      const next = [...customLinks];
-                      next[idx] = { ...link, label: e.target.value };
-                      updateCustomLinks(next);
-                    }}
-                    placeholder="名称（如 文档）"
-                    maxLength={32}
-                    className="h-8 text-xs flex-1"
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label="删除链接"
-                    onClick={() => updateCustomLinks(customLinks.filter((_, i) => i !== idx))}
-                    className="h-8 w-8 text-muted-foreground hover:text-destructive shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Input
-                    value={link.href}
-                    onChange={(e) => {
-                      const next = [...customLinks];
-                      next[idx] = { ...link, href: e.target.value };
-                      updateCustomLinks(next);
-                    }}
-                    placeholder="/about 或 https://docs.example.com"
-                    maxLength={300}
-                    className="h-8 text-xs font-mono flex-1"
-                  />
-                  <button
-                    type="button"
-                    title="新窗口打开"
-                    onClick={() => {
-                      const next = [...customLinks];
-                      next[idx] = { ...link, external: !link.external };
-                      updateCustomLinks(next);
-                    }}
-                    className={cn(
-                      'h-8 px-2 rounded-md border text-[11px] inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors',
-                      link.external
-                        ? 'border-primary bg-primary/10 text-primary'
-                        : 'border-border text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    外链
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+          <LinkListEditor
+            links={customLinks}
+            onChange={updateCustomLinks}
+            labelPlaceholder="名称（如 文档）"
+            hrefPlaceholder="/about 或 https://docs.example.com"
+          />
 
           {customLinks.length < 8 && (
             <Button
@@ -282,6 +329,64 @@ export default function ContentPanel({ draft, onChange }) {
               onCheckedChange={(checked) => updateFooter({ showPoweredBy: checked })}
             />
           </div>
+
+          {footer.style === 'compact' && (
+            <div className="space-y-3 pt-2 border-t border-border/60">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium">显示默认快捷链接</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    RSS、API 文档与关于页链接；关闭后可仅展示下方自定义链接或纯版权
+                  </div>
+                </div>
+                <Switch
+                  checked={footer.showDefaultLinks !== false}
+                  onCheckedChange={(checked) => updateFooter({ showDefaultLinks: checked })}
+                />
+              </div>
+
+              <div className="space-y-2.5 pt-2 border-t border-border/60">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs font-semibold">
+                    单行自定义链接（最多 8 个）
+                  </Label>
+                  {footerLinks.length < 8 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        updateFooter({
+                          links: [
+                            ...footerLinks,
+                            { label: '新链接', href: '/about', external: false },
+                          ],
+                        })
+                      }
+                      className="h-7 px-2 text-xs gap-1"
+                    >
+                      <Plus className="w-3 h-3" />
+                      添加链接
+                    </Button>
+                  )}
+                </div>
+
+                {footerLinks.length === 0 ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    暂无单行自定义链接，可添加官网、隐私政策、友链等；关闭上方开关即可完全替换默认链接。
+                  </p>
+                ) : (
+                  <LinkListEditor
+                    links={footerLinks}
+                    onChange={(next) => updateFooter({ links: next })}
+                    labelPlaceholder="文案（如 隐私政策）"
+                    hrefPlaceholder="/path 或 https://..."
+                    compact
+                  />
+                )}
+              </div>
+            </div>
+          )}
 
           {footer.style === 'columns' && (
             <div className="space-y-3 pt-2 border-t border-border/60">
@@ -416,6 +521,28 @@ export default function ContentPanel({ draft, onChange }) {
               </div>
             </div>
           )}
+
+          {/* 附加 HTML / 备案信息联动提示 */}
+          <div className="flex items-start gap-2 rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 text-[11px] text-muted-foreground leading-relaxed">
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              {hasFooterHtml ? (
+                <>
+                  当前已配置「页脚附加 HTML」（如备案信息等），将附加显示在页脚底部，不受主题切换影响。
+                </>
+              ) : (
+                <>
+                  如需添加 ICP 备案号、公安备案或其他 HTML 片段，可在站点设置中单独配置（切换主题不会清空）。
+                </>
+              )}{' '}
+              <Link
+                href="/dashboard/settings"
+                className="text-primary font-medium hover:underline"
+              >
+                前往常规设置
+              </Link>
+            </div>
+          </div>
         </AccordionContent>
       </AccordionItem>
     </Accordion>

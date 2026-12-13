@@ -257,11 +257,11 @@ export function applyStarterTemplate(currentDraft, templateId) {
     hero: current.hero,
     navigation: current.navigation,
     footer: {
+      // 透传 current.footer 以保留站长已配置的驱动标识/默认链接开关与单行链接
       ...current.footer,
       ...(tpl.patch.footer?.style ? { style: tpl.patch.footer.style } : {}),
-      // 仅当站长尚未填写页脚文案或链接列时，才使用模板内置示例，绝不覆盖已有运营文案与标识开关
+      // 仅当站长尚未填写页脚文案或链接列时，才使用模板内置示例
       tagline: current.footer.tagline || tpl.patch.footer?.tagline || '',
-      showPoweredBy: current.footer.showPoweredBy,
       columns:
         current.footer.columns.length > 0
           ? current.footer.columns

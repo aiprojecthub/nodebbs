@@ -51,6 +51,7 @@ export const ALLOWED_TOKEN_OVERRIDE_KEYS = new Set([
 
 export const MAX_CUSTOM_CSS_LENGTH = 65536;
 export const MAX_CUSTOM_NAV_LINKS = 8;
+export const MAX_FOOTER_LINKS = 8;
 export const MAX_FOOTER_COLUMNS = 3;
 export const MAX_FOOTER_LINKS_PER_COLUMN = 8;
 
@@ -106,6 +107,8 @@ export const DEFAULT_SITE_THEME_CONFIG = {
     style: 'compact',
     tagline: '',
     showPoweredBy: true,
+    showDefaultLinks: true,
+    links: [],
     columns: [],
   },
   customCss: '',
@@ -453,6 +456,16 @@ export function validateSiteThemeConfig(raw) {
     rawFooter.showPoweredBy !== undefined
       ? Boolean(rawFooter.showPoweredBy)
       : DEFAULT_SITE_THEME_CONFIG.footer.showPoweredBy;
+  const footerShowDefaultLinks =
+    rawFooter.showDefaultLinks !== undefined
+      ? Boolean(rawFooter.showDefaultLinks)
+      : DEFAULT_SITE_THEME_CONFIG.footer.showDefaultLinks;
+  const footerLinksCheck = validateLinkList(
+    rawFooter.links,
+    MAX_FOOTER_LINKS,
+    '页脚单行链接',
+  );
+  if (!footerLinksCheck.valid) return footerLinksCheck;
 
   const rawFooterCols = rawFooter.columns ?? [];
   if (!Array.isArray(rawFooterCols)) {
@@ -549,6 +562,8 @@ export function validateSiteThemeConfig(raw) {
         style: footerStyle,
         tagline: footerTagline,
         showPoweredBy: footerShowPoweredBy,
+        showDefaultLinks: footerShowDefaultLinks,
+        links: footerLinksCheck.value,
         columns: footerColumns,
       },
       customCss,

@@ -1,5 +1,8 @@
 'use client';
 
+import { useRef } from 'react';
+import { Plus } from 'lucide-react';
+import Link from '@/components/common/Link';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -8,12 +11,41 @@ import { IconUpload } from '@/components/common/IconUpload';
 import { Switch } from '@/components/ui/switch';
 import { SettingSection, SettingItem } from '@/components/common/SettingLayout';
 
+const FOOTER_HTML_SNIPPETS = [
+  {
+    key: 'icp',
+    label: 'ICP 备案',
+    html: '<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备00000000号</a>',
+  },
+  {
+    key: 'mps',
+    label: '公安网备（含图标）',
+    html: '<a href="https://beian.mps.gov.cn/" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1"><img src="/beian.png" alt="公安备案" class="h-3.5 w-3.5" />京公网安备00000000000000号</a>',
+  },
+  {
+    key: 'badge',
+    label: '赞助商徽章',
+    html: '<a href="https://example.com/" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1"><img src="/badge.svg" alt="赞助商" class="h-4 w-auto" /><span>由某某提供云服务</span></a>',
+  },
+];
+
 export function GeneralSettings({
   settings,
   handleChange,
   handleInputBlur,
   saving,
 }) {
+  const footerHtmlRef = useRef(null);
+
+  const handleInsertFooterSnippet = (snippet) => {
+    const el = footerHtmlRef.current;
+    if (!el) return;
+    const current = el.value.trim();
+    const nextValue = current ? `${current}\n${snippet}` : snippet;
+    el.value = nextValue;
+    el.focus();
+    el.setSelectionRange(nextValue.length, nextValue.length);
+  };
   return (
     <div className='space-y-6'>
       <SettingSection title="基础设置" description="配置站点的基础信息与元数据">
@@ -162,18 +194,51 @@ export function GeneralSettings({
 
         {settings.site_footer_html && (
           <SettingItem
-            title="页脚自定义 HTML"
-            description={settings.site_footer_html.description || '支持 HTML 标签，将显示在页脚区域'}
+            title="页脚附加 HTML（备案信息等）"
+            description={
+              <>
+                支持 HTML 标签（如 ICP 备案号、公安备案等），附加显示在页脚底部，切换主题模板不会清空。页脚布局、多列与单行链接请前往{' '}
+                <Link
+                  href="/dashboard/appearance"
+                  className="text-primary font-medium hover:underline"
+                >
+                  外观主题
+                </Link>{' '}
+                配置。
+              </>
+            }
             layout="vertical"
           >
-            <Textarea
-              id='site_footer_html'
-              defaultValue={settings.site_footer_html.value}
-              onBlur={(e) => handleInputBlur('site_footer_html', e)}
-              disabled={saving}
-              className='w-full min-h-35 font-mono text-xs resize-y'
-              placeholder='<span>...</span>'
-            />
+            <div className="space-y-2 w-full">
+              <Textarea
+                ref={footerHtmlRef}
+                id="site_footer_html"
+                defaultValue={settings.site_footer_html.value}
+                onBlur={(e) => handleInputBlur('site_footer_html', e)}
+                disabled={saving}
+                className="w-full min-h-35 font-mono text-xs resize-y"
+                placeholder="输入自定义 HTML 片段，或点击下方快捷插入常用示例"
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-muted-foreground">插入示例：</span>
+                {FOOTER_HTML_SNIPPETS.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    disabled={saving}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleInsertFooterSnippet(item.html)}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <Plus className="h-3 w-3" />
+                    {item.label}
+                  </button>
+                ))}
+                <span className="text-xs text-muted-foreground/80 sm:ml-auto">
+                  插入后替换为真实信息，失焦自动保存
+                </span>
+              </div>
+            </div>
           </SettingItem>
         )}
       </SettingSection>
