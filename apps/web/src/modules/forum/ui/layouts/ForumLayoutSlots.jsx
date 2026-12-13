@@ -35,7 +35,7 @@ export function ForumRightSidebarSlot({ children, className }) {
     <aside
       data-nb="right-sidebar"
       className={cn(
-        'hidden xl:flex flex-col w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-(--header-offset) max-h-[calc(100vh-var(--header-offset)-1.5rem)] overflow-y-auto gap-4',
+        'hidden xl:flex flex-col w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-[calc(var(--header-offset)-0.25rem)] max-h-[calc(100vh-var(--header-offset)-1.25rem)] overflow-y-auto gap-4',
         className
       )}
     >

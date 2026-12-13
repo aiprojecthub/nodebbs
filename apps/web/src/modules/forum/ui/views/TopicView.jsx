@@ -57,7 +57,7 @@ export default function TopicView({
         </div>
 
         {/* 话题专属右侧栏（仅 xl+ 展示，与 TopicStickyBar 联动避让；预留 4px 负边距+内边距避免 overflow-y-auto 裁切 focus ring） */}
-        <aside data-nb="topic-sidebar" className="hidden xl:block w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-[calc(var(--header-offset)+var(--sticky-bar-offset,0px))] max-h-[calc(100vh-var(--header-offset)-var(--sticky-bar-offset,0px)-1.5rem)] overflow-y-auto transition-[top] duration-200 space-y-4">
+        <aside data-nb="topic-sidebar" className="hidden xl:block w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-[calc(var(--header-offset)+var(--sticky-bar-offset,0px)-0.25rem)] max-h-[calc(100vh-var(--header-offset)-var(--sticky-bar-offset,0px)-1.25rem)] overflow-y-auto transition-[top] duration-200 space-y-4">
           <AdSlot slotCode="topic_sidebar_top" />
           <TopicSidebar
             totalPosts={totalPosts}
