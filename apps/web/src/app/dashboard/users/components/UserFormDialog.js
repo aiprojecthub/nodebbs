@@ -56,7 +56,7 @@ export function UserFormDialog({
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async () => {
-    if (!form.username || !form.email) {
+    if (!form.email || (!isCreate && !form.username)) {
       toast.error('请填写所有必填字段');
       return;
     }
@@ -72,18 +72,25 @@ export function UserFormDialog({
     setSubmitting(true);
     try {
       if (isCreate) {
-        const { roleIds, ...createData } = form;
+        const { roleIds, ...rawCreateData } = form;
+        const createData = { ...rawCreateData };
+        if (!createData.username?.trim()) {
+          delete createData.username;
+        }
+        if (!createData.name?.trim()) {
+          delete createData.name;
+        }
         const newUser = await userApi.createUser(createData);
         if (roleIds.length > 0) {
           await userApi.updateUserRoles(newUser.id, roleIds);
         }
-        toast.success(`用户 ${form.username} 创建成功`);
+        toast.success(`用户 ${newUser.name || newUser.username} 创建成功`);
         onCreated?.();
       } else {
         const { password, roleIds, ...updateData } = form;
         await userApi.updateUser(user.id, updateData);
         await userApi.updateUserRoles(user.id, roleIds);
-        toast.success(`用户 ${form.username} 更新成功`);
+        toast.success(`用户 ${form.name?.trim() || form.username} 更新成功`);
         onUpdated?.(user.id, updateData, buildUserRoles(roleIds, availableRoles));
       }
       onOpenChange(false);
@@ -109,11 +116,11 @@ export function UserFormDialog({
       <div className="space-y-4 py-4">
         <div className="space-y-2">
           <Label htmlFor="username">
-            用户名 <span className="text-destructive">*</span>
+            用户名 {!isCreate && <span className="text-destructive">*</span>}
           </Label>
           <Input
             id="username"
-            placeholder="输入用户名"
+            placeholder={isCreate ? '输入用户名（留空自动生成）' : '输入用户名'}
             value={form.username}
             onChange={(e) => setForm({ ...form, username: e.target.value })}
             disabled={submitting}

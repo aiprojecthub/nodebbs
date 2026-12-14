@@ -21,6 +21,7 @@ export function useRegisterForm({ initialInvitationCode = '', onSuccess } = {}) 
   const { settings, loading: settingsLoading } = useSettings();
 
   const registrationMode = settings?.registration_mode?.value || 'open';
+  const requireUsername = settings?.registration_require_username?.value ?? true;
 
   const [formData, setFormData] = useState({
     ...initialFormData,
@@ -81,15 +82,20 @@ export function useRegisterForm({ initialInvitationCode = '', onSuccess } = {}) 
       return;
     }
 
-    if (!formData.username || !formData.email || !formData.password) {
+    const trimmedUsername = formData.username.trim();
+    const trimmedName = formData.name.trim();
+
+    if ((requireUsername && !trimmedUsername) || !formData.email || !formData.password) {
       setError('请填写所有必填字段');
       return;
     }
 
-    const usernameValidation = validateUsername(formData.username);
-    if (!usernameValidation.valid) {
-      setError(usernameValidation.error);
-      return;
+    if (requireUsername) {
+      const usernameValidation = validateUsername(trimmedUsername);
+      if (!usernameValidation.valid) {
+        setError(usernameValidation.error);
+        return;
+      }
     }
 
     if (formData.password !== formData.confirmPassword) {
@@ -106,11 +112,17 @@ export function useRegisterForm({ initialInvitationCode = '', onSuccess } = {}) 
 
     try {
       const registerData = {
-        username: formData.username,
         email: formData.email,
         password: formData.password,
-        name: formData.name || formData.username,
       };
+
+      if (requireUsername && trimmedUsername) {
+        registerData.username = trimmedUsername;
+      }
+
+      if (trimmedName) {
+        registerData.name = trimmedName;
+      }
 
       if (registrationMode === 'invitation') {
         registerData.invitationCode = formData.invitationCode;
@@ -133,7 +145,7 @@ export function useRegisterForm({ initialInvitationCode = '', onSuccess } = {}) 
     } finally {
       setIsLoading(false);
     }
-  }, [formData, registrationMode, captchaToken, register, onSuccess]);
+  }, [formData, registrationMode, requireUsername, captchaToken, register, onSuccess]);
 
   const resetForm = useCallback(() => {
     setFormData({ ...initialFormData });
@@ -150,6 +162,7 @@ export function useRegisterForm({ initialInvitationCode = '', onSuccess } = {}) 
     invitationCodeStatus,
     captchaToken,
     registrationMode,
+    requireUsername,
     settingsLoading,
     handleChange,
     handleSubmit,

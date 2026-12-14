@@ -12,6 +12,7 @@ import { checkCategoryAccess, loadCategoryHierarchy } from './visibilityService.
  * @param {object} params.notification - fastify.notification
  * @param {string} params.content
  * @param {number} params.authorId
+ * @param {string} [params.authorName]
  * @param {string} params.authorUsername
  * @param {number} params.topicId
  * @param {string} params.topicTitle
@@ -24,6 +25,7 @@ export async function dispatchMentionNotifications({
   notification,
   content,
   authorId,
+  authorName,
   authorUsername,
   topicId,
   topicTitle,
@@ -82,13 +84,14 @@ export async function dispatchMentionNotifications({
     if (recipients.length === 0) return;
   }
 
+  const displayAuthor = authorName || authorUsername;
   const payloads = recipients.map((u) => ({
     userId: u.id,
     type: 'mention',
     triggeredByUserId: authorId,
     topicId,
     postId,
-    message: `${authorUsername} 在「${topicTitle}」中提到了你`,
+    message: `${displayAuthor} 在「${topicTitle}」中提到了你`,
     metadata: { mentionedUsername: u.username },
   }));
 

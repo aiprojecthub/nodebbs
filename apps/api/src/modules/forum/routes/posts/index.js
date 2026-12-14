@@ -952,6 +952,7 @@ export default async function postRoutes(fastify, options) {
         const mutedUserIds = new Set(
           allSubRows.filter((s) => s.level === 'muted').map((s) => s.userId)
         );
+        const actorDisplayName = request.user.name || request.user.username;
         const notifiedUserIds = new Set([request.user.id]);
 
         if (topic.userId !== request.user.id && !mutedUserIds.has(topic.userId)) {
@@ -964,7 +965,7 @@ export default async function postRoutes(fastify, options) {
               triggeredByUserId: request.user.id,
               topicId,
               postId: newPost.id,
-              message: `${request.user.username} 回复了你的话题`
+              message: `${actorDisplayName} 回复了你的话题`
             });
           }
         }
@@ -984,7 +985,7 @@ export default async function postRoutes(fastify, options) {
               triggeredByUserId: request.user.id,
               topicId,
               postId: newPost.id,
-              message: `${request.user.username} 回复了你`
+              message: `${actorDisplayName} 回复了你`
             });
           }
         }
@@ -1031,7 +1032,7 @@ export default async function postRoutes(fastify, options) {
               triggeredByUserId: request.user.id,
               topicId,
               postId: newPost.id,
-              message: `${request.user.username} 在 "${topic.title}" 中回复了`
+              message: `${actorDisplayName} 在 "${topic.title}" 中回复了`
             }));
             await fastify.notification.sendBatch(notificationList);
           }
@@ -1042,6 +1043,7 @@ export default async function postRoutes(fastify, options) {
           notification: fastify.notification,
           content,
           authorId: request.user.id,
+          authorName: actorDisplayName,
           authorUsername: request.user.username,
           topicId,
           topicTitle: topic.title,
@@ -1431,7 +1433,7 @@ export default async function postRoutes(fastify, options) {
           triggeredByUserId: request.user.id,
           topicId: post.topicId,
           postId: id,
-          message: `${request.user.username} 赞了你的${isTopicContent ? '话题' : '回复'}`,
+          message: `${request.user.name || request.user.username} 赞了你的${isTopicContent ? '话题' : '回复'}`,
           metadata: { isTopicContent }
         });
       }

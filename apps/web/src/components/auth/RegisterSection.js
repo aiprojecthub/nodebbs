@@ -26,6 +26,7 @@ export function RegisterSection({ initialInvitationCode = '', onSuccess }) {
         error={registerForm.error}
         isLoading={registerForm.isLoading}
         registrationMode={registerForm.registrationMode}
+        requireUsername={registerForm.requireUsername}
         invitationCodeStatus={registerForm.invitationCodeStatus}
         onSubmit={registerForm.handleSubmit}
         onChange={registerForm.handleChange}

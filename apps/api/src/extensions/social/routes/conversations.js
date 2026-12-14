@@ -505,7 +505,7 @@ export default async function conversationRoutes(fastify) {
         userId: recipientId,
         type: 'message',
         triggeredByUserId: currentUserId,
-        message: `${request.user.username} 给你发送了一条新消息`,
+        message: `${request.user.name || request.user.username} 给你发送了一条新消息`,
         metadata: {
           messageId: newMessage.id,
         },

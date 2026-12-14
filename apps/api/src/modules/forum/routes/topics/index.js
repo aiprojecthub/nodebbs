@@ -1115,6 +1115,7 @@ export default async function topicRoutes(fastify, options) {
           notification: fastify.notification,
           content: cleanContent,
           authorId: request.user.id,
+          authorName: request.user.name || request.user.username,
           authorUsername: request.user.username,
           topicId: newTopic.id,
           topicTitle: newTopic.title,

@@ -175,7 +175,7 @@ export function ItemInventoryCard({ item, onEquip, onUnequip, onUse, actioning }
                         <div className="space-y-2">
                           <p className="text-sm font-medium text-amber-600 flex items-center gap-1.5">
                             <Gift className="h-4 w-4" />
-                            来自 {meta.fromUsername || '好友'} 的礼物
+                            来自 {meta.fromName || meta.fromUsername || '好友'} 的礼物
                           </p>
                           {meta.message && (
                             <p className="text-sm text-muted-foreground italic bg-muted/50 p-2 rounded">

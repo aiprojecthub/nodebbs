@@ -1,4 +1,4 @@
-import { userEnricher } from '../../services/user/index.js';
+import { userEnricher, needsUsernameSetup } from '../../services/user/index.js';
 import db from '../../db/index.js';
 import { users } from '../../db/schema.js';
 import { eq } from 'drizzle-orm';
@@ -42,6 +42,7 @@ export default async function loginRoute(fastify, options) {
                   contentVisibility: { type: 'string' },
                   usernameChangeCount: { type: 'number' },
                   usernameChangedAt: { type: ['string', 'null'] },
+                  needsUsernameSetup: { type: 'boolean' },
                   avatarFrame: {
                     type: ['object', 'null'],
                     properties: {
@@ -132,7 +133,13 @@ export default async function loginRoute(fastify, options) {
       // 移除敏感数据
       delete user.passwordHash;
 
-      return { user, token };
+      return {
+        user: {
+          ...user,
+          needsUsernameSetup: needsUsernameSetup(user),
+        },
+        token,
+      };
     }
   );
 }

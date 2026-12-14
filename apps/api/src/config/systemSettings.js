@@ -131,6 +131,14 @@ export const SETTING_KEYS = {
     accessLevel: ACCESS_LEVEL.PUBLIC,
     validValues: ['open', 'invitation', 'closed'],
   },
+  REGISTRATION_REQUIRE_USERNAME: {
+    key: 'registration_require_username',
+    defaultValue: 'true',
+    valueType: 'boolean',
+    description: '注册时是否要求用户填写用户名（关闭后自动生成临时用户名，用户可在个人设置中补设）',
+    category: 'features',
+    accessLevel: ACCESS_LEVEL.PUBLIC,
+  },
   EMAIL_VERIFICATION_REQUIRED: {
     key: 'email_verification_required',
     defaultValue: 'false',

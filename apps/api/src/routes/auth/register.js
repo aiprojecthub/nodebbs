@@ -1,9 +1,14 @@
-import { userEnricher } from '../../services/user/index.js';
+import {
+  userEnricher,
+  needsUsernameSetup,
+  validateRegistrationUsername,
+  finalizeRegistrationUsername,
+  getUserUniqueConflictMessage,
+} from '../../services/user/index.js';
 import db from '../../db/index.js';
 import { users } from '../../db/schema.js';
 import { count, eq } from 'drizzle-orm';
-import { validateUsername, parseReservedUsernames } from '../../utils/validateUsername.js';
-import { normalizeEmail, normalizeUsername } from '../../utils/normalization.js';
+import { normalizeEmail } from '../../utils/normalization.js';
 import { checkSpammer, formatSpamCheckMessage } from '../../services/spamService.js';
 
 export default async function registerRoute(fastify, options) {
@@ -16,9 +21,9 @@ export default async function registerRoute(fastify, options) {
         description: '注册新用户',
         body: {
           type: 'object',
-          required: ['username', 'email', 'password'],
+          required: ['email', 'password'],
           properties: {
-            username: { type: 'string', minLength: 3, maxLength: 50 },
+            username: { type: 'string', maxLength: 50 },
             email: { type: 'string', format: 'email' },
             password: { type: 'string', minLength: 6 },
             name: { type: 'string', maxLength: 255 },
@@ -47,6 +52,7 @@ export default async function registerRoute(fastify, options) {
                   contentVisibility: { type: 'string' },
                   usernameChangeCount: { type: 'number' },
                   usernameChangedAt: { type: ['string', 'null'] },
+                  needsUsernameSetup: { type: 'boolean' },
                   avatarFrame: {
                     type: ['object', 'null'],
                     properties: {
@@ -72,16 +78,22 @@ export default async function registerRoute(fastify, options) {
       // 规范化邮箱
       email = normalizeEmail(email);
 
-      // 规范化并验证用户名格式
-      const normalizedUsername = normalizeUsername(username);
-      const reservedUsernamesRaw = await fastify.settings.get('reserved_usernames', null);
-      const usernameValidation = validateUsername(normalizedUsername, {
-        reservedUsernames: parseReservedUsernames(reservedUsernamesRaw),
+      // 根据系统配置检查用户名是否必填；填写了用户名时一律做格式校验
+      const [requireUsername, reservedUsernamesRaw] = await Promise.all([
+        fastify.settings.get('registration_require_username', true),
+        fastify.settings.get('reserved_usernames', null),
+      ]);
+      const usernameCheck = validateRegistrationUsername(username, {
+        requireUsername,
+        reservedUsernamesRaw,
       });
 
-      if (!usernameValidation.valid) {
-        return reply.code(400).send({ error: usernameValidation.error });
+      if (!usernameCheck.valid) {
+        return reply.code(400).send({ error: usernameCheck.error });
       }
+
+      const { isAutoUsername } = usernameCheck;
+      let { normalizedUsername } = usernameCheck;
 
       // 检查是否是第一个用户（需在注册模式检查之前，第一个用户绕过模式限制以避免系统无法初始化）
       const userCount = await db.select({ count: count() }).from(users);
@@ -127,11 +139,11 @@ export default async function registerRoute(fastify, options) {
         const checkUsername = await fastify.settings.get('spam_protection_check_username', true);
         const apiKey = await fastify.settings.get('spam_protection_api_key', '');
 
-        // 构建检查类型数组
+        // 构建检查类型数组（自动生成的占位用户名跳过用户名维度检查）
         const checkTypes = [];
         if (checkIP) checkTypes.push('ip');
         if (checkEmail) checkTypes.push('email');
-        if (checkUsername) checkTypes.push('username');
+        if (checkUsername && !isAutoUsername) checkTypes.push('username');
 
         // 如果至少有一种检查类型
         if (checkTypes.length > 0) {
@@ -147,7 +159,7 @@ export default async function registerRoute(fastify, options) {
             {
               ip: userIP,
               email: email,
-              username: normalizedUsername,
+              username: isAutoUsername ? undefined : normalizedUsername,
             },
             checkTypes,
             apiKey
@@ -155,7 +167,7 @@ export default async function registerRoute(fastify, options) {
 
           // 记录检查结果
           fastify.log.info(
-            `[StopForumSpam] 注册检查: ${email} | IP: ${userIP} | 用户名: ${normalizedUsername} | 结果: ${spamCheckResult.isSpammer ? '拦截' : '通过'}`
+            `[StopForumSpam] 注册检查: ${email} | IP: ${userIP} | 用户名: ${isAutoUsername ? '(自动生成)' : normalizedUsername} | 结果: ${spamCheckResult.isSpammer ? '拦截' : '通过'}`
           );
 
           // 如果检测到垃圾注册
@@ -190,42 +202,56 @@ export default async function registerRoute(fastify, options) {
         return reply.code(400).send({ error: '邮箱已被注册' });
       }
 
-      const existingUsername = await db
-        .select()
-        .from(users)
-        .where(eq(users.username, normalizedUsername))
-        .limit(1);
-      if (existingUsername.length > 0) {
-        return reply.code(400).send({ error: '用户名已被占用' });
+      const resolvedUsername = await finalizeRegistrationUsername({
+        isAutoUsername,
+        normalizedUsername,
+        source: 'email',
+      });
+      if (!resolvedUsername.valid) {
+        return reply.code(400).send({ error: resolvedUsername.error });
       }
+      normalizedUsername = resolvedUsername.username;
+      const { fallbackName } = resolvedUsername;
 
       // 密码哈希加密
       const passwordHash = await fastify.hashPassword(password);
 
-      // 昵称审核：审核开启且提供了自定义昵称时，注册先落 username，自定义昵称转入审核队列
+      // 昵称审核：审核开启且提供了自定义昵称时，注册先落默认昵称，自定义昵称转入审核队列
+      const trimmedName = typeof name === 'string' ? name.trim() : '';
       const nameModerated =
-        !!name && name !== normalizedUsername && (await fastify.moderation.isEnabled('user_name'));
-      const initialName = nameModerated ? normalizedUsername : name || normalizedUsername;
+        !!trimmedName &&
+        trimmedName !== fallbackName &&
+        (await fastify.moderation.isEnabled('user_name'));
+      const initialName = nameModerated ? fallbackName : trimmedName || fallbackName;
 
-      // 创建用户
-      const [newUser] = await db
-        .insert(users)
-        .values({
-          username: normalizedUsername,
-          email,
-          passwordHash,
-          name: initialName,
-          role: isFirstUser ? 'admin' : 'user', // 第一个用户设为管理员
-          isEmailVerified: false,
-          registrationIp: request.ip,
-          lastLoginIp: request.ip,
-        })
-        .returning();
+      // 创建用户（兜底并发场景下的邮箱/用户名唯一约束冲突）
+      let newUser;
+      try {
+        [newUser] = await db
+          .insert(users)
+          .values({
+            username: normalizedUsername,
+            email,
+            passwordHash,
+            name: initialName,
+            role: isFirstUser ? 'admin' : 'user', // 第一个用户设为管理员
+            isEmailVerified: false,
+            registrationIp: request.ip,
+            lastLoginIp: request.ip,
+          })
+          .returning();
+      } catch (err) {
+        const conflictMsg = getUserUniqueConflictMessage(err);
+        if (conflictMsg) {
+          return reply.code(400).send({ error: conflictMsg });
+        }
+        throw err;
+      }
 
       // 分配默认角色（用户-角色关联）
       await fastify.permission.assignDefaultRoleToUser(newUser.id, { isFirstUser });
 
-      // 自定义昵称转入审核（此前已确认审核开启）；昵称在通过前保持为 username。
+      // 自定义昵称转入审核（此前已确认审核开启）；昵称在通过前保持为默认昵称。
       // 非阻断：昵称转审失败不应导致已建号的注册流程报错（与下方邀请码处理一致）。
       if (nameModerated) {
         try {
@@ -233,13 +259,13 @@ export default async function registerRoute(fastify, options) {
             targetType: 'user_name',
             targetId: newUser.id,
             field: 'name',
-            value: name,
-            oldValue: normalizedUsername,
+            value: trimmedName,
+            oldValue: fallbackName,
             submittedBy: newUser.id,
             snapshot: {
               field: 'name',
-              old: normalizedUsername,
-              new: name,
+              old: fallbackName,
+              new: trimmedName,
               username: normalizedUsername,
               href: `/users/${normalizedUsername}`,
             },
@@ -272,7 +298,13 @@ export default async function registerRoute(fastify, options) {
       // 移除敏感数据
       delete newUser.passwordHash;
 
-      return { user: newUser, token };
+      return {
+        user: {
+          ...newUser,
+          needsUsernameSetup: needsUsernameSetup(newUser),
+        },
+        token,
+      };
     }
   );
 }

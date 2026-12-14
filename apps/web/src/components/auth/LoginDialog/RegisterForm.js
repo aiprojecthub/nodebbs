@@ -9,6 +9,7 @@ export function RegisterForm({
   error,
   isLoading,
   registrationMode,
+  requireUsername = true,
   invitationCodeStatus,
   onSubmit,
   onChange,
@@ -20,19 +21,21 @@ export function RegisterForm({
       <div className="grid gap-4 py-4">
         <FormMessage error={error} />
 
-        <div className="grid gap-2">
-          <Label htmlFor="username">用户名 *</Label>
-          <Input
-            id="username"
-            name="username"
-            type="text"
-            placeholder="3-20位，小写字母/数字/下划线"
-            value={formData.username}
-            onChange={onChange}
-            disabled={isLoading}
-            required
-          />
-        </div>
+        {requireUsername && (
+          <div className="grid gap-2">
+            <Label htmlFor="username">用户名 *</Label>
+            <Input
+              id="username"
+              name="username"
+              type="text"
+              placeholder="3-20位，小写字母/数字/下划线"
+              value={formData.username}
+              onChange={onChange}
+              disabled={isLoading}
+              required
+            />
+          </div>
+        )}
 
         <div className="grid gap-2">
           <Label htmlFor="name">昵称</Label>

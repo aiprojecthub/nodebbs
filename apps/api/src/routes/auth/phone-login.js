@@ -1,6 +1,8 @@
 import {
   userEnricher,
   generateAutoUsername,
+  generateDefaultDisplayName,
+  needsUsernameSetup,
   checkAutoRegistrationAllowed,
 } from '../../services/user/index.js';
 import db from '../../db/index.js';
@@ -86,6 +88,7 @@ export default async function phoneLoginRoute(fastify) {
             passwordHash: null,
             phone,
             isPhoneVerified: true,
+            name: generateDefaultDisplayName(username),
             role: 'user',
             registrationIp: request.ip,
           })
@@ -115,7 +118,15 @@ export default async function phoneLoginRoute(fastify) {
       // 移除敏感数据
       delete user.passwordHash;
 
-      return { user, token, isNewUser, needSetPassword };
+      return {
+        user: {
+          ...user,
+          needsUsernameSetup: needsUsernameSetup(user),
+        },
+        token,
+        isNewUser,
+        needSetPassword,
+      };
     }
   );
 }

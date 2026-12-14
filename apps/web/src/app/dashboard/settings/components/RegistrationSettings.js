@@ -7,6 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { SettingSection, SettingItem } from '@/components/common/SettingLayout';
 
 export function RegistrationSettings({ settings, handleChange, saving }) {
@@ -63,6 +64,22 @@ export function RegistrationSettings({ settings, handleChange, saving }) {
             </SelectContent>
           </Select>
         </SettingItem>
+
+        {settings.registration_require_username && (
+          <SettingItem
+            title="注册时要求填写用户名"
+            description={settings.registration_require_username.description}
+          >
+            <Switch
+              id="registration_require_username"
+              checked={settings.registration_require_username.value}
+              onCheckedChange={(checked) =>
+                handleChange('registration_require_username', checked)
+              }
+              disabled={saving}
+            />
+          </SettingItem>
+        )}
       </SettingSection>
     </div>
   );

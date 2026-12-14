@@ -163,10 +163,10 @@ export function ShopOrdersTable({ isAdmin = false }) {
             label: '用户',
             render: (val, row) => (
               <div className="text-xs space-y-0.5">
-                <div>买: {val || `#${row.buyerUserId || '-'}`}</div>
+                <div>买: {row.buyerName || val || `#${row.buyerUserId || '-'}`}</div>
                 {row.orderType === 'gift' && (
                   <div className="text-muted-foreground">
-                    收: {row.recipientUsername || `#${row.recipientUserId || '-'}`}
+                    收: {row.recipientName || row.recipientUsername || `#${row.recipientUserId || '-'}`}
                   </div>
                 )}
               </div>
@@ -183,8 +183,8 @@ export function ShopOrdersTable({ isAdmin = false }) {
               return (
                 <span className="text-xs text-muted-foreground">
                   {isReceiver
-                    ? `来自 ${row.buyerUsername || '好友'}`
-                    : `赠给 ${val || '好友'}`}
+                    ? `来自 ${row.buyerName || row.buyerUsername || '好友'}`
+                    : `赠给 ${row.recipientName || val || '好友'}`}
                 </span>
               );
             },

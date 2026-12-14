@@ -934,7 +934,7 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
       if (!receiver) throw shopErr('接收用户不存在', 404);
 
       const [sender] = await tx
-        .select({ username: users.username })
+        .select({ username: users.username, name: users.name })
         .from(users)
         .where(eq(users.id, senderId))
         .limit(1);
@@ -1009,8 +1009,8 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
             relatedUserId: receiverId,
             description:
               quantity > 1
-                ? `赠送给 ${receiver.username || '用户'}: ${item.name} ×${quantity}`
-                : `赠送给 ${receiver.username || '用户'}: ${item.name}`,
+                ? `赠送给 ${receiver.name || receiver.username || '用户'}: ${item.name} ×${quantity}`
+                : `赠送给 ${receiver.name || receiver.username || '用户'}: ${item.name}`,
             metadata: {
               orderNo,
               receiverId,
@@ -1039,6 +1039,7 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
       const giftMeta = JSON.stringify({
         fromUserId: senderId,
         fromUsername: sender?.username,
+        fromName: sender?.name || null,
         message,
         giftedAt: now.toISOString(),
       });
@@ -1549,7 +1550,7 @@ export async function fulfillOrder(orderNo, { tx = null, paymentOrderNo = null, 
     if (order.orderType === 'gift') {
       const [sender] = order.buyerUserId
         ? await trx
-            .select({ username: users.username })
+            .select({ username: users.username, name: users.name })
             .from(users)
             .where(eq(users.id, order.buyerUserId))
             .limit(1)
@@ -1557,6 +1558,7 @@ export async function fulfillOrder(orderNo, { tx = null, paymentOrderNo = null, 
       giftMeta = JSON.stringify({
         fromUserId: order.buyerUserId,
         fromUsername: sender?.username || null,
+        fromName: sender?.name || null,
         message: order.giftMessage || null,
         giftedAt: now.toISOString(),
       });
