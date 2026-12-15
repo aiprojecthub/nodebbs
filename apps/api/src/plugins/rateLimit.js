@@ -12,9 +12,12 @@ async function rateLimitPlugin(fastify, opts) {
     }
   });
 
-  // 注册 @fastify/rate-limit 插件
+  // 注册 @fastify/rate-limit 插件（接入 Redis 支撑多实例，并开启 skipOnError 防止 Redis 抖动误杀正常流量）
   await fastify.register(rateLimit, {
     global: true,
+    redis: fastify.redis || undefined,
+    nameSpace: 'rl:global:',
+    skipOnError: true,
     allowList: async (request) => {
       try {
         const enabled = await fastify.settings.get('rate_limit_enabled', true);
@@ -80,5 +83,5 @@ async function rateLimitPlugin(fastify, opts) {
 
 export default fp(rateLimitPlugin, {
   name: 'rate-limit',
-  dependencies: ['settings', 'auth'],
+  dependencies: ['settings', 'auth', 'redis'],
 });

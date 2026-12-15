@@ -45,26 +45,6 @@ function filterSettingsByRole(settings, userRole) {
   return filtered;
 }
 
-/**
- * 将字符串配置值转换为对应的类型
- */
-function parseSettingValue(value, valueType) {
-  if (valueType === 'boolean') {
-    return value === 'true';
-  }
-  if (valueType === 'number') {
-    return parseFloat(value);
-  }
-  if (valueType === 'json') {
-    try {
-      return JSON.parse(value);
-    } catch (error) {
-      return value;
-    }
-  }
-  return value;
-}
-
 export default async function settingsRoutes(fastify) {
   // 获取所有系统配置（根据用户角色过滤）
   fastify.get(
@@ -78,32 +58,7 @@ export default async function settingsRoutes(fastify) {
     },
     async (request, reply) => {
       try {
-        const settings = await db
-          .select({
-            key: systemSettings.key,
-            value: systemSettings.value,
-            valueType: systemSettings.valueType,
-            description: systemSettings.description,
-          })
-          .from(systemSettings);
-
-        // 以 SETTING_KEYS 默认值为基底，再用数据库记录覆盖（确保新增配置项无需手动 seed 即可展示）
-        const formattedSettings = Object.values(SETTING_KEYS).reduce((acc, config) => {
-          acc[config.key] = {
-            value: parseSettingValue(config.defaultValue, config.valueType),
-            valueType: config.valueType,
-            description: config.description,
-          };
-          return acc;
-        }, {});
-
-        for (const setting of settings) {
-          formattedSettings[setting.key] = {
-            value: parseSettingValue(setting.value, setting.valueType),
-            valueType: setting.valueType,
-            description: setting.description,
-          };
-        }
+        const formattedSettings = await fastify.settings.getDetailedSettings();
 
         // 根据用户角色过滤设置
         const userRole = request.user?.role || null;
@@ -153,28 +108,14 @@ export default async function settingsRoutes(fastify) {
           return reply.code(403).send({ error: '无权访问此配置项' });
         }
 
-        const [setting] = await db
-          .select()
-          .from(systemSettings)
-          .where(eq(systemSettings.key, key))
-          .limit(1);
-
-        if (!setting) {
-          return {
-            key: settingConfig.key,
-            value: parseSettingValue(settingConfig.defaultValue, settingConfig.valueType),
-            valueType: settingConfig.valueType,
-            description: settingConfig.description,
-          };
-        }
-
-        const value = parseSettingValue(setting.value, setting.valueType);
+        const detailedSettings = await fastify.settings.getDetailedSettings();
+        const entry = detailedSettings[key];
 
         return {
-          key: setting.key,
-          value,
-          valueType: setting.valueType,
-          description: setting.description,
+          key,
+          value: entry.value,
+          valueType: entry.valueType,
+          description: entry.description,
         };
       } catch (error) {
         fastify.log.error(error, 'Error fetching setting');

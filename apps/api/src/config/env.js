@@ -56,6 +56,11 @@ const env = {
   // 数据库
   db: {
     url: getRequiredEnv('DATABASE_URL'),
+    poolMax: Math.max(5, Math.min(200, parseInt(getEnv('DB_POOL_MAX', '25'), 10) || 25)),
+    connectionTimeoutMs: Math.max(
+      1000,
+      parseInt(getEnv('DB_CONNECTION_TIMEOUT_MS', '5000'), 10) || 5000
+    ),
   },
 
   // Redis

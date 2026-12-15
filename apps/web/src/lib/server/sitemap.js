@@ -1,5 +1,6 @@
 import { headers } from 'next/headers';
 import { getApiBaseUrl } from '../api-url';
+import { extractClientIp } from '../client-ip';
 import { getSiteInfo } from './layout';
 
 const SHARD_CHUNK = 10000;
@@ -24,8 +25,19 @@ export async function getPublicBaseUrl() {
 // ---- 匿名（不带 cookie）调用 API，强制 guest 视角 ----
 async function sitemapApi(endpoint) {
   try {
+    const fetchHeaders = { 'Content-Type': 'application/json' };
+    try {
+      const reqHeaders = await headers();
+      const forwardedFor = extractClientIp(reqHeaders);
+      if (forwardedFor) {
+        fetchHeaders['X-Forwarded-For'] = forwardedFor;
+      }
+    } catch {
+      // 非请求上下文忽略
+    }
+
     const res = await fetch(`${getApiBaseUrl()}${endpoint}`, {
-      headers: { 'Content-Type': 'application/json' },
+      headers: fetchHeaders,
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return null;

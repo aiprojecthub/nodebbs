@@ -1,8 +1,10 @@
 import db from '../db/index.js';
 import { systemSettings } from '../db/schema.js';
+import { SETTING_KEYS } from '../config/systemSettings.js';
 
-// 全量缓存 - 一次查询加载所有设置，避免逐 key 查询
+// 全量缓存 - 一次查询加载所有设置，避免逐 key 查询或路由层重复查库
 let allCache = null; // { [key]: value }
+let detailedCache = null; // { [key]: { value, valueType, description } }
 let cacheTimestamp = 0;
 const CACHE_TTL = 60000; // 1分钟缓存
 
@@ -27,16 +29,17 @@ function parseSettingValue(settingValue, valueType, key) {
   return value;
 }
 
-// 防止并发请求重复加载
+// 防止并发请求重复加载，并通过 cacheEpoch 避免 clearSettingsCache 后在途查询把旧配置回写进缓存
 let loadingPromise = null;
+let cacheEpoch = 0;
 
 /**
- * 加载全部设置到缓存
+ * 加载全部设置到缓存（同时构建值映射与含元数据的完整配置映射）
  */
-async function loadAllSettings() {
+async function loadSettingsSnapshot() {
   const now = Date.now();
-  if (allCache && now - cacheTimestamp < CACHE_TTL) {
-    return allCache;
+  if (allCache && detailedCache && now - cacheTimestamp < CACHE_TTL) {
+    return { all: allCache, detailed: detailedCache };
   }
 
   // 避免缓存失效瞬间多个并发请求同时查库
@@ -44,20 +47,54 @@ async function loadAllSettings() {
     return loadingPromise;
   }
 
-  loadingPromise = (async () => {
-    const settings = await db.select().from(systemSettings);
-    allCache = settings.reduce((acc, setting) => {
-      acc[setting.key] = parseSettingValue(setting.value, setting.valueType, setting.key);
+  const startEpoch = cacheEpoch;
+  const currentPromise = (async () => {
+    const settings = await db
+      .select({
+        key: systemSettings.key,
+        value: systemSettings.value,
+        valueType: systemSettings.valueType,
+        description: systemSettings.description,
+      })
+      .from(systemSettings);
+
+    const nextAll = {};
+    const nextDetailed = Object.values(SETTING_KEYS).reduce((acc, config) => {
+      acc[config.key] = {
+        value: parseSettingValue(config.defaultValue, config.valueType, config.key),
+        valueType: config.valueType,
+        description: config.description,
+      };
       return acc;
     }, {});
-    cacheTimestamp = Date.now();
-    return allCache;
+
+    for (const setting of settings) {
+      const parsed = parseSettingValue(setting.value, setting.valueType, setting.key);
+      nextAll[setting.key] = parsed;
+      nextDetailed[setting.key] = {
+        value: parsed,
+        valueType: setting.valueType,
+        description: setting.description,
+      };
+    }
+
+    // 仅在加载期间未发生 clearSettingsCache 时回写缓存，防止旧配置覆盖新值
+    if (cacheEpoch === startEpoch) {
+      allCache = nextAll;
+      detailedCache = nextDetailed;
+      cacheTimestamp = Date.now();
+    }
+
+    return { all: nextAll, detailed: nextDetailed };
   })();
 
+  loadingPromise = currentPromise;
   try {
-    return await loadingPromise;
+    return await currentPromise;
   } finally {
-    loadingPromise = null;
+    if (loadingPromise === currentPromise) {
+      loadingPromise = null;
+    }
   }
 }
 
@@ -69,7 +106,7 @@ async function loadAllSettings() {
  */
 export async function getSetting(key, defaultValue = null) {
   try {
-    const all = await loadAllSettings();
+    const { all } = await loadSettingsSnapshot();
     return key in all ? all[key] : defaultValue;
   } catch (error) {
     // 表不存在时（数据库未初始化），静默返回默认值
@@ -85,7 +122,10 @@ export async function getSetting(key, defaultValue = null) {
  * 清除配置缓存
  */
 export function clearSettingsCache() {
+  cacheEpoch += 1;
   allCache = null;
+  detailedCache = null;
+  loadingPromise = null;
   cacheTimestamp = 0;
 }
 
@@ -95,14 +135,24 @@ export function clearSettingsCache() {
 export const getSettingValue = getSetting;
 
 /**
- * 获取所有系统配置
+ * 获取所有系统配置（key -> value）
  * @returns {Promise<Object>} 所有配置
  */
 export async function getAllSettings() {
   try {
-    return await loadAllSettings();
+    const { all } = await loadSettingsSnapshot();
+    return all;
   } catch (error) {
     console.error('[设置] 获取所有配置项失败:', error);
     return {};
   }
+}
+
+/**
+ * 获取含元数据的所有系统配置（以 SETTING_KEYS 默认值为基底，叠加数据库配置）
+ * @returns {Promise<Record<string, { value: any, valueType: string, description: string }>>}
+ */
+export async function getDetailedSettings() {
+  const { detailed } = await loadSettingsSnapshot();
+  return detailed;
 }

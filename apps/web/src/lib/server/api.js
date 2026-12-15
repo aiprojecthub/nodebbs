@@ -1,6 +1,7 @@
 // SSR请求专用
-import { cookies } from 'next/headers';
+import { cookies, headers as nextHeaders } from 'next/headers';
 import { getApiBaseUrl } from '../api-url';
+import { extractClientIp } from '../client-ip';
 import { encodeRateLimitDigest } from '../rate-limit-error';
 
 // 默认超时时间（毫秒）
@@ -20,6 +21,19 @@ export const request = async (endpoint, options = {}) => {
   if (token) {
     // headers['Authorization'] = `Bearer ${token}`;
     headers['Cookie'] = `auth_token=${token}`;
+  }
+
+  // 透传访问者真实客户端 IP，避免所有 SSR 请求共享 Web 容器内网 IP 触发全局限流
+  if (!headers['X-Forwarded-For'] && !headers['x-forwarded-for']) {
+    try {
+      const reqHeaders = await nextHeaders();
+      const forwardedFor = extractClientIp(reqHeaders);
+      if (forwardedFor) {
+        headers['X-Forwarded-For'] = forwardedFor;
+      }
+    } catch {
+      // 非请求上下文（如静态构建阶段）忽略
+    }
   }
 
   // 设置超时控制器
