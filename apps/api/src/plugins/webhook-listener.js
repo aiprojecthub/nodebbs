@@ -51,12 +51,16 @@ async function webhookListenerPlugin(fastify, options) {
    */
   const allEvents = Object.values(EVENTS);
   allEvents.forEach((event) => {
-    fastify.eventBus.on(event, async (payload) => {
-      // 异步发送，不阻塞主流程
-      sendWebhook(event, payload).catch((error) => {
-        fastify.log.error(error, `[Webhook] 处理事件 ${event} 时出错`);
-      });
-    });
+    fastify.eventBus.on(
+      event,
+      async (payload) => {
+        // 异步发送，不阻塞主流程
+        sendWebhook(event, payload).catch((error) => {
+          fastify.log.error(error, `[Webhook] 处理事件 ${event} 时出错`);
+        });
+      },
+      { source: 'webhook' },
+    );
   });
 
   fastify.log.info('[Webhook] 监听器已注册');

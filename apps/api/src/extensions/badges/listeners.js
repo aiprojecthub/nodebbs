@@ -51,12 +51,16 @@ export function registerBadgeListeners(fastify) {
     return;
   }
 
-  fastify.eventBus.on(EVENTS.USER_CHECKIN, (payload) => {
-    const userId = payload?.userId || payload?.user?.id;
-    if (userId) {
-      triggerBadgeCheck(fastify, userId, { metricTypes: ['checkin_streak', 'registration_days'] });
-    }
-  });
+  fastify.eventBus.on(
+    EVENTS.USER_CHECKIN,
+    (payload) => {
+      const userId = payload?.userId || payload?.user?.id;
+      if (userId) {
+        triggerBadgeCheck(fastify, userId, { metricTypes: ['checkin_streak', 'registration_days'] });
+      }
+    },
+    { source: 'badges' },
+  );
 
   fastify.log.info('[勋章] 事件监听器已注册');
 }

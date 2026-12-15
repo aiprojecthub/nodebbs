@@ -80,14 +80,18 @@ async function shopPlugin(fastify, options) {
 
   // 监听勋章删除事件，自动软下架关联的勋章商品（消除 badges -> shop 反向依赖）
   if (fastify.eventBus) {
-    fastify.eventBus.on(EVENTS.BADGE_DELETED, async ({ badgeId }) => {
-      if (!badgeId) return;
-      try {
-        await disableItemsByBadgeId(badgeId);
-      } catch (error) {
-        fastify.log.error(error, `[商城] 勋章 ${badgeId} 删除后自动下架关联商品失败`);
-      }
-    });
+    fastify.eventBus.on(
+      EVENTS.BADGE_DELETED,
+      async ({ badgeId }) => {
+        if (!badgeId) return;
+        try {
+          await disableItemsByBadgeId(badgeId);
+        } catch (error) {
+          fastify.log.error(error, `[商城] 勋章 ${badgeId} 删除后自动下架关联商品失败`);
+        }
+      },
+      { source: 'shop' },
+    );
   }
 
   // 若支付扩展已启用，自动对接 'shop_order' 法币直购履约/关单/退款闭环
