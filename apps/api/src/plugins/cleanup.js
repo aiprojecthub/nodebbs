@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin';
 import db from '../db/index.js';
-import { qrLoginRequests, users, oplogs } from '../db/schema.js';
+import { qrLoginRequests, users, oplogs, messageLogs } from '../db/schema.js';
+import { cleanupExpiredCodes } from '../services/verificationService.js';
 import { and, eq, lt, sql } from 'drizzle-orm';
 import { anonymizeUser } from '../services/user/index.js';
 import { EVENTS } from '../constants/events.js';
@@ -142,6 +143,22 @@ async function cleanupPlugin(fastify, options) {
       .delete(oplogs)
       .where(lt(oplogs.createdAt, threshold));
 
+    return result.rowCount || 0;
+  });
+
+  // 4.5 过期验证码自动清理
+  registerCleanupTask('expired-verifications', () => cleanupExpiredCodes());
+
+  // 4.6 过期消息投递日志自动清理（默认保留 30 天）
+  registerCleanupTask('expired-message-logs', async () => {
+    const retentionDays = await fastify.settings.get('message_log_retention_days', 30);
+    if (!retentionDays || retentionDays <= 0) {
+      return 0;
+    }
+    const threshold = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+    const result = await db
+      .delete(messageLogs)
+      .where(lt(messageLogs.createdAt, threshold));
     return result.rowCount || 0;
   });
 

@@ -5,8 +5,8 @@ import { normalizeEmail } from '../../utils/normalization.js';
 import {
   verifyCode,
   deleteVerificationCode,
-} from '../../plugins/message/utils/verificationCode.js';
-import { VerificationCodeType } from '../../plugins/message/config/verificationCode.js';
+} from '../../services/verificationService.js';
+import { VerificationCodeType } from '../../constants/verificationCode.js';
 
 export default async function passwordRoute(fastify, options) {
   // 使用验证码重置密码

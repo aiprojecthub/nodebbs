@@ -21,7 +21,7 @@ export const MESSAGE_PROVIDERS = [
     displayOrder: 1,
     config: JSON.stringify({
       smtpHost: null,
-      smtpPort: 587,
+      smtpPort: 465,
       smtpSecure: true,
       smtpUser: null,
       smtpPassword: null,

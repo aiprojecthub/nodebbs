@@ -12,7 +12,7 @@ import { normalizePhone, isPhoneNumber } from '../../utils/normalization.js';
 import {
   verifyCode,
   deleteVerificationCode,
-} from '../../plugins/message/utils/verificationCode.js';
+} from '../../services/verificationService.js';
 
 export default async function phoneLoginRoute(fastify) {
   // 手机号验证码登录（用户不存在则自动注册）

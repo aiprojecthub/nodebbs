@@ -11,8 +11,8 @@ import {
 } from '../../services/user/index.js';
 import { validateUsername, parseReservedUsernames } from '../../utils/validateUsername.js';
 import { normalizeEmail, normalizeUsername, normalizePhone, isPhoneNumber, isEmailAddress } from '../../utils/normalization.js';
-import { VerificationCodeType } from '../../plugins/message/config/verificationCode.js';
-import { verifyCode, deleteVerificationCode } from '../../plugins/message/utils/verificationCode.js';
+import { VerificationCodeType } from '../../constants/verificationCode.js';
+import { verifyCode, deleteVerificationCode } from '../../services/verificationService.js';
 
 import { EVENTS } from '../../constants/events.js';
 

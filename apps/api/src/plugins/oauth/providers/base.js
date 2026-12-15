@@ -2,9 +2,11 @@
  * BaseOAuthProvider - 所有 OAuth 提供商的基类
  * 定义统一的 OAuth 流程接口、自描述元数据规范与公共协议工具
  */
-import net from 'net';
 import { isDev } from '../../../config/env.js';
 import { OAuthError, OAuthErrorCode } from '../errors.js';
+import { isValidExternalHttpUrl } from '../../../utils/urlValidation.js';
+
+export { isValidExternalHttpUrl };
 
 /**
  * 基础元数据默认值
@@ -42,81 +44,6 @@ export const TOKEN_AUTH_METHOD_FIELD = {
     { value: 'basic', label: 'HTTP Basic Auth (client_secret_basic)' },
   ],
 };
-
-/**
- * 判断 IPv4 地址是否属于私网、环回、链路本地（云元数据）或未指定段
- */
-function isPrivateIpv4(ip) {
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
-    return true;
-  }
-  const [a, b] = parts;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true; // 链路本地 / 云元数据 169.254.169.254
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  if (a >= 224) return true; // 组播/保留
-  return false;
-}
-
-/**
- * 判断主机名是否为内网/本机/云元数据危险地址（防 SSRF）
- */
-function isBlockedHost(hostname) {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return true;
-
-  // 本地与常见云元数据主机名
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host === 'metadata.google.internal'
-  ) {
-    return true;
-  }
-
-  const ipVersion = net.isIP(host);
-  if (ipVersion === 4) {
-    return isPrivateIpv4(host);
-  }
-  if (ipVersion === 6) {
-    if (host === '::1' || host === '::') return true;
-    // IPv4 映射 IPv6（如 ::ffff:169.254.169.254）
-    if (host.startsWith('::ffff:')) {
-      const mapped = host.slice('::ffff:'.length);
-      if (net.isIP(mapped) === 4) return isPrivateIpv4(mapped);
-      return true;
-    }
-    // 唯一本地地址 fc00::/7 与链路本地 fe80::/10
-    if (/^(fc|fd|fe[89ab])/i.test(host)) return true;
-  }
-
-  return false;
-}
-
-/**
- * 校验外部 HTTP(S) 端点 URL 合法性（防 javascript: XSS 与 SSRF）
- * 生产环境强制拒绝私网/环回/云元数据地址；开发环境允许 localhost 便于对接本地 IdP 调试。
- */
-export function isValidExternalHttpUrl(value) {
-  if (typeof value !== 'string' || !value.trim()) return false;
-  try {
-    const parsed = new URL(value.trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return false;
-    }
-    if (!isDev && isBlockedHost(parsed.hostname)) {
-      return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * 解析可选 JSON 字段映射配置

@@ -7,11 +7,11 @@ import {
   verifyCode,
   deleteVerificationCode,
   validateVerificationRequest,
-} from '../../plugins/message/utils/verificationCode.js';
+} from '../../services/verificationService.js';
 import {
   VerificationCodeType,
   VerificationChannel,
-} from '../../plugins/message/config/verificationCode.js';
+} from '../../constants/verificationCode.js';
 import { isDev } from '../../config/env.js';
 
 export default async function verificationRoute(fastify, options) {
@@ -218,11 +218,23 @@ export default async function verificationRoute(fastify, options) {
           user?.id || request.user?.id
         );
 
-        // 根据配置的渠道发送验证码
+        // 根据配置的渠道同步发送验证码（wait: true），确保发送失败时准确报错并回滚记录
         try {
-          await fastify.message.send(type, {
+          await fastify.message.send({
+            channel: config.channel,
             to: identifier,
-            data: { code },
+            template: config.template,
+            data: {
+              code,
+              type: config.description,
+              expiryMinutes: config.expiryMinutes,
+              identifier,
+            },
+            wait: true,
+            meta: {
+              scene: type,
+              userId: user?.id || request.user?.id || null,
+            },
           });
 
           fastify.log.info(
@@ -230,8 +242,14 @@ export default async function verificationRoute(fastify, options) {
           );
         } catch (error) {
           fastify.log.error(`[发送验证码] 发送失败: ${error.message}`);
-          // 开发环境下，在日志中显示验证码
-          if (isDev) {
+          // 生产环境发送失败时回滚刚写入的验证码记录，避免用户被频控误锁；开发环境保留记录便于看日志联调
+          if (!isDev) {
+            try {
+              await deleteVerificationCode(identifier, type);
+            } catch (rollbackErr) {
+              fastify.log.warn(rollbackErr, '[发送验证码] 回滚失败的验证码记录出错');
+            }
+          } else {
             fastify.log.info(
               `[发送验证码] 验证码: ${code}, 过期时间: ${expiresAt}`
             );

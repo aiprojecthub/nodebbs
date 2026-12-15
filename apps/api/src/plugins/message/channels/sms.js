@@ -1,68 +1,72 @@
 /**
  * SMS 渠道实现
- * 负责短信发送的统一入口
+ * 负责短信逻辑模板解析、必需参数校验与提供商驱动调度。
  */
-
 import { BaseChannel } from './base.js';
-import { eq, and } from 'drizzle-orm';
-import db from '../../../db/index.js';
-import { messageProviders } from '../schema.js';
-import { smsProviderSenders } from '../providers/sms/index.js';
-import { getSmsTemplate } from '../templates/sms/index.js';
+import {
+  getSmsProviderClass,
+  registerSmsProvider,
+} from '../providers/sms/index.js';
+import {
+  getSmsTemplate,
+  listSmsTemplates,
+  registerSmsTemplate,
+} from '../templates/sms/index.js';
 import { isDev } from '../../../config/env.js';
 import { MessageError, MessageErrorCode } from '../errors.js';
 
 export class SmsChannel extends BaseChannel {
   constructor(fastify) {
-    super(fastify);
-    this.channelType = 'sms';
+    super(fastify, 'sms', '短信');
+  }
+
+  resolveProviderClass(providerName) {
+    return getSmsProviderClass(providerName);
+  }
+
+  registerProvider(providerName, ProviderClass) {
+    registerSmsProvider(providerName, ProviderClass);
+    this.driverInstances.delete(providerName);
+  }
+
+  registerTemplate(templateName, templateDef) {
+    registerSmsTemplate(templateName, templateDef);
   }
 
   /**
-   * 获取默认 SMS 提供商配置
+   * 在驱动元数据基础上附带当前全部已注册的短信逻辑模板定义，
+   * 供管理后台自动渲染模板映射表单与测试模板下拉框。
    */
-  async getDefaultProvider() {
-    const result = await db
-      .select()
-      .from(messageProviders)
-      .where(and(
-        eq(messageProviders.channel, this.channelType),
-        eq(messageProviders.isEnabled, true)
-      ))
-      .limit(1);
-
-    return this.parseConfig(result[0]);
-  }
-
-  /**
-   * 获取指定 SMS 提供商配置
-   */
-  async getProvider(name) {
-    const result = await db
-      .select()
-      .from(messageProviders)
-      .where(and(
-        eq(messageProviders.channel, this.channelType),
-        eq(messageProviders.provider, name)
-      ))
-      .limit(1);
-
-    return this.parseConfig(result[0]);
+  getProviderMetadata(providerName) {
+    const meta = super.getProviderMetadata(providerName);
+    if (!meta) return null;
+    return {
+      ...meta,
+      availableTemplates: listSmsTemplates(),
+    };
   }
 
   /**
    * 发送短信
-   * @param {object} options - 发送选项
+   * @param {object} options
    * @param {string} options.to - 收件人手机号
-   * @param {string} options.template - 模板名称（对应 VerificationCodeConfig 中的 template）
-   * @param {object} options.data - 模板数据（如 { code: '123456' }）
-   * @param {string} [options.provider] - 指定提供商
-   * @returns {Promise<{queued: boolean}>}
+   * @param {string} options.template - 已注册逻辑模板名（如 'SMS_LOGIN'）
+   * @param {object} [options.data] - 模板变量数据（如 { code: '123456' }）
+   * @param {string} [options.provider] - 指定提供商（可选，测试发送时使用）
+   * @param {boolean} [options.wait=true] - 是否同步等待发送结果
+   * @param {object} [options.meta] - 投递日志上下文 { scene?, userId? }
    */
-  async send(options) {
-    const { to, template, data, provider: providerName } = options;
+  async send(options = {}) {
+    const {
+      to,
+      template,
+      data = {},
+      provider: providerName,
+      wait = true,
+      meta = {},
+    } = options;
 
-    // ===== 验证必需参数 =====
+    // 1. 校验基础参数
     if (!to) {
       throw new MessageError(
         MessageErrorCode.MISSING_RECIPIENT,
@@ -76,31 +80,8 @@ export class SmsChannel extends BaseChannel {
       );
     }
 
-    // ===== 获取提供商配置 =====
-    let provider;
-    if (providerName) {
-      provider = await this.getProvider(providerName);
-    } else {
-      provider = await this.getDefaultProvider();
-    }
-
-    if (!provider) {
-      throw new MessageError(
-        MessageErrorCode.PROVIDER_NOT_CONFIGURED,
-        '短信服务未配置'
-      );
-    }
-    // 只在未显式指定 provider 时检查 isEnabled
-    if (!providerName && !provider.isEnabled) {
-      throw new MessageError(
-        MessageErrorCode.PROVIDER_DISABLED,
-        '短信服务未启用',
-        { provider: provider.provider }
-      );
-    }
-
-    // ===== 获取模板配置 =====
-    const templateConfig = getSmsTemplate(template, provider.provider);
+    // 2. 获取逻辑模板并校验必需参数
+    const templateConfig = getSmsTemplate(template);
     if (!templateConfig) {
       throw new MessageError(
         MessageErrorCode.TEMPLATE_NOT_FOUND,
@@ -109,16 +90,9 @@ export class SmsChannel extends BaseChannel {
       );
     }
 
-    // 从 provider 配置中获取真实的 templateCode/templateId
-    const templatesConfig = provider.config.templates || {};
-    const realTemplateId = templatesConfig[template] || 
-                          (provider.provider === 'tencent' ? templateConfig.templateId : templateConfig.templateCode);
-
-    if (realTemplateId === template) {
-       this.fastify.log.warn(`[短信] 模板 ${template} 未在提供商配置中映射真实 ID，尝试直接使用默认值`);
-    }
-
-    const missingParams = templateConfig.params.filter(param => data[param] === undefined || data[param] === null || data[param] === '');
+    const missingParams = (templateConfig.params || []).filter(
+      (param) => data[param] === undefined || data[param] === null || data[param] === ''
+    );
     if (missingParams.length > 0) {
       throw new MessageError(
         MessageErrorCode.MISSING_PARAMS,
@@ -127,63 +101,43 @@ export class SmsChannel extends BaseChannel {
       );
     }
 
-    if (isDev) {
-      this.fastify.log.info(`[短信发送] 手机号: ${to}, 数据: ${JSON.stringify(data)}, 模板: ${template} (${realTemplateId})`);
-    }
+    // 3. 解析并校验提供商配置
+    const { provider, driver } = await this.resolveActiveProvider(providerName);
 
-    const senderFn = smsProviderSenders[provider.provider];
-    if (!senderFn) {
-      throw new MessageError(
-        MessageErrorCode.UNSUPPORTED_PROVIDER,
-        `不支持的短信提供商: ${provider.provider}`,
-        { provider: provider.provider }
+    // 4. 解析该提供商映射的真实模板 ID
+    const templatesMap = provider.config.templates || {};
+    const realTemplateId = templatesMap[template] || template;
+
+    if (realTemplateId === template) {
+      this.fastify.log.warn(
+        `[短信] 提供商 ${provider.provider} 未配置模板 ${template} 的真实模板 ID，将使用逻辑名作为默认值`
       );
     }
 
-    const sendOptions = {
-      to,
-      templateCode: realTemplateId,
-      templateId: realTemplateId,
-      templateParams: this.buildTemplateParams(templateConfig, data, provider.provider),
-    };
-
-    const sendPromise = senderFn(provider.config, sendOptions)
-      .then((result) => {
-        this.fastify.log.info(`[短信发送成功] 手机号: ${to}, 模板: ${template}, MessageId: ${result.messageId || 'N/A'}`);
-        return result;
-      })
-      .catch((error) => {
-        this.fastify.log.error(`[短信发送失败] 手机号: ${to}, 模板: ${template}, 错误: ${error.message}`);
-        throw error;
-      });
-
-    if (options.wait) {
-      return await sendPromise;
+    if (isDev) {
+      this.fastify.log.debug(
+        `[短信发送] 手机号: ${to}, 提供商: ${provider.provider}, 模板: ${template} (${realTemplateId})`
+      );
     }
 
-    sendPromise.catch(() => {});
-
-    return { queued: true };
-  }
-
-  /**
-   * 根据提供商类型构建模板参数
-   * 阿里云使用对象格式，腾讯云使用数组格式
-   */
-  buildTemplateParams(templateConfig, data, providerType) {
-    if (providerType === 'tencent') {
-      // 腾讯云：参数为有序数组
-      return templateConfig.params.map(param => String(data[param] || ''));
-    } else {
-      // 阿里云：参数为对象
-      const params = {};
-      templateConfig.params.forEach(param => {
-        if (data[param] !== undefined) {
-          params[param] = String(data[param]);
-        }
-      });
-      return params;
-    }
+    // 5. 统一投递与日志记录（具体参数格式转换由各 Provider 驱动内部完成）
+    return this.executeSend({
+      provider,
+      driver,
+      payload: {
+        to,
+        templateId: realTemplateId,
+        templateConfig,
+        data,
+      },
+      logContext: {
+        recipient: to,
+        template,
+        subject: null,
+        scene: meta?.scene || null,
+        userId: meta?.userId ?? null,
+      },
+      wait,
+    });
   }
 }
-

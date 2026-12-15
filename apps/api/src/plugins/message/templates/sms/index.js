@@ -1,115 +1,100 @@
 /**
- * SMS 模板配置
- * 
- * 短信模板由云服务商管理，这里存储模板代码和参数映射。
- * 
- * ═══════════════════════════════════════════════════════════════
- * 双层配置说明
- * ═══════════════════════════════════════════════════════════════
- * 
- * 1. 本文件定义「逻辑模板名」和参数映射：
- *    - 模板名如 SMS_LOGIN、SMS_PASSWORD_RESET 是系统内部使用的标识符
- *    - params 定义模板需要的参数名称（如 code）
- *    - templateCode/templateId 是占位符，实际值需在数据库中配置
- * 
- * 2. 真实模板 ID 需在数据库 messageProviders.config.templates 中配置：
- *    {
- *      "templates": {
- *        "SMS_LOGIN": "SMS_987654321",
- *      }
- *    }
- * 
- * 3. 发送流程：
- *    - 业务代码使用逻辑模板名（如 SMS_LOGIN）
- *    - SmsChannel 根据提供商配置获取真实模板 ID
- *    - 如果未配置映射，将使用本文件中的默认值（会触发警告日志）
- * 
- * ═══════════════════════════════════════════════════════════════
- * 
- * 模板配置结构：
- * - templateCode: 阿里云模板代码（默认占位符）
- * - templateId: 腾讯云模板 ID（默认占位符）
- * - params: 模板参数名称列表（用于参数映射和校验）
- * - description: 模板描述
+ * SMS 逻辑模板注册表（与具体云厂商解耦）
+ *
+ * 1. 本文件定义系统逻辑模板名（如 SMS_LOGIN）及其必需参数列表（params）与中文描述；
+ * 2. 各云服务商（阿里云 TemplateCode / 腾讯云 TemplateId 等）的真实模板 ID 统一配置在
+ *    数据库 message_providers.config.templates 中；
+ * 3. 业务模块与扩展可通过 registerSmsTemplate() 动态注册自有短信模板，
+ *    管理后台会自动从接口元数据读取所有已注册模板并渲染映射输入框与测试下拉项。
  */
+import { MessageError, MessageErrorCode } from '../../errors.js';
+
+const smsTemplates = new Map([
+  [
+    'SMS_LOGIN',
+    {
+      name: 'SMS_LOGIN',
+      params: ['code'],
+      description: '登录验证码',
+      sampleData: { code: '123456' },
+    },
+  ],
+  [
+    'SMS_PASSWORD_RESET',
+    {
+      name: 'SMS_PASSWORD_RESET',
+      params: ['code'],
+      description: '密码重置验证码',
+      sampleData: { code: '123456' },
+    },
+  ],
+  [
+    'SMS_BIND',
+    {
+      name: 'SMS_BIND',
+      params: ['code'],
+      description: '绑定手机号验证码',
+      sampleData: { code: '123456' },
+    },
+  ],
+  [
+    'SMS_CHANGE',
+    {
+      name: 'SMS_CHANGE',
+      params: ['code'],
+      description: '更换手机号验证码',
+      sampleData: { code: '123456' },
+    },
+  ],
+]);
 
 /**
- * 阿里云短信模板配置
- * 需要在阿里云控制台申请并获取模板代码
+ * 注册或覆写短信逻辑模板
+ * @param {string} templateName
+ * @param {{ params: string[], description?: string, sampleData?: object }} definition
  */
-const aliyunTemplates = {
-  SMS_LOGIN: {
-    templateCode: 'SMS_LOGIN',
-    params: ['code'],
-    description: '登录验证码',
-  },
-  SMS_PASSWORD_RESET: {
-    templateCode: 'SMS_PASSWORD_RESET',
-    params: ['code'],
-    description: '密码重置验证码',
-  },
-  SMS_BIND: {
-    templateCode: 'SMS_BIND',
-    params: ['code'],
-    description: '绑定手机号验证码',
-  },
-  SMS_CHANGE: {
-    templateCode: 'SMS_CHANGE',
-    params: ['code'],
-    description: '更换手机号验证码',
-  },
-};
+export function registerSmsTemplate(templateName, definition) {
+  if (!templateName || !definition || !Array.isArray(definition.params)) {
+    throw new MessageError(
+      MessageErrorCode.INVALID_CONFIG,
+      '注册短信模板需要有效的模板名称与 params 参数列表'
+    );
+  }
+  smsTemplates.set(templateName, {
+    name: templateName,
+    params: definition.params,
+    description: definition.description || templateName,
+    sampleData: definition.sampleData || {},
+  });
+}
 
 /**
- * 腾讯云短信模板配置
- * 需要在腾讯云控制台申请并获取模板 ID
+ * 获取 SMS 模板定义
+ * @param {string} templateName
+ * @returns {{ name: string, params: string[], description: string, sampleData: object }|null}
  */
-const tencentTemplates = {
-  SMS_LOGIN: {
-    templateId: 'SMS_LOGIN',
-    params: ['code'],
-    description: '登录验证码',
-  },
-  SMS_PASSWORD_RESET: {
-    templateId: 'SMS_PASSWORD_RESET',
-    params: ['code'],
-    description: '密码重置验证码',
-  },
-  SMS_BIND: {
-    templateId: 'SMS_BIND',
-    params: ['code'],
-    description: '绑定手机号验证码',
-  },
-  SMS_CHANGE: {
-    templateId: 'SMS_CHANGE',
-    params: ['code'],
-    description: '更换手机号验证码',
-  },
-};
+export function getSmsTemplate(templateName) {
+  return smsTemplates.get(templateName) || null;
+}
 
 /**
- * 获取 SMS 模板配置
- * @param {string} templateName - 模板名称（对应 VerificationCodeConfig 中的 template）
- * @param {string} providerType - 提供商类型 ('aliyun' | 'tencent')
- * @returns {object|null} 模板配置
+ * 获取所有已注册的 SMS 模板定义列表（供管理后台渲染映射表单与测试选择器）
  */
-export function getSmsTemplate(templateName, providerType) {
-  const templates = providerType === 'tencent' ? tencentTemplates : aliyunTemplates;
-  return templates[templateName] || null;
+export function listSmsTemplates() {
+  return Array.from(smsTemplates.values());
 }
 
 /**
  * 获取所有可用的模板名称
- * @param {string} providerType - 提供商类型
+ * @returns {string[]}
  */
-export function getAvailableTemplates(providerType) {
-  const templates = providerType === 'tencent' ? tencentTemplates : aliyunTemplates;
-  return Object.keys(templates);
+export function getAvailableTemplates() {
+  return Array.from(smsTemplates.keys());
 }
 
 export default {
+  registerSmsTemplate,
   getSmsTemplate,
+  listSmsTemplates,
   getAvailableTemplates,
-  aliyunTemplates,
-  tencentTemplates,
 };

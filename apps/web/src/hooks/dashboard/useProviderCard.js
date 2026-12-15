@@ -59,7 +59,7 @@ export function useProviderCard({
       onUpdate(providerId, payload);
     } catch (error) {
       console.error(`Failed to update provider ${providerId}:`, error);
-      toast.error('保存配置失败');
+      toast.error(error?.message || '保存配置失败');
     } finally {
       setSaving(false);
     }
@@ -78,7 +78,7 @@ export function useProviderCard({
         onUpdate(providerId, payload);
       } catch (error) {
         console.error(`Failed to toggle provider ${providerId}:`, error);
-        toast.error('操作失败');
+        toast.error(error?.message || '操作失败');
       }
     },
     [providerId, provider.displayName, updateApiFn, onUpdate]
@@ -97,7 +97,7 @@ export function useProviderCard({
         }
       } catch (error) {
         console.error(`Failed to test provider ${providerId}:`, error);
-        toast.error('测试失败');
+        toast.error(error?.message || '测试失败');
       } finally {
         setTestingProvider(null);
       }

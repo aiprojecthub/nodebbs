@@ -687,51 +687,76 @@ export const oauthConfigApi = {
   },
 };
 
-// ============= 邮件服务配置 API =============
-export const emailConfigApi = {
-  // 获取邮件服务提供商配置
-  // 公开：只返回已启用的提供商
-  // 管理员：返回所有提供商（含完整配置）
-  async getProviders() {
-    return apiClient.get('/message-providers/email');
+// ============= 消息服务配置与投递日志 API =============
+export const messageConfigApi = {
+  // 公开：获取各渠道可用状态（不暴露底层具体服务商）
+  async getStatus() {
+    return apiClient.get('/message-providers/status');
   },
 
-  // 管理员：获取所有邮件服务配置（已合并到 getProviders）
-  async getAllProviders() {
-    return apiClient.get('/message-providers/email');
+  // 获取指定渠道的提供商列表（管理员返回脱敏配置 + 驱动元数据）
+  async getProviders(channel) {
+    return apiClient.get(`/message-providers/${channel}`);
   },
 
-  // 管理员：更新邮件服务配置
-  async updateProvider(provider, data) {
-    return apiClient.patch(`/message-providers/email/${provider}`, data);
+  // 管理员：更新指定渠道的提供商配置
+  async updateProvider(channel, provider, data) {
+    return apiClient.patch(`/message-providers/${channel}/${provider}`, data);
   },
 
-  // 管理员：测试邮件服务配置
-  async testProvider(provider, testEmail) {
-    return apiClient.post(`/message-providers/email/${provider}/test`, { testEmail });
+  // 管理员：测试指定渠道的提供商配置
+  async testProvider(channel, provider, payload = {}) {
+    return apiClient.post(`/message-providers/${channel}/${provider}/test`, payload);
+  },
+
+  // 管理员：分页查询消息投递日志
+  async getLogs(params = {}) {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '' && value !== 'all') {
+        query.set(key, String(value));
+      }
+    });
+    const qs = query.toString();
+    return apiClient.get(`/message-providers/logs${qs ? `?${qs}` : ''}`);
   },
 };
 
-// ============= 短信服务配置 API =============
-export const smsConfigApi = {
-  // 获取短信服务提供商配置
+// ============= 邮件服务配置 API（兼容别名）=============
+export const emailConfigApi = {
   async getProviders() {
-    return apiClient.get('/message-providers/sms');
+    return messageConfigApi.getProviders('email');
   },
 
-  // 管理员：获取所有短信服务配置
   async getAllProviders() {
-    return apiClient.get('/message-providers/sms');
+    return messageConfigApi.getProviders('email');
   },
 
-  // 管理员：更新短信服务配置
   async updateProvider(provider, data) {
-    return apiClient.patch(`/message-providers/sms/${provider}`, data);
+    return messageConfigApi.updateProvider('email', provider, data);
   },
 
-  // 管理员：测试短信服务配置
-  async testProvider(provider, testPhone) {
-    return apiClient.post(`/message-providers/sms/${provider}/test`, { testPhone });
+  async testProvider(provider, testEmail) {
+    return messageConfigApi.testProvider('email', provider, { testEmail });
+  },
+};
+
+// ============= 短信服务配置 API（兼容别名）=============
+export const smsConfigApi = {
+  async getProviders() {
+    return messageConfigApi.getProviders('sms');
+  },
+
+  async getAllProviders() {
+    return messageConfigApi.getProviders('sms');
+  },
+
+  async updateProvider(provider, data) {
+    return messageConfigApi.updateProvider('sms', provider, data);
+  },
+
+  async testProvider(provider, testPhone, template) {
+    return messageConfigApi.testProvider('sms', provider, { testPhone, template });
   },
 };
 

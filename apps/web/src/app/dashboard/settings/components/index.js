@@ -1,6 +1,6 @@
 export { GeneralSettings } from './GeneralSettings';
 export { OAuthSettings } from './OAuthProviderCard';
-export { EmailSettings } from './EmailProviderCard';
+export { EmailSettings, SmsSettings, MessageChannelSettings } from './MessageProviderCard';
 export { RateLimitSettings } from './RateLimitSettings';
 
 // Feature Settings 子组件
