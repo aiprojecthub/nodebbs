@@ -12,6 +12,11 @@ import {
   DEFAULT_SITE_THEME_CONFIG_JSON,
   validateSiteThemeConfig,
 } from '../utils/siteThemeConfig.js';
+import {
+  DEFAULT_SITE_ANALYTICS_CONFIG,
+  validateSiteAnalyticsConfig,
+  validateSiteAnalyticsScripts,
+} from '../utils/siteAnalytics.js';
 
 /**
  * 设置访问级别
@@ -26,6 +31,7 @@ export const ACCESS_LEVEL = {
  */
 export const CATEGORY_NAMES = {
   general: '通用设置',
+  analytics: '站点统计',
   appearance: '外观主题',
   features: '功能开关',
   user_settings: '用户设置',
@@ -72,13 +78,23 @@ export const SETTING_KEYS = {
     category: 'general',
     accessLevel: ACCESS_LEVEL.PUBLIC,
   },
+  SITE_ANALYTICS_CONFIG: {
+    key: 'site_analytics_config',
+    defaultValue: JSON.stringify(DEFAULT_SITE_ANALYTICS_CONFIG),
+    valueType: 'json',
+    description: '站点统计结构化配置（GA4、Umami、Plausible、Cloudflare、Clarity、百度统计及启用开关）',
+    category: 'analytics',
+    accessLevel: ACCESS_LEVEL.PUBLIC,
+    validate: validateSiteAnalyticsConfig,
+  },
   SITE_ANALYTICS_SCRIPTS: {
     key: 'site_analytics_scripts',
     defaultValue: '',
     valueType: 'string',
-    description: '自定义统计脚本（支持 Google Analytics、百度统计等，将被插入到页面中）',
-    category: 'general',
+    description: '受控高级统计代码（仅允许 <script>、<meta>、<link>、<noscript> 标签；仅在启用高级代码注入时加载）',
+    category: 'analytics',
     accessLevel: ACCESS_LEVEL.PUBLIC,
+    validate: validateSiteAnalyticsScripts,
   },
   SITE_LOGO: {
     key: 'site_logo',

@@ -14,6 +14,7 @@ import { useSettings } from '@/contexts/SettingsContext';
 import { toast } from 'sonner';
 import {
   Settings,
+  BarChart3,
   KeyRound,
   Shield,
   ShieldCheck,
@@ -31,6 +32,7 @@ import { Loading } from '@/components/common/Loading';
 
 // 导入所有重构后或原有的配置子组件
 import { GeneralSettings } from './components/GeneralSettings';
+import { AnalyticsSettings } from '@/app/dashboard/settings/components/AnalyticsSettings';
 import { RegistrationSettings } from './components/RegistrationSettings';
 import { SecuritySettings } from './components/SecuritySettings';
 import { ContentModerationSettings } from './components/ContentModerationSettings';
@@ -50,6 +52,7 @@ const navigationGroups = [
     group: '基础配置',
     items: [
       { id: 'general', label: '通用设置', icon: Settings, description: '站点名称、Logo 与 SEO' },
+      { id: 'analytics', label: '站点统计', icon: BarChart3, description: '主流统计平台接入、SPA 路由统计与受控高级脚本' },
     ]
   },
   {
@@ -172,6 +175,8 @@ function SystemSettingsContent() {
     switch (activeTab) {
       case 'general':
         return <GeneralSettings settings={settings} handleChange={handleChange} handleInputBlur={handleInputBlur} saving={saving} />;
+      case 'analytics':
+        return <AnalyticsSettings />;
       case 'registration':
         return <RegistrationSettings settings={settings} handleChange={handleChange} saving={saving} />;
       case 'user-management':

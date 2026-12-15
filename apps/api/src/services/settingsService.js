@@ -68,13 +68,36 @@ async function loadSettingsSnapshot() {
       return acc;
     }, {});
 
+    const dbKeys = new Set();
     for (const setting of settings) {
+      dbKeys.add(setting.key);
       const parsed = parseSettingValue(setting.value, setting.valueType, setting.key);
       nextAll[setting.key] = parsed;
       nextDetailed[setting.key] = {
         value: parsed,
         valueType: setting.valueType,
         description: setting.description,
+      };
+    }
+
+    // 兼容存量站点：若数据库已有非空 site_analytics_scripts 但尚未保存过 site_analytics_config，
+    // 自动在内存中启用 customScriptsEnabled，确保升级后存量统计脚本不中断；
+    // 一旦管理员在后台保存过 site_analytics_config，则完全以数据库值为准。
+    if (
+      !dbKeys.has('site_analytics_config') &&
+      typeof nextAll.site_analytics_scripts === 'string' &&
+      nextAll.site_analytics_scripts.trim() !== '' &&
+      nextDetailed.site_analytics_config?.value &&
+      typeof nextDetailed.site_analytics_config.value === 'object'
+    ) {
+      const compatConfig = {
+        ...nextDetailed.site_analytics_config.value,
+        customScriptsEnabled: true,
+      };
+      nextAll.site_analytics_config = compatConfig;
+      nextDetailed.site_analytics_config = {
+        ...nextDetailed.site_analytics_config,
+        value: compatConfig,
       };
     }
 

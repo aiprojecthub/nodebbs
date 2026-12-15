@@ -23,6 +23,7 @@ export const OPLOG_ACTIONS = {
   OAUTH_UNLINK: 'oauth_unlink',
   DELETE_REVISION: 'delete_revision',
   CLEAR_REVISIONS: 'clear_revisions',
+  SETTING_UPDATE: 'setting_update',
 };
 
 export const OPLOG_TARGET_TYPES = {
@@ -30,6 +31,7 @@ export const OPLOG_TARGET_TYPES = {
   POST: 'post',
   USER: 'user',
   REPORT: 'report',
+  SETTING: 'setting',
 };
 
 /** 所有合法 action 值集合，用于服务层验证 */

@@ -174,24 +174,7 @@ export function GeneralSettings({
         </div>
       </SettingSection>
 
-      <SettingSection title="高级代码注入" description="在页面头部和底部注入自定义代码和统计脚本">
-        {settings.site_analytics_scripts && (
-          <SettingItem
-            title="站点统计脚本"
-            description={settings.site_analytics_scripts.description || '支持 Google Analytics、百度统计等脚本，包含 <script> 标签的纯代码请自行包裹'}
-            layout="vertical"
-          >
-            <Textarea
-              id='site_analytics_scripts'
-              defaultValue={settings.site_analytics_scripts.value}
-              onBlur={(e) => handleInputBlur('site_analytics_scripts', e)}
-              disabled={saving}
-              className='w-full min-h-35 font-mono text-xs resize-y'
-              placeholder='<script>...</script>'
-            />
-          </SettingItem>
-        )}
-
+      <SettingSection title="页脚自定义代码" description="在站点前台页脚区域附加备案信息、赞助商徽章等 HTML 片段">
         {settings.site_footer_html && (
           <SettingItem
             title="页脚附加 HTML（备案信息等）"

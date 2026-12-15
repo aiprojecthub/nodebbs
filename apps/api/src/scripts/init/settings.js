@@ -68,14 +68,36 @@ export class SettingsSeeder extends BaseSeeder {
           skippedCount++;
         }
       } else {
+        // 兼容存量站点：非 reset 模式下初次 seed site_analytics_config 时，
+        // 若数据库已有非空 site_analytics_scripts，则自动保持 customScriptsEnabled: true
+        let insertValue = value;
+        if (!reset && key === 'site_analytics_config') {
+          const [legacyScripts] = await db
+            .select({ value: systemSettings.value })
+            .from(systemSettings)
+            .where(eq(systemSettings.key, 'site_analytics_scripts'))
+            .limit(1);
+          if (legacyScripts?.value && legacyScripts.value.trim() !== '') {
+            try {
+              const parsedDefault = JSON.parse(value);
+              insertValue = JSON.stringify({
+                ...parsedDefault,
+                customScriptsEnabled: true,
+              });
+            } catch {
+              // 忽略解析异常，回退默认值
+            }
+          }
+        }
+
         // 不存在则插入
         await db.insert(systemSettings).values({
           key,
-          value,
+          value: insertValue,
           valueType,
           description,
         });
-        this.logger.success(`添加配置: ${key} = ${value}`);
+        this.logger.success(`添加配置: ${key} = ${insertValue}`);
         addedCount++;
       }
     }

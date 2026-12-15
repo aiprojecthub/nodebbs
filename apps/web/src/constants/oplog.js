@@ -8,6 +8,7 @@ export const TARGET_TYPE_LABELS = {
   post: '回复',
   user: '用户',
   report: '举报',
+  setting: '系统配置',
 };
 
 /**
@@ -37,6 +38,7 @@ export const ACTION_VERB_LABELS = {
   anonymize: '匿名化',
   report_resolve: '处理',
   report_dismiss: '驳回',
+  setting_update: '修改',
 };
 
 /** 特殊动宾结构的操作描述（仍保留 targetInfo 展示） */
@@ -67,6 +69,7 @@ export const ACTION_COLORS = {
   oauth_unlink: 'text-yellow-600',
   delete_revision: 'text-red-600',
   clear_revisions: 'text-red-600',
+  setting_update: 'text-blue-600',
 };
 
 /** 筛选下拉选项 */
@@ -92,6 +95,7 @@ export const ACTION_FILTER_OPTIONS = [
   { value: 'oauth_unlink', label: '解绑三方账号' },
   { value: 'delete_revision', label: '删除编辑历史' },
   { value: 'clear_revisions', label: '清空编辑历史' },
+  { value: 'setting_update', label: '修改系统配置' },
 ];
 
 /**

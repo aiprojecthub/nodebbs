@@ -7,6 +7,14 @@ import {
   SETTINGS_MAP,
 } from '../../config/systemSettings.js';
 import { sendWebhookRequest } from '../../utils/webhook.js';
+import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '../../constants/oplog.js';
+
+// 高危/代码注入类系统配置：修改后写入操作日志以供审计追溯
+const AUDITED_SETTING_LABELS = {
+  site_analytics_config: '站点统计配置',
+  site_analytics_scripts: '站点统计自定义脚本',
+  site_footer_html: '页脚自定义 HTML',
+};
 
 /**
  * 检查用户是否有权限访问某个设置
@@ -246,6 +254,35 @@ export default async function settingsRoutes(fastify) {
 
         // 清除缓存
         fastify.settings.clearCache();
+
+        // 高危配置修改写入操作日志（失败不阻断配置保存）
+        if (AUDITED_SETTING_LABELS[key] && fastify.oplog) {
+          try {
+            const prevLen = typeof existing?.value === 'string' ? existing.value.length : 0;
+            const nextLen = typeof stringValue === 'string' ? stringValue.length : 0;
+            await fastify.oplog.add({
+              action: OPLOG_ACTIONS.SETTING_UPDATE,
+              targetType: OPLOG_TARGET_TYPES.SETTING,
+              targetId: updated.id,
+              moderatorId: request.user.id,
+              targetLabel: AUDITED_SETTING_LABELS[key],
+              ip: request.ip,
+              metadata: {
+                key,
+                previousLength: prevLen,
+                newLength: nextLen,
+                ...(valueType === 'json'
+                  ? {
+                      previousSummary: existing?.value ? existing.value.slice(0, 500) : null,
+                      newSummary: stringValue.slice(0, 500),
+                    }
+                  : {}),
+              },
+            });
+          } catch (oplogError) {
+            fastify.log.error(oplogError, `[settings] 记录配置变更审计日志失败: ${key}`);
+          }
+        }
 
         return {
           key: updated.key,
