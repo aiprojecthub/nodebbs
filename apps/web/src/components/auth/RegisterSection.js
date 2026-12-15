@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { useRegisterForm } from '@/hooks/auth/useRegisterForm';
 import { useOAuthProviders } from '@/hooks/auth/useOAuthProviders';
 import { RegisterForm } from '@/components/auth/LoginDialog/RegisterForm';
@@ -10,6 +11,7 @@ export function RegisterSection({ initialInvitationCode = '', onSuccess }) {
   const canUseOAuthRegister =
     !registerForm.settingsLoading && registerForm.registrationMode === 'open';
   const { oauthProviders } = useOAuthProviders({ enabled: canUseOAuthRegister });
+  const [oauthLoading, setOauthLoading] = useState(false);
 
   if (registerForm.registrationMode === 'closed') {
     return (
@@ -24,7 +26,7 @@ export function RegisterSection({ initialInvitationCode = '', onSuccess }) {
       <RegisterForm
         formData={registerForm.formData}
         error={registerForm.error}
-        isLoading={registerForm.isLoading}
+        isLoading={registerForm.isLoading || oauthLoading}
         registrationMode={registerForm.registrationMode}
         requireUsername={registerForm.requireUsername}
         invitationCodeStatus={registerForm.invitationCodeStatus}
@@ -37,8 +39,8 @@ export function RegisterSection({ initialInvitationCode = '', onSuccess }) {
         <OAuthSection
           providers={oauthProviders}
           isLogin={false}
-          isLoading={registerForm.isLoading}
-          setIsLoading={() => {}}
+          isLoading={registerForm.isLoading || oauthLoading}
+          setIsLoading={setOauthLoading}
           setError={registerForm.setError}
         />
       )}

@@ -40,7 +40,11 @@ export function UnlinkAccountDialog({ linkedAccounts }) {
     >
       <div className="space-y-4 py-2">
         <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/50 p-3">
-          <OAuthProviderIcon provider={unlinkTarget?.provider} className="h-5 w-5" />
+          <OAuthProviderIcon
+            provider={unlinkTarget?.provider}
+            iconUrl={unlinkTarget?.iconUrl}
+            className="h-5 w-5"
+          />
           <span className="text-sm font-medium text-card-foreground">
             {displayName}
           </span>

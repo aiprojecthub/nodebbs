@@ -2,85 +2,38 @@
  * 三方账号「关联 / 解绑」路由
  *
  * 与登录流程的关系：
- * - 登录流程走各 provider 自己的 /:provider/connect + /:provider/callback，
- *   回调最终调用 handleOAuthLogin —— 若该三方账号已属于他人，会直接签发**那个人**的
- *   token，把当前登录用户顶掉。因此关联流程必须完全独立，不能复用登录回调。
- * - 隔离手段是**独立的 state cookie**：关联流程写 `oauth_link_state_<provider>`，
- *   登录流程写 `oauth_state`。即便有人把关联流程拿到的 code/state 喂给登录回调，state 也对不上
- *   而被拒；反之亦然。隔离是结构性的，无需改动任何现有登录路由。
- *
- * 通用 :provider 路由，一份实现覆盖所有平台。
+ * - 统一使用 Redis 事务状态机（txStore）记录 action='link'、userId、PKCE、nonce 与同源绑定 Cookie，
+ *   结构性隔离登录态与关联态：关联 state 无法用于登录回调，反之亦然。
+ * - 是否支持关联完全由驱动元数据 provider.metadata.supportsLink 动态决定，无需硬编码白名单，
+ *   自定义 OIDC / OAuth 2.0 平台天然支持关联与解绑。
+ * - Apple 等 backend_form_post 平台：/link/connect 写入 Redis tx 与同源 Cookie 后，跨站回调签发 60 秒
+ *   一次性 ticket，最终由前端同源 POST /oauth/exchange 核验绑定 Cookie 与登录态后落库。
  */
 import db from '../../db/index.js';
 import { accounts, users } from '../../db/schema.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
-  generateLinkState,
-  isLinkState,
+  isWechatChannel,
   linkOAuthAccountForUser,
   unlinkOAuthAccount,
-  OAuthLinkError,
+  writeOAuthOplog,
 } from '../../services/oauthService.js';
-import { isProd } from '../../config/env.js';
+import { sendOAuthError } from '../../plugins/oauth/errors.js';
+import {
+  createOAuthTx,
+  consumeOAuthTx,
+  txCookieName,
+  getTxCookieOptions,
+  getTxClearCookieOptions,
+} from '../../plugins/oauth/txStore.js';
+import { getFrontendOrigin } from '../../utils/http-helpers.js';
 
-/**
- * 支持 Web 授权关联的提供商
- *
- * 排除项说明：
- * - apple：回调由 Apple 服务器 form_post 直连 API，跨站请求带不上登录态 cookie，
- *   需要额外的签名 cookie + 服务端重定向，单独一期实现。已关联的 Apple 仍可解绑。
- * - wechat_miniprogram：无 Web 授权 URL（getAuthorizationUrl 直接 throw）。
- */
-export const LINKABLE_PROVIDERS = ['github', 'google', 'wechat_open', 'wechat_mp'];
-
-/**
- * 关联流程的 state cookie 名（按平台隔离）
- *
- * 不能所有平台共用一个 cookie：用户先点 GitHub 关联、未完成又去点 Google 关联时，
- * 后者会把前者的 state 覆盖掉，回到 GitHub 授权页完成后报「关联请求已失效」。
- * 按平台分开存还顺带把 state 绑定到了平台，回调只认本平台签发的那一个。
- * provider 已由 LINKABLE_PROVIDERS 白名单校验过，可安全用于拼 cookie 名。
- */
-function linkStateCookie(provider) {
-  return `oauth_link_state_${provider}`;
-}
-
-const LINK_STATE_COOKIE_OPTIONS = {
-  path: '/',
-  httpOnly: true,
-  secure: isProd,
-  maxAge: 600,
-  sameSite: 'lax',
+const LINK_RATE_LIMIT = {
+  max: 30,
+  timeWindow: '1 minute',
 };
 
-/**
- * 将业务错误映射为 HTTP 响应，其余错误按 400 兜底并记录日志
- */
-function sendLinkError(fastify, reply, error, context) {
-  if (error instanceof OAuthLinkError) {
-    return reply
-      .code(error.statusCode)
-      .send({ error: error.message, code: error.code });
-  }
-  fastify.log.error(error, context);
-  return reply.code(400).send({ error: error.message || '操作失败' });
-}
-
-/**
- * 写审计日志：失败只记警告，不影响已完成的主流程
- *
- * 关联/解绑都是先落库再记日志，若让日志异常冒泡到 catch，
- * 用户会看到「失败」但数据其实已经改了。
- */
-async function writeOplog(fastify, payload) {
-  try {
-    await fastify.oplog.add(payload);
-  } catch (error) {
-    fastify.log.warn(error, `[OAuth] 写操作日志失败: ${payload.action}`);
-  }
-}
-
-export default async function oauthLinkRoutes(fastify, options) {
+export default async function oauthLinkRoutes(fastify) {
   /**
    * 发起关联：返回授权链接
    */
@@ -88,6 +41,7 @@ export default async function oauthLinkRoutes(fastify, options) {
     '/:provider/link/connect',
     {
       preHandler: [fastify.authenticate],
+      config: { rateLimit: LINK_RATE_LIMIT },
       schema: {
         tags: ['auth'],
         description: '获取三方账号关联授权链接（需登录）',
@@ -113,17 +67,20 @@ export default async function oauthLinkRoutes(fastify, options) {
       const { provider: providerName } = request.params;
       const userId = request.user.id;
 
-      if (!LINKABLE_PROVIDERS.includes(providerName)) {
-        return reply.code(400).send({ error: '该平台暂不支持关联' });
-      }
-
       try {
         const providerConfig = await fastify.oauth.getProviderConfig(providerName);
         if (!providerConfig || !providerConfig.isEnabled) {
           return reply.code(400).send({ error: '该平台未启用' });
         }
 
-        const provider = await fastify.oauth.getProvider(providerName);
+        const provider = await fastify.oauth.getProviderForConfig(providerConfig);
+        const { supportsLink, callbackMode, supportsPkce, supportsNonce } =
+          provider.metadata;
+
+        if (!supportsLink || callbackMode === 'direct_code') {
+          return reply.code(400).send({ error: '该平台暂不支持关联' });
+        }
+
         const validation = provider.validateConfig(providerConfig);
         if (!validation.valid) {
           return reply
@@ -131,12 +88,18 @@ export default async function oauthLinkRoutes(fastify, options) {
             .send({ error: `该平台配置不完整: ${validation.message}` });
         }
 
-        // 提前拦截：已关联同平台时不必跳一圈授权再失败
+        // 提前拦截：已关联同平台（含统一微信域 'wechat'）时不必跳一圈授权再失败
+        const checkProviders = isWechatChannel(providerName)
+          ? [providerName, 'wechat']
+          : [providerName];
         const [existing] = await db
           .select({ id: accounts.id })
           .from(accounts)
           .where(
-            and(eq(accounts.userId, userId), eq(accounts.provider, providerName))
+            and(
+              eq(accounts.userId, userId),
+              inArray(accounts.provider, checkProviders)
+            )
           )
           .limit(1);
 
@@ -147,34 +110,46 @@ export default async function oauthLinkRoutes(fastify, options) {
           });
         }
 
-        const state = generateLinkState();
+        const isCrossSiteCallback = callbackMode === 'backend_form_post';
+        const { state, codeChallenge, nonce, bindingToken, cookieName } =
+          await createOAuthTx(fastify.redis, {
+            action: 'link',
+            provider: providerName,
+            userId,
+            returnUrl: '/profile/settings',
+            frontendOrigin: isCrossSiteCallback ? getFrontendOrigin(request) : '',
+            usePkce: supportsPkce,
+            useNonce: supportsNonce,
+          });
+
         const authorizationUri = await provider.getAuthorizationUrl(
           providerConfig,
-          state
+          state,
+          { codeChallenge, nonce }
         );
 
-        reply.setCookie(
-          linkStateCookie(providerName),
-          state,
-          LINK_STATE_COOKIE_OPTIONS
-        );
+        // 统一写入 SameSite=Lax 同源绑定 Cookie（Apple 在同源 /oauth/exchange 二次核验）
+        reply.setCookie(cookieName, bindingToken, getTxCookieOptions(request));
 
         return { authorizationUri };
       } catch (error) {
-        return sendLinkError(fastify, reply, error, '[OAuth] 发起账号关联失败');
+        return sendOAuthError(fastify, reply, error, {
+          logContext: '[OAuth] 发起账号关联失败',
+          fallbackMessage: '操作失败，请稍后重试',
+        });
       }
     }
   );
 
   /**
-   * 关联回调：用 code 换取三方身份并写入 accounts
+   * 关联回调：用 code 换取三方身份并写入 accounts（前端 code 回调模式）
    */
   fastify.post(
     '/:provider/link/callback',
     {
       preHandler: [fastify.authenticate],
       // 账号安全类操作：被封禁用户仍可管理自己的登录方式
-      config: { skipBanCheck: true },
+      config: { skipBanCheck: true, rateLimit: LINK_RATE_LIMIT },
       schema: {
         tags: ['auth'],
         description: '三方账号关联回调（需登录）',
@@ -217,55 +192,67 @@ export default async function oauthLinkRoutes(fastify, options) {
       const { code, state } = request.body;
       const userId = request.user.id;
 
-      if (!LINKABLE_PROVIDERS.includes(providerName)) {
-        return reply.code(400).send({ error: '该平台暂不支持关联' });
-      }
-
-      // state 必须来自本次关联流程：既要与本平台的 cookie 一致，也要带关联流程前缀，
-      // 防止把登录流程的 state 拿来走关联通道
-      const cookieName = linkStateCookie(providerName);
-      const savedState = request.cookies[cookieName];
-      if (!state || !savedState || state !== savedState || !isLinkState(state)) {
-        return reply
-          .code(400)
-          .send({ error: '关联请求已失效，请重新发起关联' });
-      }
-      reply.clearCookie(cookieName, { path: '/' });
-
       try {
         const providerConfig = await fastify.oauth.getProviderConfig(providerName);
         if (!providerConfig || !providerConfig.isEnabled) {
           return reply.code(400).send({ error: '该平台未启用' });
         }
 
-        const provider = await fastify.oauth.getProvider(providerName);
-        const { providerAccountId, tokenData } = await provider.handleCallback(
-          providerConfig,
-          code
-        );
+        const provider = await fastify.oauth.getProviderForConfig(providerConfig);
+        if (!provider.metadata.supportsLink) {
+          return reply.code(400).send({ error: '该平台暂不支持关联' });
+        }
+
+        const cookieName = txCookieName(providerName);
+        const tx = await consumeOAuthTx(fastify.redis, {
+          state,
+          provider: providerName,
+          expectedAction: 'link',
+          cookieToken: request.cookies[cookieName],
+          requireCookie: true,
+        });
+        reply.clearCookie(cookieName, getTxClearCookieOptions());
+
+        if (tx.userId && tx.userId !== userId) {
+          return reply
+            .code(403)
+            .send({ error: '当前登录账号与发起关联的账号不一致，请重新发起关联' });
+        }
+
+        const {
+          identityProvider,
+          providerAccountId,
+          providerDisplayName,
+          tokenData,
+        } = await provider.handleCallback(providerConfig, code, {
+          codeVerifier: tx.codeVerifier,
+          nonce: tx.nonce,
+        });
+        const resolvedProvider = identityProvider || providerName;
 
         const { account, alreadyLinked } = await linkOAuthAccountForUser({
           userId,
-          provider: providerName,
+          provider: resolvedProvider,
           providerAccountId,
+          channel: providerName,
+          providerDisplayName,
           tokenData,
         });
 
         if (!alreadyLinked) {
-          // 关联已经落库，审计日志失败不能反过来把成功报成失败
-          await writeOplog(fastify, {
+          await writeOAuthOplog(fastify, {
             action: 'oauth_link',
             targetType: 'user',
             targetId: userId,
             moderatorId: userId,
-            newStatus: providerName,
-            metadata: { provider: providerName },
+            newStatus: resolvedProvider,
+            metadata: { provider: resolvedProvider, channel: providerName },
             ip: request.ip,
             targetLabel: request.user.username,
           });
 
           fastify.log.info(
-            `[OAuth] 用户 ${userId} 关联了 ${providerName} 账号`
+            `[OAuth] 用户 ${userId} 关联了 ${resolvedProvider} 账号 (通道: ${providerName})`
           );
         }
 
@@ -278,7 +265,10 @@ export default async function oauthLinkRoutes(fastify, options) {
           },
         };
       } catch (error) {
-        return sendLinkError(fastify, reply, error, '[OAuth] 账号关联失败');
+        return sendOAuthError(fastify, reply, error, {
+          logContext: '[OAuth] 账号关联失败',
+          fallbackMessage: '操作失败，请稍后重试',
+        });
       }
     }
   );
@@ -295,6 +285,7 @@ export default async function oauthLinkRoutes(fastify, options) {
       preHandler: [fastify.authenticate],
       // 刻意不加 skipBanCheck：解绑会「释放」三方身份，配合换邮箱即可用同一个
       // GitHub/微信身份注册新号，构成封禁规避。关联（link）不释放任何东西，故放行。
+      config: { rateLimit: LINK_RATE_LIMIT },
       schema: {
         tags: ['auth'],
         description: '解除三方账号关联',
@@ -362,8 +353,7 @@ export default async function oauthLinkRoutes(fastify, options) {
 
         await unlinkOAuthAccount(userId, providerName);
 
-        // 关联记录已删除，审计日志失败不能反过来把成功报成失败
-        await writeOplog(fastify, {
+        await writeOAuthOplog(fastify, {
           action: 'oauth_unlink',
           targetType: 'user',
           targetId: userId,
@@ -376,10 +366,12 @@ export default async function oauthLinkRoutes(fastify, options) {
 
         fastify.log.info(`[OAuth] 用户 ${userId} 解绑了 ${providerName} 账号`);
 
-        // 平台展示名由前端渲染，此处不回传 provider slug
         return { message: '已解除关联' };
       } catch (error) {
-        return sendLinkError(fastify, reply, error, '[OAuth] 账号解绑失败');
+        return sendOAuthError(fastify, reply, error, {
+          logContext: '[OAuth] 账号解绑失败',
+          fallbackMessage: '操作失败，请稍后重试',
+        });
       }
     }
   );

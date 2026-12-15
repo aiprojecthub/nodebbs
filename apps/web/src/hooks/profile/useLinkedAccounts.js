@@ -3,7 +3,11 @@
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { authApi } from '@/lib/api';
-import { useOAuthProviders } from '@/hooks/auth/useOAuthProviders';
+import {
+  useOAuthProviders,
+  useIsWechatBrowser,
+  isProviderAvailableInBrowser,
+} from '@/hooks/auth/useOAuthProviders';
 import { getProviderName } from '@/components/auth/OAuthProviderIcon';
 import { toast } from 'sonner';
 
@@ -50,34 +54,54 @@ export function useLinkedAccounts() {
     fetchAccounts();
   }, [fetchAccounts]);
 
+  const isWechatBrowser = useIsWechatBrowser();
+
   /**
    * 合并成渲染用的行：已启用平台 ∪ 已关联平台
    */
   const rows = useMemo(() => {
+    const WECHAT_CHANNELS = ['wechat_open', 'wechat_mp', 'wechat_miniprogram'];
     const linked = data?.accounts ?? [];
     const linkable = data?.linkableProviders ?? [];
     const linkedMap = new Map(linked.map((item) => [item.provider, item]));
+    const hasUnifiedWechat = linkedMap.has('wechat');
 
     const merged = new Map();
 
     for (const provider of enabledProviders) {
+      // 已通过 UnionID 归并关联为统一微信身份 'wechat' 时，不再重复渲染未关联的微信各分端行
+      if (
+        hasUnifiedWechat &&
+        WECHAT_CHANNELS.includes(provider.provider) &&
+        !linkedMap.has(provider.provider)
+      ) {
+        continue;
+      }
+
       merged.set(provider.provider, {
         provider: provider.provider,
         displayName: provider.displayName || getProviderName(provider.provider),
+        iconUrl: provider.iconUrl || null,
         displayOrder: provider.displayOrder ?? 0,
         isEnabled: true,
+        availableInCurrentBrowser: isProviderAvailableInBrowser(
+          provider,
+          isWechatBrowser
+        ),
         account: linkedMap.get(provider.provider) || null,
       });
     }
 
-    // 已关联但平台已停用（或已从启用列表移除）的，补进来以便解绑
+    // 已关联但不在启用列表中的（含平台停用、或统一微信身份域 'wechat'），补进来以便展示与解绑
     for (const account of linked) {
       if (merged.has(account.provider)) continue;
       merged.set(account.provider, {
         provider: account.provider,
         displayName: account.displayName || getProviderName(account.provider),
+        iconUrl: account.iconUrl || null,
         displayOrder: account.displayOrder ?? 999,
-        isEnabled: false,
+        isEnabled: account.isEnabled === true,
+        availableInCurrentBrowser: false,
         account,
       });
     }
@@ -85,14 +109,17 @@ export function useLinkedAccounts() {
     return Array.from(merged.values())
       .map((row) => ({
         ...row,
-        // 平台需同时「已启用」且「后端支持 Web 关联」才给关联入口
-        canLink: row.isEnabled && linkable.includes(row.provider),
+        // 平台需同时「已启用」「适用于当前端」且「后端支持关联」才给关联入口
+        canLink:
+          row.isEnabled &&
+          row.availableInCurrentBrowser &&
+          linkable.includes(row.provider),
         canUnlink: !!row.account && !!data?.canUnlink,
       }))
-      // 未关联且不可关联的平台（如 Apple）没有任何可操作项，不必占位
+      // 未关联且不可关联的平台没有任何可操作项，不必占位
       .filter((row) => row.account || row.canLink)
       .sort((a, b) => a.displayOrder - b.displayOrder);
-  }, [data, enabledProviders]);
+  }, [data, enabledProviders, isWechatBrowser]);
 
   /**
    * 发起关联：拿授权链接后整页跳转，回调落在 /auth/[provider]/callback

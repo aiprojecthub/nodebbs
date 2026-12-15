@@ -11,6 +11,8 @@ import chalk from 'chalk';
 export const OAUTH_PROVIDERS = [
   {
     provider: 'github',
+    type: 'github',
+    isBuiltin: true,
     isEnabled: false,
     displayName: 'GitHub',
     displayOrder: 1,
@@ -22,6 +24,8 @@ export const OAUTH_PROVIDERS = [
   },
   {
     provider: 'google',
+    type: 'google',
+    isBuiltin: true,
     isEnabled: false,
     displayName: 'Google',
     displayOrder: 2,
@@ -33,6 +37,8 @@ export const OAUTH_PROVIDERS = [
   },
   {
     provider: 'apple',
+    type: 'apple',
+    isBuiltin: true,
     isEnabled: false,
     displayName: 'Apple',
     displayOrder: 3,
@@ -45,6 +51,8 @@ export const OAUTH_PROVIDERS = [
   // 微信开放平台（Web 扫码登录）
   {
     provider: 'wechat_open',
+    type: 'wechat_open',
+    isBuiltin: true,
     isEnabled: false,
     displayName: '微信扫码',
     displayOrder: 4,
@@ -57,6 +65,8 @@ export const OAUTH_PROVIDERS = [
   // 微信公众号（H5 网页授权）
   {
     provider: 'wechat_mp',
+    type: 'wechat_mp',
+    isBuiltin: true,
     isEnabled: false,
     displayName: '微信公众号',
     displayOrder: 5,
@@ -69,6 +79,8 @@ export const OAUTH_PROVIDERS = [
   // 微信小程序
   {
     provider: 'wechat_miniprogram',
+    type: 'wechat_miniprogram',
+    isBuiltin: true,
     isEnabled: false,
     displayName: '微信小程序',
     displayOrder: 6,
@@ -113,6 +125,14 @@ export class OAuthSeeder extends BaseSeeder {
             .where(eq(oauthProviders.id, existing.id));
           updatedCount++;
           this.logger.success(`重置 OAuth 提供商: ${provider.displayName} (${provider.provider})`);
+        } else if (!existing.type || existing.type === 'custom') {
+          // 存量升级补齐 type 与 isBuiltin 字段，不覆盖管理员已填密钥
+          await db
+            .update(oauthProviders)
+            .set({ type: provider.type, isBuiltin: true })
+            .where(eq(oauthProviders.id, existing.id));
+          updatedCount++;
+          this.logger.success(`补齐 OAuth 驱动类型: ${provider.displayName} (${provider.provider})`);
         } else {
           // 默认模式：跳过
           skippedProviders.push(provider.displayName);
@@ -137,12 +157,12 @@ export class OAuthSeeder extends BaseSeeder {
     this.logger.header('OAuth 提供商配置');
 
     OAUTH_PROVIDERS.forEach((provider) => {
-      this.logger.item(`${chalk.bold(provider.displayName)} (${provider.provider})`, '🔐');
+      this.logger.item(`${chalk.bold(provider.displayName)} (${provider.provider} / type=${provider.type})`, '🔐');
       this.logger.detail(`默认状态: ${provider.isEnabled ? '启用' : '禁用'}`);
       this.logger.detail(`权限范围: ${provider.scope}`);
       this.logger.detail(`显示顺序: ${provider.displayOrder}`);
     });
-    
+
     this.logger.divider();
     this.logger.result(`Total: ${OAUTH_PROVIDERS.length} items`);
   }

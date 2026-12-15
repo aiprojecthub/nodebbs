@@ -2,7 +2,10 @@
  * 三方登录平台图标
  *
  * 登录入口与个人设置的「关联账号」卡片共用，避免 SVG 各处复制。
+ * 支持自定义 OIDC / OAuth 2.0 平台传入 iconUrl，未配置时回退通用钥匙图标。
  */
+import { KeyRound } from 'lucide-react';
+import { cn } from '@/lib/utils';
 
 // 微信图标（开放平台/公众号/小程序共用）
 function WechatIcon({ className }) {
@@ -13,11 +16,29 @@ function WechatIcon({ className }) {
   );
 }
 
+function isSafeIconUrl(url) {
+  return (
+    typeof url === 'string' &&
+    (/^(https?:\/\/|\/)/i.test(url.trim()))
+  );
+}
+
 /**
- * @param {string} provider - 平台标识（github/google/apple/wechat_*）
+ * @param {string} provider - 平台标识（github/google/apple/wechat_* 或自定义 OIDC/OAuth2 slug）
+ * @param {string|null} [iconUrl] - 可选自定义图标 URL
  * @param {string} [className] - 尺寸样式，默认 h-4 w-4
  */
-export function OAuthProviderIcon({ provider, className = 'h-4 w-4' }) {
+export function OAuthProviderIcon({ provider, iconUrl, className = 'h-4 w-4' }) {
+  if (isSafeIconUrl(iconUrl)) {
+    return (
+      <img
+        src={iconUrl.trim()}
+        alt=""
+        className={cn(className, 'object-contain rounded-sm')}
+      />
+    );
+  }
+
   switch (provider) {
     case 'github':
       return (
@@ -40,12 +61,13 @@ export function OAuthProviderIcon({ provider, className = 'h-4 w-4' }) {
           <path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09l.01-.01zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/>
         </svg>
       );
+    case 'wechat':
     case 'wechat_open':
     case 'wechat_mp':
     case 'wechat_miniprogram':
       return <WechatIcon className={className} />;
     default:
-      return null;
+      return <KeyRound className={className} />;
   }
 }
 
@@ -54,6 +76,7 @@ export const PROVIDER_NAMES = {
   github: 'GitHub',
   google: 'Google',
   apple: 'Apple',
+  wechat: '微信',
   wechat_open: '微信',
   wechat_mp: '微信公众号',
   wechat_miniprogram: '微信小程序',

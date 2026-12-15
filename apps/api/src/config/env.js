@@ -72,6 +72,8 @@ const env = {
   security: {
     jwtSecret: getEnv('JWT_SECRET', 'your-secret-key-change-this-in-production'),
     jwtExpiresIn: getEnv('JWT_ACCESS_TOKEN_EXPIRES_IN', '7d'),
+    // 应用级静态加密主密钥（用于加密 OAuth clientSecret 等配置密钥；未配置时从 jwtSecret 派生）
+    encryptionKey: getEnv('ENCRYPTION_KEY'),
     
     cookieSecret: getEnv('COOKIE_SECRET') || getEnv('JWT_SECRET') || 'cookie-secret-change-this',
     cookieSecure: getOptionalBooleanEnv('COOKIE_SECURE'),

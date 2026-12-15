@@ -153,8 +153,9 @@ export function AuthProvider({ children, initialUser }) {
   // （userRoles/permissions）都会被 fast-json-stringify 剥掉。直接用它建立会话，
   // 会让扫码登录的被封禁用户看不到顶部横幅、管理员的 isAdmin 恒为 false。
   const setAuthData = useCallback(async () => {
+    let currentUser = null;
     try {
-      const currentUser = await authApi.getCurrentUser();
+      currentUser = await authApi.getCurrentUser();
       setUser(enhanceUser(currentUser));
     } catch (err) {
       console.error('Failed to load user after external auth:', err);
@@ -163,6 +164,7 @@ export function AuthProvider({ children, initialUser }) {
     refreshSettings();
     // 关闭登录对话框
     setLoginDialogOpen(false);
+    return currentUser;
   }, [refreshSettings]);
 
   // 手机号验证码登录

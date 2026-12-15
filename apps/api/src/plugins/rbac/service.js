@@ -681,20 +681,21 @@ class PermissionService {
    * @returns {Promise<Object|null>} 分配的角色信息
    */
   async assignDefaultRoleToUser(userId, options = {}) {
-    const { isFirstUser, assignedBy } = options;
+    const { isFirstUser, assignedBy, tx } = options;
+    const executor = tx || db;
 
     let targetRole;
 
     if (isFirstUser) {
       // 第一个用户：分配 admin 角色（需确保种子数据中已创建 admin 角色）
-      [targetRole] = await db
+      [targetRole] = await executor
         .select()
         .from(roles)
         .where(eq(roles.slug, 'admin'))
         .limit(1);
     } else {
       // 普通用户：优先使用 isDefault=true 的角色
-      [targetRole] = await db
+      [targetRole] = await executor
         .select()
         .from(roles)
         .where(eq(roles.isDefault, true))
@@ -702,7 +703,7 @@ class PermissionService {
 
       // fallback：未设置默认角色时使用 slug='user' 的角色
       if (!targetRole) {
-        [targetRole] = await db
+        [targetRole] = await executor
           .select()
           .from(roles)
           .where(eq(roles.slug, 'user'))
@@ -717,14 +718,19 @@ class PermissionService {
       return null;
     }
 
-    await db.insert(userRoles).values({
-      userId,
-      roleId: targetRole.id,
-      assignedBy,
-    }).onConflictDoNothing();
+    await executor
+      .insert(userRoles)
+      .values({
+        userId,
+        roleId: targetRole.id,
+        assignedBy,
+      })
+      .onConflictDoNothing();
 
-    // 清除缓存，确保后续查询能获取到最新角色数据
-    await this.clearUserPermissionCache(userId);
+    // 非事务内直接清缓存；事务调用方在提交后再清理，避免事务回滚前污染缓存
+    if (!tx) {
+      await this.clearUserPermissionCache(userId);
+    }
 
     return targetRole;
   }

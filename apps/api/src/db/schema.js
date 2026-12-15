@@ -215,10 +215,12 @@ export const accounts = pgTable(
     userId: integer('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    provider: varchar('provider', { length: 50 }).notNull(), // 'github', 'google', 'apple', 'wechat'
+    provider: varchar('provider', { length: 50 }).notNull(), // 身份域标识：'github', 'google', 'apple', 'wechat' 或自定义 OIDC slug
     providerAccountId: varchar('provider_account_id', {
       length: 255,
     }).notNull(), // OAuth 提供商的用户 ID
+    channel: varchar('channel', { length: 50 }), // 最近一次登录/关联的具体授权通道（如 wechat_open / wechat_mp）
+    providerDisplayName: varchar('provider_display_name', { length: 255 }), // 第三方账号展示标识快照（如 @octocat / 邮箱 / 昵称）
     accessToken: text('access_token'),
     refreshToken: text('refresh_token'),
     expiresAt: timestamp('expires_at'),
@@ -278,14 +280,17 @@ export const oauthProviders = pgTable(
   'oauth_providers',
   {
     ...$defaults,
-    provider: varchar('provider', { length: 50 }).notNull().unique(), // 'github', 'google', 'apple'
+    provider: varchar('provider', { length: 50 }).notNull().unique(), // 实例唯一标识（slug），如 'github' 或自定义 'company-sso'
+    type: varchar('type', { length: 50 }).notNull().default('custom'), // 驱动类型：'github' | 'google' | 'apple' | 'wechat_*' | 'oidc' | 'oauth2'
+    isBuiltin: boolean('is_builtin').notNull().default(true), // 内置平台不可删除，自定义 OIDC/OAuth2 可增删
     isEnabled: boolean('is_enabled').notNull().default(false),
     clientId: varchar('client_id', { length: 255 }),
-    clientSecret: text('client_secret'), // 加密存储
+    clientSecret: text('client_secret'), // AES-256-GCM 密文存储（前缀 enc:v1:...）
     callbackUrl: varchar('callback_url', { length: 500 }),
     scope: text('scope'), // 权限范围的 JSON 数组
     additionalConfig: text('additional_config'), // 提供商特定配置的 JSON
     displayName: varchar('display_name', { length: 100 }),
+    iconUrl: varchar('icon_url', { length: 500 }), // 自定义平台图标 URL（可选）
     displayOrder: integer('display_order').notNull().default(0),
   },
   (table) => [

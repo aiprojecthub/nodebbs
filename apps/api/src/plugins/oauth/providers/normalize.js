@@ -3,6 +3,14 @@
  */
 import { normalizeEmail } from '../../../utils/normalization.js';
 
+/**
+ * 严格判定邮箱已验证标志
+ * Apple 的 id_token 中 email_verified 可能是布尔值 true 或字符串 "true"
+ */
+function parseEmailVerified(value) {
+  return value === true || value === 'true';
+}
+
 export function normalizeOAuthProfile(provider, rawProfile) {
   switch (provider) {
     case 'github':
@@ -12,7 +20,7 @@ export function normalizeOAuthProfile(provider, rawProfile) {
         name: rawProfile.name || rawProfile.login,
         username: rawProfile.login,
         avatar: rawProfile.avatar_url,
-        isEmailVerified: true,
+        isEmailVerified: rawProfile.email_verified === true,
       };
 
     case 'google':
@@ -32,7 +40,7 @@ export function normalizeOAuthProfile(provider, rawProfile) {
         name: rawProfile.name || rawProfile.email?.split('@')[0],
         username: rawProfile.email?.split('@')[0],
         avatar: null,
-        isEmailVerified: true,
+        isEmailVerified: parseEmailVerified(rawProfile.email_verified),
       };
 
     case 'wechat':
@@ -52,7 +60,7 @@ export function normalizeOAuthProfile(provider, rawProfile) {
         name: rawProfile.name,
         username: rawProfile.username || rawProfile.email?.split('@')[0],
         avatar: rawProfile.avatar || rawProfile.picture,
-        isEmailVerified: !!rawProfile.email_verified,
+        isEmailVerified: parseEmailVerified(rawProfile.email_verified),
       };
   }
 }

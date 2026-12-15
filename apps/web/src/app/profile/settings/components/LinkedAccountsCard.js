@@ -82,7 +82,11 @@ export function LinkedAccountsCard({ onGoToSecurity }) {
                   className="flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3 flex-1 min-w-0">
-                    <OAuthProviderIcon provider={row.provider} className="h-5 w-5 shrink-0" />
+                    <OAuthProviderIcon
+                      provider={row.provider}
+                      iconUrl={row.iconUrl}
+                      className="h-5 w-5 shrink-0"
+                    />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-medium text-card-foreground truncate">
@@ -100,9 +104,14 @@ export function LinkedAccountsCard({ onGoToSecurity }) {
                           <Badge variant="outline">已停用</Badge>
                         )}
                       </div>
-                      <p className="text-xs text-muted-foreground mt-0.5">
+                      <p className="text-xs text-muted-foreground mt-0.5 truncate">
                         {row.account ? (
                           <>
+                            {row.account.providerDisplayName && (
+                              <span className="mr-1.5 text-foreground/80">
+                                {row.account.providerDisplayName} ·
+                              </span>
+                            )}
                             关联于 <Time date={row.account.createdAt} format='YYYY-MM-DD' />
                           </>
                         ) : (

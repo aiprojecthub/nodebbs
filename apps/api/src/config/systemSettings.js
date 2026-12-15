@@ -294,6 +294,15 @@ export const SETTING_KEYS = {
     category: 'user_settings',
     accessLevel: ACCESS_LEVEL.PUBLIC,
   },
+  OAUTH_AUTO_LINK_BY_EMAIL: {
+    key: 'oauth_auto_link_by_email',
+    defaultValue: 'verified_only',
+    valueType: 'string',
+    description: '三方登录邮箱命中已有账号时的处理策略：verified_only（仅三方与本地邮箱均已验证时自动关联）、disabled（禁止自动合并，提示登录后手动关联）',
+    category: 'user_settings',
+    accessLevel: ACCESS_LEVEL.ADMIN,
+    validValues: ['verified_only', 'disabled'],
+  },
   ACCOUNT_DELETION_ENABLED: {
     key: 'account_deletion_enabled',
     defaultValue: 'true',

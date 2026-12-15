@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useLoginForm } from '@/hooks/auth/useLoginForm';
@@ -16,13 +17,14 @@ export function LoginSection({ onSuccess, onForgotPassword }) {
 
   const loginForm = useLoginForm({ onSuccess });
   const { oauthProviders } = useOAuthProviders();
+  const [oauthLoading, setOauthLoading] = useState(false);
 
   const loginContent = (
     <>
       <LoginForm
         formData={loginForm.formData}
         error={loginForm.error}
-        isLoading={loginForm.isLoading}
+        isLoading={loginForm.isLoading || oauthLoading}
         onSubmit={loginForm.handleSubmit}
         onChange={loginForm.handleChange}
         onForgotPassword={onForgotPassword}
@@ -31,8 +33,8 @@ export function LoginSection({ onSuccess, onForgotPassword }) {
       <OAuthSection
         providers={oauthProviders}
         isLogin={true}
-        isLoading={loginForm.isLoading}
-        setIsLoading={() => {}}
+        isLoading={loginForm.isLoading || oauthLoading}
+        setIsLoading={setOauthLoading}
         setError={loginForm.setError}
       />
     </>

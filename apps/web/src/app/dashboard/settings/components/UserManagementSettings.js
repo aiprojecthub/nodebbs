@@ -3,6 +3,13 @@
 import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { SettingSection, SettingItem } from '@/components/common/SettingLayout';
 
 export function UserManagementSettings({ settings, handleChange, handleInputBlur, saving }) {
@@ -161,7 +168,36 @@ export function UserManagementSettings({ settings, handleChange, handleInputBlur
         )}
       </SettingSection>
 
-      <SettingSection title="三方账号" description="控制用户关联/解绑三方登录账号的行为">
+      <SettingSection title="三方账号" description="控制用户登录、关联与解绑三方账号的行为">
+        {settings.oauth_auto_link_by_email && (
+          <SettingItem
+            title="同邮箱账号自动合并策略"
+            description={settings.oauth_auto_link_by_email.description}
+            layout="responsive"
+          >
+            <Select
+              value={settings.oauth_auto_link_by_email.value}
+              onValueChange={(value) => handleChange('oauth_auto_link_by_email', value)}
+              disabled={saving}
+            >
+              <SelectTrigger className="w-full sm:w-56">
+                <SelectValue>
+                  {settings.oauth_auto_link_by_email.value === 'verified_only' && '仅双端已验证邮箱自动合并'}
+                  {settings.oauth_auto_link_by_email.value === 'disabled' && '禁止自动合并'}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="verified_only">
+                  仅双端已验证邮箱自动合并（推荐）
+                </SelectItem>
+                <SelectItem value="disabled">
+                  禁止自动合并（需登录后手动关联）
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </SettingItem>
+        )}
+
         {settings.oauth_unlink_requires_password && (
           <SettingItem
             title="解绑三方账号需要密码验证"

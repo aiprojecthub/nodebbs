@@ -232,56 +232,26 @@ export const authApi = {
     return apiClient.post('/auth/phone-login', { phone, code });
   },
 
-  // OAuth 相关
-  // 获取 GitHub OAuth 授权链接
-  async getGithubAuthUrl() {
-    return apiClient.get('/oauth/github/connect');
+  // ============= 通用 OAuth / OIDC API（元数据驱动，覆盖内置与自定义提供商）=============
+  // 获取指定提供商的授权链接
+  async getOAuthConnectUrl(provider, returnUrl) {
+    return apiClient.get(
+      `/oauth/${encodeURIComponent(provider)}/connect`,
+      returnUrl ? { returnUrl } : undefined
+    );
   },
 
-  // 获取 Google OAuth 授权链接
-  async getGoogleAuthUrl() {
-    return apiClient.get('/oauth/google/connect');
+  // 通用 OAuth 回调处理
+  async oauthCallback(provider, code, state) {
+    return apiClient.post(`/oauth/${encodeURIComponent(provider)}/callback`, {
+      code,
+      state,
+    });
   },
 
-  // 获取 Apple OAuth 授权链接
-  async getAppleAuthUrl() {
-    return apiClient.get('/oauth/apple/connect');
-  },
-
-  // GitHub OAuth 回调处理
-  async githubCallback(code, state) {
-    return apiClient.post('/oauth/github/callback', { code, state });
-  },
-
-  // Google OAuth 回调处理
-  async googleCallback(code, state) {
-    return apiClient.post('/oauth/google/callback', { code, state });
-  },
-
-  // Apple OAuth 回调处理
-  async appleCallback(code, state) {
-    return apiClient.post('/oauth/apple/callback', { code, state });
-  },
-
-  // ============= 微信登录 API =============
-  // 获取微信开放平台授权链接（Web 扫码登录）
-  async getWechatOpenAuthUrl() {
-    return apiClient.get('/oauth/wechat_open/connect');
-  },
-
-  // 微信开放平台回调处理
-  async wechatOpenCallback(code, state) {
-    return apiClient.post('/oauth/wechat_open/callback', { code, state });
-  },
-
-  // 获取微信公众号授权链接（H5 网页授权）
-  async getWechatMpAuthUrl() {
-    return apiClient.get('/oauth/wechat_mp/connect');
-  },
-
-  // 微信公众号回调处理
-  async wechatMpCallback(code, state) {
-    return apiClient.post('/oauth/wechat_mp/callback', { code, state });
+  // 使用一次性 OAuth 票据换取会话 Cookie（Apple form_post 等服务端回调模式）
+  async exchangeOAuthTicket(ticket) {
+    return apiClient.post('/oauth/exchange', { ticket });
   },
 
   // 微信小程序登录
@@ -691,19 +661,29 @@ export const oauthConfigApi = {
     return apiClient.get('/oauth/providers');
   },
 
-  // 管理员：获取所有 OAuth 提供商（含完整配置，需要 dashboard.settings 权限）
+  // 管理员：获取所有 OAuth 提供商（含脱敏配置与驱动元数据，需要 dashboard.settings 权限）
   async getAllProviders() {
     return apiClient.get('/oauth/providers/all');
   },
 
+  // 管理员：创建自定义 OIDC / OAuth 2.0 提供商
+  async createProvider(data) {
+    return apiClient.post('/oauth/providers', data);
+  },
+
   // 管理员：更新 OAuth 配置
   async updateProvider(provider, data) {
-    return apiClient.patch(`/oauth/providers/${provider}`, data);
+    return apiClient.patch(`/oauth/providers/${encodeURIComponent(provider)}`, data);
+  },
+
+  // 管理员：删除自定义 OAuth 提供商
+  async deleteProvider(provider) {
+    return apiClient.delete(`/oauth/providers/${encodeURIComponent(provider)}`);
   },
 
   // 管理员：测试 OAuth 配置
   async testProvider(provider) {
-    return apiClient.post(`/oauth/providers/${provider}/test`);
+    return apiClient.post(`/oauth/providers/${encodeURIComponent(provider)}/test`);
   },
 };
 
