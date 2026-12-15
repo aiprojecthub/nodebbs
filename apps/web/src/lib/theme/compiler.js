@@ -16,13 +16,13 @@ import { deriveCustomThemeTokens } from '@/lib/theme/oklch';
 export const FORUM_SURFACE_SELECTOR = 'html[data-surface="forum"]';
 export const FORUM_SURFACE_DARK_SELECTOR = 'html[data-surface="forum"].dark';
 
-// 自定义品牌色板选择器：不泄漏到暗色模式，且在访客切换 4 套内置色板时自动让位
+// 自定义品牌色板选择器：不泄漏到暗色模式，且在访客切换 3 套内置色板时自动让位
 const CUSTOM_BRAND_LIGHT_SELECTOR =
-  'html[data-surface="forum"]:not(.dark):not(.ocean):not(.forest):not(.paper):not(.nord)';
+  'html[data-surface="forum"]:not(.dark):not(.forest):not(.paper):not(.nord)';
 const CUSTOM_BRAND_DARK_SELECTOR =
-  'html[data-surface="forum"].dark:not(.ocean):not(.forest):not(.paper):not(.nord)';
+  'html[data-surface="forum"].dark:not(.forest):not(.paper):not(.nord)';
 
-// 显式 Token 覆盖选择器（如 shadcn 导入）：高于 4 套预设特异性，且严格区分浅/深模式避免泄漏
+// 显式 Token 覆盖选择器（如 shadcn 导入）：高于 3 套预设特异性，且严格区分浅/深模式避免泄漏
 const TOKEN_OVERRIDE_LIGHT_SELECTOR =
   'html[data-surface="forum"][data-surface="forum"]:not(.dark)';
 const TOKEN_OVERRIDE_DARK_SELECTOR =

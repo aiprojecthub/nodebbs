@@ -77,7 +77,7 @@ export default function ThemeSwitcher({ modeOnly = false }) {
             <div className="px-1.5 py-1 text-xs font-medium text-muted-foreground">
               主题风格
             </div>
-            <div className="px-1 pt-1 pb-2 grid grid-cols-5 gap-1.5">
+            <div className="px-1 pt-1 pb-2 grid grid-cols-4 gap-1.5">
               {themes.map((t) => {
                 const isActive = themeStyle === t.value;
                 return (

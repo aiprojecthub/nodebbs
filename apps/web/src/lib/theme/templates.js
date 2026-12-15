@@ -150,8 +150,8 @@ export const STARTER_THEME_TEMPLATES = [
   {
     id: 'classic-portal',
     name: '经典门户',
-    tagline: '晴空社区蓝 + 首页版块宫格速览 + 多列门户页脚，传统 BBS 归属感',
-    tags: ['首页版块宫格', '晴空蓝', '门户页脚'],
+    tagline: '经典社区蓝 + 首页版块宫格速览 + 多列门户页脚，传统 BBS 归属感',
+    tags: ['首页版块宫格', '社区蓝', '门户页脚'],
     preview: {
       bg: '#f4f7fb',
       card: '#ffffff',
@@ -161,8 +161,13 @@ export const STARTER_THEME_TEMPLATES = [
       dark: false,
     },
     patch: {
-      preset: 'ocean',
+      preset: 'custom',
       defaultColorMode: 'system',
+      customColors: {
+        primary: '#2563eb',
+        neutral: 'slate',
+        overrides: { light: {}, dark: {} },
+      },
       radius: 'md',
       containerWidth: 'standard',
       fontFamily: 'system',
@@ -208,9 +213,9 @@ export const STARTER_THEME_TEMPLATES = [
     tagline: '默认暗黑 + 极光 Nord 色板 + 毛玻璃卡片 + 工程方格底纹，极客暗夜范',
     tags: ['默认暗色', '毛玻璃', '工程方格'],
     preview: {
-      bg: '#232936',
-      card: '#2e3646',
-      accent: '#7dd3fc',
+      bg: '#2e3440',
+      card: '#3b4252',
+      accent: '#88c0d0',
       nav: 'sidebar',
       list: 'card',
       dark: true,

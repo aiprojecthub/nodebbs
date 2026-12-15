@@ -15,13 +15,6 @@ export const THEMES = [
     surface: 'oklch(0.985 0 0)',
   },
   {
-    value: 'ocean',
-    label: '晴空',
-    class: 'ocean',
-    color: 'oklch(0.50 0.145 252)',
-    surface: 'oklch(0.974 0.006 245)',
-  },
-  {
     value: 'forest',
     label: '森绿',
     class: 'forest',
@@ -39,8 +32,8 @@ export const THEMES = [
     value: 'nord',
     label: '极光',
     class: 'nord',
-    color: 'oklch(0.49 0.088 248)',
-    surface: 'oklch(0.955 0.008 258)',
+    color: 'oklch(0.51 0.084 254)',
+    surface: 'oklch(0.951 0.007 261)',
   },
 ];
 

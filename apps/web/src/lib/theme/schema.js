@@ -213,7 +213,7 @@ export const DEFAULT_SITE_THEME_CONFIG = {
   customCss: '',
 };
 
-const PRESET_SET = new Set(['default', 'ocean', 'forest', 'paper', 'nord', 'custom']);
+const PRESET_SET = new Set(['default', 'forest', 'paper', 'nord', 'custom']);
 const COLOR_MODE_SET = new Set(['system', 'light', 'dark']);
 const NEUTRAL_SET = new Set(NEUTRAL_OPTIONS.map((o) => o.value));
 const RADIUS_SET = new Set(RADIUS_OPTIONS.map((o) => o.value));

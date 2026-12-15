@@ -4,7 +4,7 @@
  * 仅作用于用户端前台（html[data-surface="forum"]），管理后台完全隔离不受影响。
  */
 
-export const VALID_PRESETS = ['default', 'ocean', 'forest', 'paper', 'nord', 'custom'];
+export const VALID_PRESETS = ['default', 'forest', 'paper', 'nord', 'custom'];
 export const VALID_COLOR_MODES = ['system', 'light', 'dark'];
 export const VALID_NEUTRALS = ['zinc', 'slate', 'stone', 'sage'];
 export const VALID_RADII = ['none', 'sm', 'md', 'lg', 'full'];
