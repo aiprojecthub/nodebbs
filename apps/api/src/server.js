@@ -14,10 +14,12 @@ import { dirname } from './utils/index.js';
 import { modules } from './modules/index.js';
 import { extensions } from './extensions/index.js';
 import {
+  collectDbSetupStatements,
   collectStaticDirs,
   collectUploadCategories,
   registerExtensions,
 } from './extensions/loader.js';
+import { runDbSetup } from './scripts/db-setup.js';
 
 const __dirname = dirname(import.meta.url);
 
@@ -27,9 +29,14 @@ const __dirname = dirname(import.meta.url);
  * @param {object} opts - 选项
  */
 export default async function (fastify, opts) {
-  // 从启用的扩展和业务模块中汇总上传分类与允许 IPX 处理的静态图片子目录（避免 core 硬编码业务目录）
+  // 从启用的扩展和业务模块中汇总上传分类、静态图片子目录与已启用模块名（避免 core 反向依赖 modules/）
   const staticTypes = collectStaticDirs([...extensions, ...modules]);
   const uploadCategories = collectUploadCategories([...extensions, ...modules]);
+  const enabledModules = modules
+    .map((mod) => (mod?.[Symbol.for('fastify.display-name')] || mod?.name || '').replace(/-module$/, ''))
+    .filter(Boolean);
+  const onDbSetup = (pgPool, logger) =>
+    runDbSetup(pgPool, logger, collectDbSetupStatements([...extensions, ...modules]));
 
   /**
    * 加载基础插件
@@ -38,7 +45,7 @@ export default async function (fastify, opts) {
    */
   fastify.register(AutoLoad, {
     dir: path.join(__dirname, 'plugins'),
-    options: Object.assign({}, opts, { staticTypes, uploadCategories }),
+    options: Object.assign({}, opts, { staticTypes, uploadCategories, enabledModules, onDbSetup }),
     maxDepth: 1,
   });
 

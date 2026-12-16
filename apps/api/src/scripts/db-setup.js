@@ -12,7 +12,9 @@
  *   # 或 Docker 环境
  *   docker exec nodebbs-api pnpm run db:setup
  */
-import { pool } from '../db/index.js';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { pool as defaultPool } from '../db/index.js';
 import { extensions } from '../extensions/index.js';
 import { modules } from '../modules/index.js';
 import { collectDbSetupStatements } from '../extensions/loader.js';
@@ -32,31 +34,57 @@ const coreStatements = [
   },
 ];
 
-const statements = [
-  ...coreStatements,
-  ...collectDbSetupStatements([...extensions, ...modules]),
-];
+/**
+ * 执行数据库扩展与自定义索引初始化（可供迁移引擎复用）
+ * @param {import('pg').Pool} [pgPool]
+ * @param {{ info?: Function, error?: Function }} [logger]
+ * @param {Array<{ name: string, sql: string }>} [extraStatements]
+ * @returns {Promise<{ success: number, failed: number }>}
+ */
+export async function runDbSetup(pgPool = defaultPool, logger = console, extraStatements = null) {
+  const statements = [
+    ...coreStatements,
+    ...(Array.isArray(extraStatements)
+      ? extraStatements
+      : collectDbSetupStatements([...extensions, ...modules])),
+  ];
 
-async function main() {
-  console.log('🔧 开始初始化数据库扩展和索引...\n');
+  const logInfo = typeof logger?.info === 'function' ? logger.info.bind(logger) : console.log;
+  const logError = typeof logger?.error === 'function' ? logger.error.bind(logger) : console.error;
+
+  logInfo('🔧 开始初始化数据库扩展和索引...');
 
   let success = 0;
   let failed = 0;
 
   for (const { name, sql } of statements) {
     try {
-      await pool.query(sql);
-      console.log(`  ✅ ${name}`);
+      await pgPool.query(sql);
+      logInfo(`  ✅ ${name}`);
       success++;
     } catch (error) {
-      console.error(`  ❌ ${name}: ${error.message}`);
+      logError(`  ❌ ${name}: ${error.message}`);
       failed++;
     }
   }
 
-  console.log(`\n完成: ${success} 成功, ${failed} 失败`);
-  await pool.end();
-  process.exit(failed > 0 ? 1 : 0);
+  logInfo(`数据库扩展和索引初始化完成: ${success} 成功, ${failed} 失败`);
+  return { success, failed };
 }
 
-main();
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+  runDbSetup(defaultPool, console)
+    .then(async ({ failed }) => {
+      await defaultPool.end();
+      process.exit(failed > 0 ? 1 : 0);
+    })
+    .catch(async (error) => {
+      console.error('❌ 初始化失败:', error);
+      await defaultPool.end().catch(() => {});
+      process.exit(1);
+    });
+}

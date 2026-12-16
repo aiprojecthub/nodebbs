@@ -14,9 +14,9 @@
   "scripts": {
     "dev": "dotenvx run -- node --watch src/app.js",
     "prod": "dotenvx run -- pm2 start ecosystem.config.cjs",
-    "db:push": "drizzle-kit push && dotenvx run -- node src/scripts/db-setup.js",
-    "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate",
+    "db:push": "drizzle-kit push && dotenvx run -- node src/scripts/db-setup.js && dotenvx run -- node src/scripts/db-migrate.js --baseline",
+    "db:migrate": "dotenvx run -- node src/scripts/db-migrate.js",
+    "db:status": "dotenvx run -- node src/scripts/db-migrate.js --status",
     "db:studio": "drizzle-kit studio",
     "db:setup": "dotenvx run -- node src/scripts/db-setup.js",
     "seed": "dotenvx run -- node src/scripts/init/index.js",

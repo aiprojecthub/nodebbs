@@ -61,6 +61,10 @@ const env = {
       1000,
       parseInt(getEnv('DB_CONNECTION_TIMEOUT_MS', '5000'), 10) || 5000
     ),
+    // 启动时自动执行待迁移脚本（默认关闭，推荐在生产环境通过 nodebbs upgrade / db:migrate 显式执行）
+    autoMigrate: getBooleanEnv('AUTO_MIGRATE', false),
+    // 跳过启动前迁移完整性检查（仅限紧急排障场景）
+    skipMigrationCheck: getBooleanEnv('SKIP_MIGRATION_CHECK', false),
   },
 
   // Redis
