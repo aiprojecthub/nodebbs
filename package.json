@@ -10,7 +10,7 @@
     "theme:create": "node scripts/theme.mjs create",
     "theme:swizzle": "node scripts/theme.mjs swizzle",
     "theme:check": "node scripts/theme.mjs check",
-    "release": "bash scripts/release.sh"
+    "release": "node scripts/release.mjs"
   },
   "devDependencies": {
     "turbo": "^2.9.6"
