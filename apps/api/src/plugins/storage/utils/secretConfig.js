@@ -122,6 +122,16 @@ export function serializeAdminStorageProvider(
     safeConfig[field] = '';
   }
 
+  // 兜底脱敏：即便自定义存储驱动已停用/未注册导致 secretFields 为空，也绝不暴露任何 enc:v1:... 密文
+  for (const [key, val] of Object.entries(safeConfig)) {
+    if (typeof val === 'string' && isEncryptedSecret(val)) {
+      if (!secretStatus[key]) {
+        secretStatus[key] = { configured: true, mask: maskSecret(val) };
+      }
+      safeConfig[key] = '';
+    }
+  }
+
   return {
     id: row.id,
     slug: row.slug,

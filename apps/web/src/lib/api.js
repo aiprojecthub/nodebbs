@@ -868,21 +868,25 @@ function getImageDimensions(file) {
 
 export const uploadApi = {
   async upload(file, category = 'assets') {
-    // 1. 尝试获取预签名 URL
+    const mimetype = file?.type || 'application/octet-stream';
+
+    // 1. 尝试获取预签名 URL（仅在具备完整文件名与正整数大小时走直传探测）
     let presignResult = null;
-    try {
-      presignResult = await apiClient.post('/upload/presign', {
-        filename: file.name,
-        mimetype: file.type,
-        size: file.size,
-        category,
-      });
-    } catch (err) {
-      // 4xx 为明确的业务校验/权限/限流错误，直接抛出，禁止降级重传与双倍扣减限流配额
-      if (err?.status >= 400 && err.status < 500) {
-        throw err;
+    if (file?.name && Number.isInteger(file?.size) && file.size > 0) {
+      try {
+        presignResult = await apiClient.post('/upload/presign', {
+          filename: file.name,
+          mimetype,
+          size: file.size,
+          category,
+        });
+      } catch (err) {
+        // 4xx 为明确的业务校验/权限/限流错误，直接抛出，禁止降级重传与双倍扣减限流配额
+        if (err?.status >= 400 && err.status < 500) {
+          throw err;
+        }
+        console.warn('Presign request failed, falling back to server upload:', err.message);
       }
-      console.warn('Presign request failed, falling back to server upload:', err.message);
     }
 
     if (presignResult?.mode === 'presigned') {
@@ -909,7 +913,7 @@ export const uploadApi = {
           key: presignResult.key,
           filename: presignResult.filename,
           originalName: file.name,
-          mimetype: file.type,
+          mimetype,
           size: file.size,
           category,
           provider: presignResult.provider,

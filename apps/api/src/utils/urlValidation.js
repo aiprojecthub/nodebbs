@@ -29,7 +29,10 @@ function isPrivateIpv4(ip) {
  * 判断主机名是否为内网 / 本机 / 云元数据危险地址（防 SSRF）
  */
 export function isBlockedHost(hostname) {
-  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const host = String(hostname || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
   if (!host) return true;
 
   if (

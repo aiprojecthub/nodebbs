@@ -444,7 +444,8 @@ class PermissionService {
 
     // rateLimit: { count: 10, period: "hour" } 表示限制操作频率
     // 注意：rateLimit 放在最后检查，避免其他条件失败时也增加计数器
-    if (conditions.rateLimit) {
+    // context.consumeRateLimit === false 时仅预检其他条件，不消耗频率配额（如 /upload/presign 预检）
+    if (conditions.rateLimit && context.consumeRateLimit !== false) {
       const { count, period } = conditions.rateLimit;
       if (count && period) {
         const rateLimitResult = await this._checkAndIncrementRateLimit(

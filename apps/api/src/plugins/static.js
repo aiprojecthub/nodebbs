@@ -28,14 +28,22 @@ const ipx = createIPX({
 });
 
 const CORE_STATIC_TYPES = ['assets', 'avatars'];
+const ALWAYS_BLOCKED_DIRS = new Set(['.tmp', 'attachments']);
+const SANDBOX_CSP_EXTS = new Set(['.svg', '.html', '.htm', '.xhtml', '.xml', '.js', '.mjs']);
+const FORCE_ATTACHMENT_EXTS = new Set(['.html', '.htm', '.xhtml', '.xml']);
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /**
  * 归一化并校验 IPX 资源路径，防止经由 `..%2f` 等编码路径穿越读取白名单之外的目录（如私有分类）
  * @param {string} rawId
  * @param {Set<string>} allowedTypes
+ * @param {(dir: string) => boolean} [isPrivateDir]
  * @returns {string}
  */
-function sanitizeAllowedUploadId(rawId, allowedTypes) {
+function sanitizeAllowedUploadId(rawId, allowedTypes, isPrivateDir) {
   if (!rawId || rawId.includes('\\') || rawId.includes('\0')) {
     throw new HTTPError({
       statusCode: 403,
@@ -46,11 +54,14 @@ function sanitizeAllowedUploadId(rawId, allowedTypes) {
 
   const normalized = path.posix.normalize(rawId).replace(/^\/+/, '');
   const segments = normalized.split('/').filter(Boolean);
+  const firstLower = segments[0]?.toLowerCase() || '';
 
   if (
     segments.length < 2
     || segments.some((segment) => segment === '.' || segment === '..')
-    || !allowedTypes.has(segments[0])
+    || ALWAYS_BLOCKED_DIRS.has(firstLower)
+    || !allowedTypes.has(firstLower)
+    || (typeof isPrivateDir === 'function' && isPrivateDir(firstLower))
   ) {
     throw new HTTPError({
       statusCode: 403,
@@ -70,32 +81,44 @@ async function staticPlugin(fastify, options) {
   const uploadCategories = Array.isArray(options?.uploadCategories) ? options.uploadCategories : [];
   const extraTypes = Array.isArray(options?.staticTypes) ? options.staticTypes : [];
 
-  // 私有目录集合：默认拦截 .tmp 及所有声明为 visibility === 'private' 的分类
-  const blockedDirs = new Set(['.tmp']);
+  // 私有目录集合（全小写比较，防止大小写不敏感文件系统绕过）：永久拦截 .tmp、attachments 及所有 visibility === 'private' 分类
+  const blockedDirs = new Set(ALWAYS_BLOCKED_DIRS);
   for (const cat of uploadCategories) {
     if (cat?.name && cat.visibility === 'private') {
-      blockedDirs.add(cat.name);
+      blockedDirs.add(cat.name.toLowerCase());
     }
   }
 
+  // 公开静态目录白名单（Fail-Closed）：仅放行核心目录 + 已注册公开分类 + 非私有额外静态目录
+  const publicStaticDirs = new Set(CORE_STATIC_TYPES.map((t) => t.toLowerCase()));
   // IPX 公开图片处理白名单：底座核心目录 + 已注册的公开且启用 IPX 的分类
-  const allowedSet = new Set(CORE_STATIC_TYPES);
+  const allowedSet = new Set(CORE_STATIC_TYPES.map((t) => t.toLowerCase()));
   for (const cat of uploadCategories) {
-    if (cat?.name && cat.visibility !== 'private' && cat.ipxEnabled !== false) {
-      allowedSet.add(cat.name);
+    if (cat?.name && cat.visibility !== 'private') {
+      const lower = cat.name.toLowerCase();
+      publicStaticDirs.add(lower);
+      if (cat.ipxEnabled !== false) {
+        allowedSet.add(lower);
+      }
     }
   }
   for (const t of extraTypes) {
-    if (t && !blockedDirs.has(t)) {
-      allowedSet.add(t);
+    const lower = typeof t === 'string' ? t.toLowerCase() : '';
+    if (lower && !blockedDirs.has(lower)) {
+      publicStaticDirs.add(lower);
+      allowedSet.add(lower);
     }
   }
-  // 兜底确保私有目录永远不会出现在 IPX 白名单中
+  // 兜底确保私有目录永远不会出现在公开或 IPX 白名单中
   for (const dir of blockedDirs) {
+    publicStaticDirs.delete(dir);
     allowedSet.delete(dir);
   }
 
-  const types = Array.from(allowedSet).join('|');
+  const isPrivateDir = (lowerDir) =>
+    blockedDirs.has(lowerDir) || Boolean(fastify.storage?.isPrivateCategory(lowerDir));
+
+  const types = Array.from(allowedSet).map(escapeRegExp).join('|');
 
   // IPX Node 请求处理函数：通过 parseURL 剥离 /uploads 前缀并二次校验解码后的目标目录
   const ipxHandler = createIPXNodeHandler(ipx, {
@@ -105,74 +128,87 @@ async function staticPlugin(fastify, options) {
       const result = parseIPXURL(parsed.href);
       return {
         ...result,
-        id: sanitizeAllowedUploadId(result.id, allowedSet),
+        id: sanitizeAllowedUploadId(result.id, allowedSet, isPrivateDir),
       };
     },
   });
 
   // 为每种公开图片分类注册 IPX 图片处理路由
-  fastify.get(
-    `${UPLOADS_PREFIX}/:modifiers/:type(${types})/*`,
-    {
-      schema: {
-        hide: true,
+  if (allowedSet.size > 0) {
+    fastify.get(
+      `${UPLOADS_PREFIX}/:modifiers/:type(${types})/*`,
+      {
+        schema: {
+          hide: true,
+        },
       },
-    },
-    async (request, reply) => {
-      // 将 Fastify 钩子（如 @fastify/cors）写入的响应头透传给原生响应对象
-      for (const [key, value] of Object.entries(reply.getHeaders())) {
-        if (value !== undefined) {
-          reply.raw.setHeader(key, value);
+      async (request, reply) => {
+        // 将 Fastify 钩子（如 @fastify/cors）写入的响应头透传给原生响应对象
+        for (const [key, value] of Object.entries(reply.getHeaders())) {
+          if (value !== undefined) {
+            reply.raw.setHeader(key, value);
+          }
+        }
+
+        reply.hijack();
+        try {
+          await ipxHandler(request.raw, reply.raw);
+        } catch (err) {
+          request.log.error({ err }, 'IPX image handler failed');
+          if (!reply.raw.headersSent) {
+            reply.raw.statusCode = 500;
+            reply.raw.setHeader('content-type', 'application/json; charset=utf-8');
+            reply.raw.end(
+              JSON.stringify({
+                status: 500,
+                statusText: 'INTERNAL_SERVER_ERROR',
+                message: 'Image processing failed',
+              })
+            );
+          } else if (!reply.raw.writableEnded) {
+            reply.raw.end();
+          }
         }
       }
+    );
+  }
 
-      reply.hijack();
-      try {
-        await ipxHandler(request.raw, reply.raw);
-      } catch (err) {
-        request.log.error({ err }, 'IPX image handler failed');
-        if (!reply.raw.headersSent) {
-          reply.raw.statusCode = 500;
-          reply.raw.setHeader('content-type', 'application/json; charset=utf-8');
-          reply.raw.end(
-            JSON.stringify({
-              status: 500,
-              statusText: 'INTERNAL_SERVER_ERROR',
-              message: 'Image processing failed',
-            })
-          );
-        } else if (!reply.raw.writableEnded) {
-          reply.raw.end();
-        }
-      }
-    }
-  );
-
-  // 原始静态文件服务
+  // 原始静态文件服务（Fail-Closed 白名单：仅放行公开分类子目录下的文件，禁止根目录裸文件与私有目录）
   fastify.register(fastifyStatic, {
     root: uploadsDir,
     prefix: `${UPLOADS_PREFIX}/`,
-    // 阻断所有私有上传分类目录（含运行期通过 fastify.storage.registerCategory 注册的私有分类）及临时目录 .tmp
     allowedPath: (pathName) => {
-      const normalized = path.posix.normalize(pathName);
-      const firstSegment = normalized.replace(/^\/+/, '').split('/')[0];
-      if (
-        !firstSegment ||
-        blockedDirs.has(firstSegment) ||
-        fastify.storage?.isPrivateCategory(firstSegment)
-      ) {
+      if (!pathName || pathName.includes('\\') || pathName.includes('\0')) {
         return false;
       }
-      return true;
+      const normalized = path.posix.normalize(pathName).replace(/^\/+/, '');
+      const segments = normalized.split('/').filter(Boolean);
+      if (segments.length < 2 || segments.some((s) => s === '.' || s === '..')) {
+        return false;
+      }
+      const firstLower = segments[0].toLowerCase();
+      if (isPrivateDir(firstLower)) {
+        return false;
+      }
+      if (publicStaticDirs.has(firstLower)) {
+        return true;
+      }
+      // 兼容运行期通过 fastify.storage.registerCategory 动态注册的公开分类
+      const dynamicCat = fastify.storage?.getCategory(firstLower);
+      return Boolean(dynamicCat && dynamicCat.visibility === 'public');
     },
     setHeaders: (res, filePath) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      // SVG 可携带内联脚本：直接打开 URL 时通过 sandbox 阻断同源脚本执行，同时不影响 <img> 渲染
-      if (path.extname(filePath).toLowerCase() === '.svg') {
+      const ext = path.extname(filePath).toLowerCase();
+      // 活跃文档（SVG/HTML/XML/JS）直接打开 URL 时通过 sandbox 阻断同源脚本执行，同时不影响 SVG 的 <img> 渲染
+      if (SANDBOX_CSP_EXTS.has(ext)) {
         res.setHeader(
           'Content-Security-Policy',
           "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         );
+      }
+      if (FORCE_ATTACHMENT_EXTS.has(ext)) {
+        res.setHeader('Content-Disposition', 'attachment');
       }
     },
   });

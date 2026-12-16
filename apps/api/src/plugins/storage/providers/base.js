@@ -158,6 +158,7 @@ export class BaseStorageProvider {
    */
   async uploadFromFile(tmpPath, key, options = {}) {
     const fs = await import('fs');
+    await fs.promises.access(tmpPath, fs.constants.R_OK);
     const stream = fs.createReadStream(tmpPath);
     try {
       return await this.upload(stream, key, options);

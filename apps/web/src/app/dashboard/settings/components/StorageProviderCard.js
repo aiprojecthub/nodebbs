@@ -1,12 +1,6 @@
 'use client';
 
 import { useState, useCallback, useRef, useMemo } from 'react';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
-import { Badge } from '@/components/ui/badge';
-import { storageConfigApi } from '@/lib/api';
 import { toast } from 'sonner';
 import {
   Loader2,
@@ -18,10 +12,11 @@ import {
   Trash2,
   ShieldCheck,
 } from 'lucide-react';
-import { ConfigProviderCard } from './ConfigProviderCard';
-import { FormDialog } from '@/components/common/FormDialog';
-import { confirm } from '@/components/common/ConfirmPopover';
-import { Loading } from '@/components/common/Loading';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { Badge } from '@/components/ui/badge';
 import {
   Select,
   SelectContent,
@@ -29,8 +24,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { FormDialog } from '@/components/common/FormDialog';
+import { confirm } from '@/components/common/ConfirmPopover';
+import { Loading } from '@/components/common/Loading';
+import { storageConfigApi } from '@/lib/api';
 import { useProviderSettings } from '@/hooks/dashboard/useProviderSettings';
 import { useProviderCard } from '@/hooks/dashboard/useProviderCard';
+import { ConfigProviderCard } from './ConfigProviderCard';
 
 const TYPE_ICONS = {
   local: HardDrive,
@@ -434,6 +434,7 @@ function StorageProviderCard({
     formData,
     setFormData,
     saving,
+    toggling,
     isEditing,
     isTesting,
     handleEditClick,
@@ -454,6 +455,18 @@ function StorageProviderCard({
     testingProvider: testingSlug,
     setTestingProvider: setTestingSlug,
   });
+
+  const isDirty = useMemo(() => {
+    const initial = buildInitialFormData(provider);
+    return configFields.some((field) => {
+      const cur = formData[field.key];
+      const orig = initial[field.key];
+      if (field.type === 'boolean') {
+        return Boolean(cur) !== Boolean(orig);
+      }
+      return String(cur ?? '') !== String(orig ?? '');
+    });
+  }, [formData, provider, configFields]);
 
   const handleFieldChange = (key, value) => {
     setFormData((prev) => ({ ...prev, [key]: value }));
@@ -626,6 +639,7 @@ function StorageProviderCard({
       icon={Icon}
       isEnabled={provider.isEnabled}
       isEditing={isEditing}
+      switchDisabled={saving || toggling}
       onToggleEnabled={handleToggleEnabled}
       onEditClick={configFields.length > 0 ? handleEditClick : undefined}
       onCancelClick={configFields.length > 0 ? handleCancelClick : undefined}
@@ -659,12 +673,19 @@ function StorageProviderCard({
           </Button>
 
           {metadata.supportsTest && (
-            <Button variant="outline" onClick={() => handleTest()} disabled={isTesting}>
+            <Button
+              variant="outline"
+              onClick={() => handleTest()}
+              disabled={isTesting || saving || isDirty}
+              title={isDirty ? '请先保存修改后再测试连接' : undefined}
+            >
               {isTesting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
                   测试中...
                 </>
+              ) : isDirty ? (
+                '保存后可测试'
               ) : (
                 '测试连接'
               )}

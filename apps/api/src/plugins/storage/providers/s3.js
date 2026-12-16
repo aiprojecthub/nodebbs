@@ -153,8 +153,15 @@ export class S3Provider extends BaseStorageProvider {
   };
 
   constructor(config = {}) {
-    super(config);
+    const normalized = { ...(config || {}) };
+    for (const key of ['accessKeyId', 'secretAccessKey', 'bucket', 'region', 'endpoint', 'customDomain', 'keyPrefix']) {
+      if (typeof normalized[key] === 'string') {
+        normalized[key] = normalized[key].trim();
+      }
+    }
+    super(normalized);
     this.client = null;
+    this._clientPromise = null;
   }
 
   buildObjectKey(relativeKey) {
@@ -165,6 +172,16 @@ export class S3Provider extends BaseStorageProvider {
   }
 
   validateDraftConfig(config = {}) {
+    if (config.bucket && String(config.bucket).trim() !== '') {
+      const bucket = String(config.bucket).trim();
+      if (/[\s/?#\\]/.test(bucket)) {
+        throw new StorageError(
+          StorageErrorCode.INVALID_CONFIG,
+          'Bucket 名称不能包含空白字符或斜杠等非法字符'
+        );
+      }
+    }
+
     if (config.endpoint && String(config.endpoint).trim() !== '') {
       if (!isValidExternalHttpUrl(String(config.endpoint))) {
         throw new StorageError(
@@ -200,39 +217,49 @@ export class S3Provider extends BaseStorageProvider {
 
   async _getClient() {
     if (this.client) return this.client;
+    if (this._clientPromise) return this._clientPromise;
 
-    let S3Client;
+    this._clientPromise = (async () => {
+      let S3Client;
+      try {
+        ({ S3Client } = await import('@aws-sdk/client-s3'));
+      } catch {
+        throw new StorageError(
+          StorageErrorCode.PROVIDER_NOT_CONFIGURED,
+          '请先安装 @aws-sdk/client-s3: pnpm --filter api add @aws-sdk/client-s3 @aws-sdk/lib-storage'
+        );
+      }
+
+      const clientConfig = {
+        region: this.config.region || 'us-east-1',
+        credentials: {
+          accessKeyId: this.config.accessKeyId,
+          secretAccessKey: this.config.secretAccessKey,
+        },
+        // 兼容 Cloudflare R2 / 阿里云 OSS / MinIO 等 S3 兼容存储：
+        // 避免 AWS SDK v3 默认在预签名 PUT URL 中注入空体 CRC32 校验参数导致浏览器直传失败
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+        responseChecksumValidation: 'WHEN_REQUIRED',
+      };
+
+      if (this.config.endpoint) {
+        clientConfig.endpoint = this.config.endpoint;
+      }
+
+      if (this.config.forcePathStyle) {
+        clientConfig.forcePathStyle = true;
+      }
+
+      const client = new S3Client(clientConfig);
+      this.client = client;
+      return client;
+    })();
+
     try {
-      ({ S3Client } = await import('@aws-sdk/client-s3'));
-    } catch {
-      throw new StorageError(
-        StorageErrorCode.PROVIDER_NOT_CONFIGURED,
-        '请先安装 @aws-sdk/client-s3: pnpm --filter api add @aws-sdk/client-s3 @aws-sdk/lib-storage'
-      );
+      return await this._clientPromise;
+    } finally {
+      this._clientPromise = null;
     }
-
-    const clientConfig = {
-      region: this.config.region || 'us-east-1',
-      credentials: {
-        accessKeyId: this.config.accessKeyId,
-        secretAccessKey: this.config.secretAccessKey,
-      },
-      // 兼容 Cloudflare R2 / 阿里云 OSS / MinIO 等 S3 兼容存储：
-      // 避免 AWS SDK v3 默认在预签名 PUT URL 中注入空体 CRC32 校验参数导致浏览器直传失败
-      requestChecksumCalculation: 'WHEN_REQUIRED',
-      responseChecksumValidation: 'WHEN_REQUIRED',
-    };
-
-    if (this.config.endpoint) {
-      clientConfig.endpoint = this.config.endpoint;
-    }
-
-    if (this.config.forcePathStyle) {
-      clientConfig.forcePathStyle = true;
-    }
-
-    this.client = new S3Client(clientConfig);
-    return this.client;
   }
 
   async upload(fileData, key, options = {}) {
@@ -269,6 +296,10 @@ export class S3Provider extends BaseStorageProvider {
    * 流式分片上传本地临时文件，避免大文件整份读入内存导致 OOM
    */
   async uploadFromFile(tmpPath, key, options = {}) {
+    // 先确保客户端、SDK 模块就绪且文件可读，避免 createReadStream 在 await 期间抛未捕获 error 导致进程崩溃
+    await this._getClient();
+    await import('@aws-sdk/lib-storage');
+    await fs.promises.access(tmpPath, fs.constants.R_OK);
     const readStream = fs.createReadStream(tmpPath);
     try {
       return await this.upload(readStream, key, options);
@@ -347,13 +378,16 @@ export class S3Provider extends BaseStorageProvider {
         ContentType: contentType,
       };
 
-      // 绑定精确字节长度参与 SigV4 签名，防止客户端篡改文件体积绕过配额
-      if (Number.isFinite(options.size) && options.size > 0) {
+      // 绑定精确字节长度与 Content-Type 参与 SigV4 签名，防止客户端篡改文件体积或 MIME 绕过校验
+      if (Number.isSafeInteger(options.size) && options.size > 0) {
         commandParams.ContentLength = options.size;
       }
 
       const command = new PutObjectCommand(commandParams);
-      const url = await getSignedUrl(client, command, { expiresIn: expires });
+      const url = await getSignedUrl(client, command, {
+        expiresIn: expires,
+        signableHeaders: new Set(['content-type']),
+      });
       return {
         supported: true,
         url,
@@ -423,6 +457,7 @@ export class S3Provider extends BaseStorageProvider {
   }
 
   async destroy() {
+    this._clientPromise = null;
     if (this.client && typeof this.client.destroy === 'function') {
       try {
         this.client.destroy();

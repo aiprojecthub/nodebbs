@@ -65,7 +65,7 @@ export class LocalStorageProvider extends BaseStorageProvider {
       throw new StorageError(StorageErrorCode.UPLOAD_FAILED, '非法的存储路径');
     }
     const filepath = path.resolve(this.basePath, cleanKey);
-    if (!filepath.startsWith(this.basePath + path.sep) && filepath !== this.basePath) {
+    if (!filepath.startsWith(this.basePath + path.sep)) {
       throw new StorageError(
         StorageErrorCode.UPLOAD_FAILED,
         '非法的存储路径'
@@ -111,7 +111,12 @@ export class LocalStorageProvider extends BaseStorageProvider {
       await fs.promises.writeFile(filepath, fileData);
     } else if (fileData instanceof Readable || typeof fileData.pipe === 'function') {
       const writeStream = fs.createWriteStream(filepath);
-      await pipeline(fileData, writeStream);
+      try {
+        await pipeline(fileData, writeStream);
+      } catch (error) {
+        await fs.promises.unlink(filepath).catch(() => {});
+        throw error;
+      }
     } else {
       throw new StorageError(
         StorageErrorCode.UPLOAD_FAILED,
@@ -190,6 +195,12 @@ export class LocalStorageProvider extends BaseStorageProvider {
     try {
       stat = await fs.promises.stat(filepath);
     } catch {
+      throw new StorageError(
+        StorageErrorCode.FILE_NOT_FOUND,
+        '文件不存在'
+      );
+    }
+    if (!stat.isFile()) {
       throw new StorageError(
         StorageErrorCode.FILE_NOT_FOUND,
         '文件不存在'

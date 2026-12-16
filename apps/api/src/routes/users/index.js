@@ -1478,12 +1478,18 @@ export default async function userRoutes(fastify, options) {
     }
 
     if (permanent) {
-      // 硬删除前先执行各业务模块注册的同步清理钩子（如解除非 cascade 外键关联）
+      // 硬删除前先执行各业务模块注册的同步清理钩子（如解除非 cascade 外键关联、采集待删文件快照）
+      const lifecycleCtx = {};
       if (fastify.userLifecycle) {
-        await fastify.userLifecycle.runBeforeDelete(userId);
+        await fastify.userLifecycle.runBeforeDelete(userId, lifecycleCtx);
       }
 
       await db.delete(users).where(eq(users.id, userId));
+
+      // 数据库删除成功后再执行不可逆外部资源清理（如对象存储物理文件）
+      if (fastify.userLifecycle?.runAfterDelete) {
+        await fastify.userLifecycle.runAfterDelete(userId, lifecycleCtx);
+      }
 
       // 触发用户删除事件
       if (fastify.eventBus) {

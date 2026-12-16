@@ -19,7 +19,7 @@ const AUDITED_SETTING_LABELS = {
 /**
  * 检查用户是否有权限访问某个设置
  */
-function canAccessSetting(setting, userRole) {
+function canAccessSetting(setting, canManageSettings) {
   if (!setting) return false;
 
   const { accessLevel } = setting;
@@ -29,23 +29,23 @@ function canAccessSetting(setting, userRole) {
     return true;
   }
 
-  // 管理员级别设置
+  // 管理员级别设置（与 PATCH /:key 的 dashboard.settings 权限保持一致）
   if (accessLevel === ACCESS_LEVEL.ADMIN) {
-    return userRole === 'admin';
+    return Boolean(canManageSettings);
   }
 
   return false;
 }
 
 /**
- * 根据用户角色过滤设置
+ * 根据用户权限过滤设置
  */
-function filterSettingsByRole(settings, userRole) {
+function filterSettingsByAccess(settings, canManageSettings) {
   const filtered = {};
 
   for (const [key, value] of Object.entries(settings)) {
     const settingConfig = SETTINGS_MAP[key];
-    if (canAccessSetting(settingConfig, userRole)) {
+    if (canAccessSetting(settingConfig, canManageSettings)) {
       filtered[key] = value;
     }
   }
@@ -54,7 +54,16 @@ function filterSettingsByRole(settings, userRole) {
 }
 
 export default async function settingsRoutes(fastify) {
-  // 获取所有系统配置（根据用户角色过滤）
+  async function hasSettingsAccess(request) {
+    if (!request.user) return false;
+    if (request.user.isAdmin || request.user.role === 'admin') return true;
+    if (fastify.permission) {
+      return fastify.permission.hasAnyPermission(request.user.id, ['dashboard.settings']);
+    }
+    return false;
+  }
+
+  // 获取所有系统配置（根据用户权限过滤）
   fastify.get(
     '/',
     {
@@ -68,11 +77,10 @@ export default async function settingsRoutes(fastify) {
       try {
         const formattedSettings = await fastify.settings.getDetailedSettings();
 
-        // 根据用户角色过滤设置
-        const userRole = request.user?.role || null;
-        const filteredSettings = filterSettingsByRole(
+        const canManageSettings = await hasSettingsAccess(request);
+        const filteredSettings = filterSettingsByAccess(
           formattedSettings,
-          userRole
+          canManageSettings
         );
 
         return filteredSettings;
@@ -111,8 +119,8 @@ export default async function settingsRoutes(fastify) {
         }
 
         // 检查用户是否有权限访问此设置
-        const userRole = request.user?.role || null;
-        if (!canAccessSetting(settingConfig, userRole)) {
+        const canManageSettings = await hasSettingsAccess(request);
+        if (!canAccessSetting(settingConfig, canManageSettings)) {
           return reply.code(403).send({ error: '无权访问此配置项' });
         }
 

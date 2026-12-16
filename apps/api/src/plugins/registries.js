@@ -126,24 +126,44 @@ async function registriesPlugin(fastify) {
 
   // ============ 4. 用户生命周期同步钩子 ============
   const beforeDeleteHooks = new Map();
+  const afterDeleteHooks = new Map();
 
   fastify.decorate('userLifecycle', {
     /**
-     * 注册用户硬删除前的同步清理钩子（避免外键约束冲突）
+     * 注册用户硬删除前的同步清理钩子（避免外键约束冲突，或采集删除快照写入 context）
      * @param {string} name
-     * @param {(userId: number) => Promise<void>} hook
+     * @param {(userId: number, context?: object) => Promise<void>} hook
      */
     registerBeforeDelete(name, hook) {
       beforeDeleteHooks.set(name, hook);
       fastify.log.debug(`[扩展点] userLifecycle.beforeDelete 已注册: ${name}`);
     },
-    async runBeforeDelete(userId) {
+    /**
+     * 注册用户硬删除成功后的善后清理钩子（如不可逆的对象存储物理文件删除）
+     * @param {string} name
+     * @param {(userId: number, context?: object) => Promise<void>} hook
+     */
+    registerAfterDelete(name, hook) {
+      afterDeleteHooks.set(name, hook);
+      fastify.log.debug(`[扩展点] userLifecycle.afterDelete 已注册: ${name}`);
+    },
+    async runBeforeDelete(userId, context = {}) {
       for (const [name, hook] of beforeDeleteHooks.entries()) {
         try {
-          await hook(userId);
+          await hook(userId, context);
         } catch (error) {
           fastify.log.error(error, `[扩展点] userLifecycle.beforeDelete:${name} 执行失败`);
           throw error;
+        }
+      }
+    },
+    async runAfterDelete(userId, context = {}) {
+      for (const [name, hook] of afterDeleteHooks.entries()) {
+        try {
+          await hook(userId, context);
+        } catch (error) {
+          // 数据库用户记录已删除，善后钩子失败仅告警不阻断响应
+          fastify.log.error(error, `[扩展点] userLifecycle.afterDelete:${name} 执行失败`);
         }
       }
     },

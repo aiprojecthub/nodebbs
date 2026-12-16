@@ -11,6 +11,7 @@
  */
 
 const TICKET_KEY_PREFIX = 'upload:presign:ticket:';
+const MAX_MEMORY_TICKETS = 10000;
 
 /** @type {Map<string, { data: object, expiresAt: number }>} */
 const memoryTickets = new Map();
@@ -21,6 +22,16 @@ function pruneExpiredMemoryTickets() {
     if (entry.expiresAt <= now) {
       memoryTickets.delete(k);
     }
+  }
+}
+
+function enforceMemoryTicketLimit() {
+  if (memoryTickets.size < MAX_MEMORY_TICKETS) return;
+  pruneExpiredMemoryTickets();
+  while (memoryTickets.size >= MAX_MEMORY_TICKETS) {
+    const oldestKey = memoryTickets.keys().next().value;
+    if (oldestKey === undefined) break;
+    memoryTickets.delete(oldestKey);
   }
 }
 
@@ -44,7 +55,7 @@ export async function savePresignTicket(fastify, storageKey, payload, ttlSeconds
     }
   }
 
-  pruneExpiredMemoryTickets();
+  enforceMemoryTicketLimit();
   memoryTickets.set(storageKey, {
     data: payload,
     expiresAt: Date.now() + ttlSeconds * 1000,

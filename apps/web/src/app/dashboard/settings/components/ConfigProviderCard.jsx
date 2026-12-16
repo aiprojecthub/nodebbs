@@ -14,6 +14,7 @@ export function ConfigProviderCard({
   icon: Icon,
   isEnabled,
   isEditing,
+  switchDisabled = false,
   onToggleEnabled,
   onEditClick,
   onCancelClick,
@@ -70,6 +71,7 @@ export function ConfigProviderCard({
             <div className="flex items-center gap-2">
               <Switch
                 checked={isEnabled}
+                disabled={switchDisabled}
                 onCheckedChange={onToggleEnabled}
                 onClick={(e) => e.stopPropagation()}
                 className="data-[state=checked]:bg-primary"

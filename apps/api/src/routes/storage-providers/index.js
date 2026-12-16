@@ -23,8 +23,8 @@ export default async function storageProvidersRoutes(fastify) {
   /**
    * 统计单个存储商的文件引用数量
    */
-  async function getFileCountBySlug(slug) {
-    const [row] = await db
+  async function getFileCountBySlug(slug, client = db) {
+    const [row] = await client
       .select({ count: sql`count(*)::int` })
       .from(files)
       .where(eq(files.provider, slug));
@@ -161,85 +161,113 @@ export default async function storageProvidersRoutes(fastify) {
       const updateData = request.body || {};
 
       try {
-        const [existing] = await db
-          .select()
-          .from(storageProviders)
-          .where(eq(storageProviders.slug, slug))
-          .limit(1);
-
-        if (!existing) {
-          return reply.code(404).send({ error: '存储服务商不存在' });
-        }
-
-        const secretFields = getStorageProviderSecretFields(existing.type);
-        const existingConfig = parseRawConfig(existing.config);
-
-        const nextStoredConfig =
-          updateData.config !== undefined
-            ? mergeAndEncryptProviderConfig(existingConfig, updateData.config, secretFields)
-            : mergeAndEncryptProviderConfig(existingConfig, {}, secretFields);
-
-        const willBeEnabled =
-          updateData.isEnabled !== undefined ? updateData.isEnabled : existing.isEnabled;
-
-        // 启用或处于启用态时，必须可正常解密并通过完整驱动校验；
-        // 停用态允许保存草稿或关闭服务商，避免密钥轮换/解密失败导致 500 死锁
-        if (willBeEnabled) {
-          let decryptedCandidate;
-          try {
-            decryptedCandidate = decryptProviderConfig(nextStoredConfig, secretFields);
-          } catch (decryptError) {
-            fastify.log.warn(
-              decryptError,
-              `[存储] ${slug} 密钥解密失败（可能因 ENCRYPTION_KEY 变更）`
-            );
-            return reply.code(400).send({
-              error: '已有密钥解密失败（可能因加密密钥已变更），请重新填写敏感密钥并保存后再启用',
-            });
-          }
-
-          try {
-            const validator = await createStorageProvider(existing.type, decryptedCandidate);
-            validator.validateConfig(decryptedCandidate);
-          } catch (validationError) {
-            return reply.code(400).send({ error: validationError.message });
-          }
-        } else if (updateData.config !== undefined) {
-          try {
-            const validator = await createStorageProvider(existing.type, nextStoredConfig);
-            validator.validateDraftConfig(nextStoredConfig);
-          } catch (validationError) {
-            return reply.code(400).send({ error: validationError.message });
-          }
-        }
-
-        const setData = {};
-        if (updateData.isEnabled !== undefined) setData.isEnabled = updateData.isEnabled;
-        if (updateData.displayName !== undefined) setData.displayName = updateData.displayName;
-        if (updateData.displayOrder !== undefined) setData.displayOrder = updateData.displayOrder;
-
-        const nextConfigStr = JSON.stringify(nextStoredConfig);
-        if (updateData.config !== undefined || nextConfigStr !== existing.config) {
-          setData.config = nextConfigStr;
-        }
-
-        let updatedRow = existing;
         const invalidatedSlugs = [slug];
+        let existing = null;
+        let secretFields = [];
+        let updatedRow = null;
 
-        if (Object.keys(setData).length > 0) {
-          if (updateData.isEnabled === true) {
-            // 事务 + 按主键升序行锁串行化并发启用，杜绝双启用竞态与死锁
-            updatedRow = await db.transaction(async (tx) => {
-              const lockedRows = await tx
-                .select({
-                  id: storageProviders.id,
-                  slug: storageProviders.slug,
-                  isEnabled: storageProviders.isEnabled,
-                })
-                .from(storageProviders)
-                .orderBy(asc(storageProviders.id))
-                .for('update');
+        // 事务 + 行锁串行化读-改-写：
+        // - 变更启用态时按 id 升序锁全表，防止双启用竞态、死锁及关闭最后一个启用存储商
+        // - 仅更新配置时锁定目标行，防止并发覆盖或锁外快照陈旧
+        const txResult = await db.transaction(async (tx) => {
+          let targetRow = null;
+          let lockedRows = [];
 
+          if (updateData.isEnabled !== undefined) {
+            lockedRows = await tx
+              .select()
+              .from(storageProviders)
+              .orderBy(asc(storageProviders.id))
+              .for('update');
+            targetRow = lockedRows.find((r) => r.slug === slug) || null;
+          } else {
+            const [row] = await tx
+              .select()
+              .from(storageProviders)
+              .where(eq(storageProviders.slug, slug))
+              .for('update')
+              .limit(1);
+            targetRow = row || null;
+          }
+
+          if (!targetRow) {
+            return { errorStatus: 404, errorMessage: '存储服务商不存在' };
+          }
+
+          // 禁止停用当前唯一启用中的存储服务商，避免前端全显停用而后端静默回退本地写入
+          if (updateData.isEnabled === false && targetRow.isEnabled) {
+            const otherEnabled = lockedRows.some((r) => r.slug !== slug && r.isEnabled);
+            if (!otherEnabled) {
+              return {
+                errorStatus: 400,
+                errorMessage: '系统至少需要保留一个启用中的存储服务商，请直接启用目标存储服务商进行切换',
+              };
+            }
+          }
+
+          const rowSecretFields = getStorageProviderSecretFields(targetRow.type);
+          const existingConfig = parseRawConfig(targetRow.config);
+
+          const nextStoredConfig =
+            updateData.config !== undefined
+              ? mergeAndEncryptProviderConfig(existingConfig, updateData.config, rowSecretFields)
+              : mergeAndEncryptProviderConfig(existingConfig, {}, rowSecretFields);
+
+          const willBeEnabled =
+            updateData.isEnabled !== undefined ? updateData.isEnabled : targetRow.isEnabled;
+
+          // 启用或处于启用态时，必须可正常解密并通过完整驱动校验；
+          // 停用态允许保存草稿或关闭服务商，避免密钥轮换/解密失败导致 500 死锁
+          if (willBeEnabled) {
+            let decryptedCandidate;
+            try {
+              decryptedCandidate = decryptProviderConfig(nextStoredConfig, rowSecretFields);
+            } catch (decryptError) {
+              fastify.log.warn(
+                decryptError,
+                `[存储] ${slug} 密钥解密失败（可能因 ENCRYPTION_KEY 变更）`
+              );
+              return {
+                errorStatus: 400,
+                errorMessage:
+                  '已有密钥解密失败（可能因加密密钥已变更），请重新填写敏感密钥并保存后再启用',
+              };
+            }
+
+            let validator;
+            try {
+              validator = await createStorageProvider(targetRow.type, decryptedCandidate);
+              validator.validateConfig(decryptedCandidate);
+            } catch (validationError) {
+              return { errorStatus: 400, errorMessage: validationError.message };
+            } finally {
+              await validator?.destroy?.().catch(() => {});
+            }
+          } else if (updateData.config !== undefined) {
+            let validator;
+            try {
+              validator = await createStorageProvider(targetRow.type, nextStoredConfig);
+              validator.validateDraftConfig(nextStoredConfig);
+            } catch (validationError) {
+              return { errorStatus: 400, errorMessage: validationError.message };
+            } finally {
+              await validator?.destroy?.().catch(() => {});
+            }
+          }
+
+          const setData = {};
+          if (updateData.isEnabled !== undefined) setData.isEnabled = updateData.isEnabled;
+          if (updateData.displayName !== undefined) setData.displayName = updateData.displayName;
+          if (updateData.displayOrder !== undefined) setData.displayOrder = updateData.displayOrder;
+
+          const nextConfigStr = JSON.stringify(nextStoredConfig);
+          if (updateData.config !== undefined || nextConfigStr !== targetRow.config) {
+            setData.config = nextConfigStr;
+          }
+
+          let nextRow = targetRow;
+          if (Object.keys(setData).length > 0) {
+            if (updateData.isEnabled === true) {
               for (const r of lockedRows) {
                 if (r.isEnabled && r.slug !== slug) {
                   invalidatedSlugs.push(r.slug);
@@ -250,29 +278,31 @@ export default async function storageProvidersRoutes(fastify) {
                 .update(storageProviders)
                 .set({ isEnabled: false })
                 .where(eq(storageProviders.isEnabled, true));
+            }
 
-              const [row] = await tx
-                .update(storageProviders)
-                .set(setData)
-                .where(eq(storageProviders.slug, slug))
-                .returning();
-
-              return row;
-            });
-          } else {
-            const [row] = await db
+            const [row] = await tx
               .update(storageProviders)
               .set(setData)
               .where(eq(storageProviders.slug, slug))
               .returning();
-            updatedRow = row;
+            nextRow = row;
           }
+
+          return {
+            existing: targetRow,
+            secretFields: rowSecretFields,
+            updatedRow: nextRow,
+          };
+        });
+
+        if (txResult.errorStatus) {
+          return reply.code(txResult.errorStatus).send({ error: txResult.errorMessage });
         }
 
-        // 精准失效本次涉及的所有 slug（含被切下线的旧服务商与当前服务商）及 active Redis 缓存
-        await fastify.storage.invalidateCache(invalidatedSlugs, {
-          clearAllLocal: updateData.isEnabled === true,
-        });
+        ({ existing, secretFields, updatedRow } = txResult);
+
+        // 精准失效本次涉及的所有 slug（含被切下线的旧服务商与当前服务商）及 active Redis 缓存，不破坏无关历史 provider 连接
+        await fastify.storage.invalidateCache(invalidatedSlugs);
 
         // 写入审计日志（绝不记录密钥明文）
         if (fastify.oplog) {
@@ -439,11 +469,14 @@ export default async function storageProvidersRoutes(fastify) {
         const secretFields = getStorageProviderSecretFields(type);
         const storedConfig = mergeAndEncryptProviderConfig({}, config || {}, secretFields);
 
+        let validator;
         try {
-          const validator = await createStorageProvider(type, storedConfig);
+          validator = await createStorageProvider(type, storedConfig);
           validator.validateDraftConfig(storedConfig);
         } catch (validationError) {
           return reply.code(400).send({ error: validationError.message });
+        } finally {
+          await validator?.destroy?.().catch(() => {});
         }
 
         const allProviders = await db
@@ -532,36 +565,49 @@ export default async function storageProvidersRoutes(fastify) {
       const { slug } = request.params;
 
       try {
-        const [record] = await db
-          .select()
-          .from(storageProviders)
-          .where(eq(storageProviders.slug, slug))
-          .limit(1);
+        // 事务 + 行锁防止「检查启用态/文件引用」与「删除」之间发生 TOCTOU 竞态
+        const txResult = await db.transaction(async (tx) => {
+          const [target] = await tx
+            .select()
+            .from(storageProviders)
+            .where(eq(storageProviders.slug, slug))
+            .for('update')
+            .limit(1);
 
-        if (!record) {
-          return reply.code(404).send({ error: '存储服务商不存在' });
+          if (!target) {
+            return { errorStatus: 404, errorMessage: '存储服务商不存在' };
+          }
+
+          const metadata = getStorageProviderMetadata(target.type);
+          if (target.type === 'local' || metadata?.canDelete === false) {
+            return { errorStatus: 400, errorMessage: '该存储服务商不可删除' };
+          }
+
+          if (target.isEnabled) {
+            return { errorStatus: 400, errorMessage: '请先切换到其他存储服务商后再删除' };
+          }
+
+          // 引用保护：仍有历史文件指向该服务商时禁止删除，防止后续下载/删除报 PROVIDER_NOT_CONFIGURED
+          const fileCount = await getFileCountBySlug(slug, tx);
+          if (fileCount > 0) {
+            return {
+              errorStatus: 409,
+              errorMessage: `该存储服务商下仍有 ${fileCount} 个已上传文件，请先清理或迁移历史文件后再删除`,
+            };
+          }
+
+          await tx
+            .delete(storageProviders)
+            .where(eq(storageProviders.slug, slug));
+
+          return { record: target };
+        });
+
+        if (txResult.errorStatus) {
+          return reply.code(txResult.errorStatus).send({ error: txResult.errorMessage });
         }
 
-        const metadata = getStorageProviderMetadata(record.type);
-        if (record.type === 'local' || metadata?.canDelete === false) {
-          return reply.code(400).send({ error: '该存储服务商不可删除' });
-        }
-
-        if (record.isEnabled) {
-          return reply.code(400).send({ error: '请先切换到其他存储服务商后再删除' });
-        }
-
-        // 引用保护：仍有历史文件指向该服务商时禁止删除，防止后续下载/删除报 PROVIDER_NOT_CONFIGURED
-        const fileCount = await getFileCountBySlug(slug);
-        if (fileCount > 0) {
-          return reply.code(409).send({
-            error: `该存储服务商下仍有 ${fileCount} 个已上传文件，请先清理或迁移历史文件后再删除`,
-          });
-        }
-
-        await db
-          .delete(storageProviders)
-          .where(eq(storageProviders.slug, slug));
+        const { record } = txResult;
 
         await fastify.storage.invalidateCache(slug);
 

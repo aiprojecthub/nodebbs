@@ -28,7 +28,7 @@ import {
   decryptProviderConfig,
 } from './utils/secretConfig.js';
 import { StorageError, StorageErrorCode } from './errors.js';
-import { isUsingFallbackEncryptionKey } from '../../utils/secretCrypto.js';
+import { isEncryptedSecret, isUsingFallbackEncryptionKey } from '../../utils/secretCrypto.js';
 import {
   DEFAULT_IMAGE_EXTENSIONS,
   registerCategoryDefaultExtensions,
@@ -38,6 +38,8 @@ import { isProd } from '../../config/env.js';
 const PROVIDER_CACHE_TTL_SECONDS = 30;
 const ACTIVE_CACHE_KEY = 'storage:provider:active';
 const TMP_FILE_MAX_AGE_MS = 2 * 60 * 60 * 1000; // 2 小时
+const INSTANCE_DESTROY_GRACE_MS = 30 * 1000; // 旧连接宽限释放窗口，避免掐断在途流
+const USER_DELETE_CONCURRENCY = 8;
 
 const CORE_UPLOAD_CATEGORIES = [
   {
@@ -81,6 +83,26 @@ async function storagePlugin(fastify, options) {
 
   /** @type {Map<string, { instance: import('./providers/base.js').BaseStorageProvider, fingerprint: string }>} */
   const providerInstances = new Map();
+
+  /** @type {Map<string, Promise<import('./providers/base.js').BaseStorageProvider>>} */
+  const providerInFlight = new Map();
+
+  /** @type {Set<{ timer: NodeJS.Timeout, instance: import('./providers/base.js').BaseStorageProvider }>} */
+  const pendingDestroys = new Set();
+
+  /**
+   * 宽限延迟销毁被替换的 provider 客户端，避免立即关闭连接池掐断在途大文件上传/下载流
+   */
+  function scheduleInstanceDestroy(instance) {
+    if (!instance || typeof instance.destroy !== 'function') return;
+    const entry = { timer: null, instance };
+    entry.timer = setTimeout(() => {
+      pendingDestroys.delete(entry);
+      instance.destroy().catch(() => {});
+    }, INSTANCE_DESTROY_GRACE_MS);
+    entry.timer.unref?.();
+    pendingDestroys.add(entry);
+  }
 
   /** @type {Map<string, { name: string, label: string, visibility: 'public' | 'private', ipxEnabled: boolean, defaultExtensions: string[], badgeColor?: string }>} */
   const categoryRegistry = new Map();
@@ -173,7 +195,53 @@ async function storagePlugin(fastify, options) {
   }
 
   /**
-   * 获取或创建 provider 实例（按配置指纹命中缓存，配置变化自动重建并释放旧连接）
+   * 基于已加载的数据库记录获取或构建 provider 实例（按配置指纹命中缓存，合并并发初始化，旧实例宽限延迟释放）
+   */
+  async function getProviderFromRecord(record) {
+    const slug = record.slug;
+    const fingerprint = buildConfigFingerprint(record);
+    const cached = providerInstances.get(slug);
+    if (cached && cached.fingerprint === fingerprint) {
+      return cached.instance;
+    }
+
+    const inFlightKey = `${slug}:${fingerprint}`;
+    const existingPromise = providerInFlight.get(inFlightKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const buildPromise = (async () => {
+      const config = getDecryptedConfig(record);
+      const instance = await createStorageProvider(record.type, config);
+
+      const prev = providerInstances.get(slug);
+      if (prev && prev.fingerprint === fingerprint) {
+        // 极端竞态下已有同指纹实例，释放新建的冗余实例
+        instance.destroy?.().catch(() => {});
+        return prev.instance;
+      }
+
+      if (prev?.instance) {
+        scheduleInstanceDestroy(prev.instance);
+      }
+
+      providerInstances.set(slug, { instance, fingerprint });
+      return instance;
+    })();
+
+    providerInFlight.set(inFlightKey, buildPromise);
+    try {
+      return await buildPromise;
+    } finally {
+      if (providerInFlight.get(inFlightKey) === buildPromise) {
+        providerInFlight.delete(inFlightKey);
+      }
+    }
+  }
+
+  /**
+   * 获取或创建 provider 实例（按配置指纹命中缓存，配置变化自动重建并宽限释放旧连接）
    */
   async function getProvider(slug) {
     const record = await getProviderRecord(slug);
@@ -183,39 +251,32 @@ async function storagePlugin(fastify, options) {
         `存储服务商 ${slug} 未配置`
       );
     }
-
-    const fingerprint = buildConfigFingerprint(record);
-    const cached = providerInstances.get(slug);
-    if (cached && cached.fingerprint === fingerprint) {
-      return cached.instance;
-    }
-
-    const config = getDecryptedConfig(record);
-    const instance = await createStorageProvider(record.type, config);
-
-    if (cached?.instance) {
-      cached.instance.destroy?.().catch(() => {});
-    }
-
-    providerInstances.set(slug, { instance, fingerprint });
-    return instance;
+    return getProviderFromRecord(record);
   }
 
   /**
-   * 获取当前活跃的 provider（已启用的，或回退到 local）
+   * 获取当前活跃的 provider（已启用的，或回退到 local；复用同一份记录避免双键分裂与重复解密）
    */
   async function getActiveProvider() {
     const record = await getEnabledProviderRecord();
-    const slug = record ? record.slug : 'local';
-    const provider = await getProvider(slug);
-    const config = record ? getDecryptedConfig(record) : {};
-    return { provider, name: slug, config };
+    if (record) {
+      const provider = await getProviderFromRecord(record);
+      return { provider, name: record.slug, config: provider.config || {} };
+    }
+    const provider = await getProvider('local');
+    return { provider, name: 'local', config: provider.config || {} };
   }
 
   /**
    * 仅销毁本进程缓存的 provider 客户端连接（用于进程优雅退出 onClose，不触碰共享 Redis 缓存）
    */
   async function destroyLocalInstances() {
+    for (const entry of pendingDestroys) {
+      clearTimeout(entry.timer);
+      await entry.instance.destroy?.().catch(() => {});
+    }
+    pendingDestroys.clear();
+
     for (const cached of providerInstances.values()) {
       await cached?.instance?.destroy?.().catch(() => {});
     }
@@ -223,7 +284,7 @@ async function storagePlugin(fastify, options) {
   }
 
   /**
-   * 清除 provider 缓存并销毁底层客户端连接（支持传入单个或多个 slug，确保多实例 Redis 键精准失效）
+   * 清除 provider 缓存并宽限释放底层客户端连接（支持传入单个或多个 slug，确保多实例 Redis 键精准失效）
    * @param {string|string[]} [slugs]
    * @param {{ clearAllLocal?: boolean }} [opts]
    */
@@ -240,14 +301,16 @@ async function storagePlugin(fastify, options) {
       const cached = providerInstances.get(slug);
       providerInstances.delete(slug);
       if (cached?.instance) {
-        await cached.instance.destroy?.().catch(() => {});
+        scheduleInstanceDestroy(cached.instance);
       }
     }
 
     if (targetList.length === 0 || opts.clearAllLocal) {
       for (const [key, cached] of providerInstances.entries()) {
         redisKeys.add(providerRecordCacheKey(key));
-        await cached?.instance?.destroy?.().catch(() => {});
+        if (cached?.instance) {
+          scheduleInstanceDestroy(cached.instance);
+        }
       }
       providerInstances.clear();
     }
@@ -413,14 +476,23 @@ async function storagePlugin(fastify, options) {
     },
 
     /**
-     * 获取当前活跃 provider 的名称和配置
+     * 获取当前活跃 provider 的名称和非敏感配置（自动剔除敏感字段）
      * @returns {Promise<{ name: string, config: object }>}
      */
     async getActiveProviderInfo() {
       const record = await getEnabledProviderRecord();
       const name = record ? record.slug : 'local';
-      const config = record ? parseRawConfig(record.config) : {};
-      return { name, config };
+      const rawConfig = record ? parseRawConfig(record.config) : {};
+      const secretFields = new Set(
+        record ? getStorageProviderSecretFields(record.type) : []
+      );
+      const safeConfig = {};
+      for (const [key, val] of Object.entries(rawConfig)) {
+        if (secretFields.has(key)) continue;
+        if (typeof val === 'string' && isEncryptedSecret(val)) continue;
+        safeConfig[key] = val;
+      }
+      return { name, config: safeConfig };
     },
 
     /**
@@ -471,13 +543,15 @@ async function storagePlugin(fastify, options) {
       return categoryRegistry.has(name);
     },
     getCategory(name) {
-      return categoryRegistry.get(name) || null;
+      if (!name || typeof name !== 'string') return null;
+      return categoryRegistry.get(name) || categoryRegistry.get(name.toLowerCase()) || null;
     },
     listCategories() {
       return Array.from(categoryRegistry.values());
     },
     isPrivateCategory(name) {
-      const cat = categoryRegistry.get(name);
+      if (!name || typeof name !== 'string') return false;
+      const cat = categoryRegistry.get(name) || categoryRegistry.get(name.toLowerCase());
       return cat ? cat.visibility === 'private' : false;
     },
 
@@ -491,9 +565,11 @@ async function storagePlugin(fastify, options) {
     await destroyLocalInstances();
   });
 
-  // 用户硬删除前同步清理其名下物理存储对象，防止 files.user_id ON DELETE CASCADE 留下永久孤儿文件
+  // 用户硬删除两阶段清理：
+  // 1. beforeDelete 仅采集待删文件快照（此时删库尚未提交，若后续钩子或删库失败不会误删物理对象）
+  // 2. afterDelete 在数据库用户删除成功后以有界并发清理物理存储对象，防止留下孤儿文件或串行超时
   if (fastify.userLifecycle) {
-    fastify.userLifecycle.registerBeforeDelete('storage-files', async (userId) => {
+    fastify.userLifecycle.registerBeforeDelete('storage-files', async (userId, context = {}) => {
       const userFiles = await fastify.db
         .select({
           id: files.id,
@@ -505,21 +581,34 @@ async function storagePlugin(fastify, options) {
         .from(files)
         .where(eq(files.userId, userId));
 
-      if (userFiles.length === 0) return;
-
-      for (const file of userFiles) {
-        const key = file.storageKey || `${file.category}/${file.filename}`;
-        const providerSlug = file.provider || 'local';
-        try {
-          await storageService.delete(key, providerSlug);
-        } catch (err) {
-          fastify.log.warn(
-            { err, fileId: file.id, provider: providerSlug },
-            `[存储] 用户 ${userId} 删除前清理物理文件失败，继续处理其余文件`
-          );
-        }
-      }
+      context.storageFiles = userFiles;
     });
+
+    if (typeof fastify.userLifecycle.registerAfterDelete === 'function') {
+      fastify.userLifecycle.registerAfterDelete('storage-files', async (userId, context = {}) => {
+        const userFiles = Array.isArray(context?.storageFiles) ? context.storageFiles : [];
+        if (userFiles.length === 0) return;
+
+        let cursor = 0;
+        const workerCount = Math.min(USER_DELETE_CONCURRENCY, userFiles.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (cursor < userFiles.length) {
+            const file = userFiles[cursor++];
+            const key = file.storageKey || `${file.category}/${file.filename}`;
+            const providerSlug = file.provider || 'local';
+            try {
+              await storageService.delete(key, providerSlug);
+            } catch (err) {
+              fastify.log.warn(
+                { err, fileId: file.id, provider: providerSlug },
+                `[存储] 用户 ${userId} 删除后清理物理文件失败，继续处理其余文件`
+              );
+            }
+          }
+        });
+        await Promise.all(workers);
+      });
+    }
   }
 
   // 定时清理 uploads/.tmp 下残留的过期临时上传文件（异常断连或进程重启残留）
