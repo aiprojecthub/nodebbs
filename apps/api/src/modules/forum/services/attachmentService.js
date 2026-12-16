@@ -90,6 +90,7 @@ const attachmentFileSelect = {
   displayOrder: topicAttachmentFiles.displayOrder,
   downloadCount: topicAttachmentFiles.downloadCount,
   filename: files.filename,
+  storageKey: files.storageKey,
   originalName: files.originalName,
   category: files.category,
   mimetype: files.mimetype,
@@ -416,6 +417,7 @@ export async function deleteUnboundAttachmentFile(fileId, userId, storage) {
       userId: files.userId,
       category: files.category,
       filename: files.filename,
+      storageKey: files.storageKey,
       provider: files.provider,
     })
     .from(files)
@@ -454,9 +456,8 @@ async function removeFilesFromStorage(groupFiles, storage) {
   if (!storage) return;
   for (const f of groupFiles) {
     try {
-      // provider 可为 NULL（列只有 default('local')）；传假值会让 storage 回退到
-      // 当前激活的 provider，切换存储后会删错桶
-      await storage.delete(`${f.category}/${f.filename}`, f.provider || 'local');
+      const key = f.storageKey || `${f.category}/${f.filename}`;
+      await storage.delete(key, f.provider || 'local');
     } catch {
       // 存储对象可能已不存在或 provider 已下线；DB 记录仍应清理
     }
@@ -950,6 +951,7 @@ export async function cleanupExpiredDraftAttachments(storage) {
       id: files.id,
       category: files.category,
       filename: files.filename,
+      storageKey: files.storageKey,
       provider: files.provider,
     })
     .from(files)

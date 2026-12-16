@@ -7,7 +7,15 @@
  *   name?: string,               // 展示名称
  *   dependencies?: string[],     // 依赖的其他扩展 id 列表
  *   plugin: Function,            // Fastify 插件（建议用 fastify-plugin 包裹）
- *   staticDirs?: string[],       // 需要放行 IPX 图片处理的 uploads 子目录名
+ *   staticDirs?: string[],       // 兼容字段：需要放行 IPX 图片处理的公开 uploads 子目录名
+ *   uploadCategories?: Array<{
+ *     name: string,
+ *     label?: string,
+ *     visibility?: 'public' | 'private',
+ *     ipxEnabled?: boolean,
+ *     defaultExtensions?: string[],
+ *     badgeColor?: string,
+ *   }>,                          // 扩展/模块声明的上传分类（统一驱动上传校验、静态路由与后台筛选）
  *   dbSetupStatements?: Array<{ name: string, sql: string }>, // db-setup 初始化脚本执行的扩展/自定义索引 SQL
  *   permissions?: Array,         // 扩展自有权限点（Phase 2 接入）
  *   rolePermissions?: Object,    // 默认角色权限映射（Phase 2 接入）
@@ -27,6 +35,7 @@ export function defineExtension(descriptor) {
   return {
     dependencies: [],
     staticDirs: [],
+    uploadCategories: [],
     dbSetupStatements: [],
     ...descriptor,
   };
@@ -84,13 +93,19 @@ export function sortExtensions(extensionList) {
 }
 
 /**
- * 从扩展与模块清单中汇总需要放行的静态图片目录名（永远不包含 attachments）
+ * 从扩展与模块清单中汇总需要放行的静态图片目录名（仅收集公开且允许 IPX 的分类）
  * @param {Array<object>} items
  * @returns {string[]}
  */
 export function collectStaticDirs(items = []) {
   const dirs = new Set();
   for (const item of items) {
+    const categories = Array.isArray(item?.uploadCategories) ? item.uploadCategories : [];
+    for (const cat of categories) {
+      if (cat?.name && cat.visibility !== 'private' && cat.ipxEnabled !== false) {
+        dirs.add(cat.name);
+      }
+    }
     const list = item?.staticDirs || [];
     for (const dir of list) {
       if (dir && dir !== 'attachments') {
@@ -99,6 +114,42 @@ export function collectStaticDirs(items = []) {
     }
   }
   return Array.from(dirs);
+}
+
+/**
+ * 从扩展与模块清单中汇总上传分类定义（按 name 去重，后者可覆写前者）
+ * @param {Array<object>} items
+ * @returns {Array<{ name: string, label: string, visibility: 'public' | 'private', ipxEnabled: boolean, defaultExtensions?: string[], badgeColor?: string }>}
+ */
+export function collectUploadCategories(items = []) {
+  const byName = new Map();
+  for (const item of items) {
+    const categories = Array.isArray(item?.uploadCategories) ? item.uploadCategories : [];
+    for (const cat of categories) {
+      if (!cat || !cat.name) continue;
+      const visibility = cat.visibility === 'private' ? 'private' : 'public';
+      byName.set(cat.name, {
+        name: cat.name,
+        label: cat.label || cat.name,
+        visibility,
+        ipxEnabled: visibility === 'public' && cat.ipxEnabled !== false,
+        ...(Array.isArray(cat.defaultExtensions) ? { defaultExtensions: cat.defaultExtensions } : {}),
+        ...(cat.badgeColor ? { badgeColor: cat.badgeColor } : {}),
+      });
+    }
+    // 兼容仅声明 staticDirs 的历史扩展
+    const dirs = Array.isArray(item?.staticDirs) ? item.staticDirs : [];
+    for (const dir of dirs) {
+      if (!dir || byName.has(dir)) continue;
+      byName.set(dir, {
+        name: dir,
+        label: dir,
+        visibility: 'public',
+        ipxEnabled: true,
+      });
+    }
+  }
+  return Array.from(byName.values());
 }
 
 /**

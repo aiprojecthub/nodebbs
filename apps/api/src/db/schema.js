@@ -8,6 +8,7 @@ import {
   unique,
   uniqueIndex,
   integer,
+  bigint,
   jsonb,
 } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
@@ -400,18 +401,20 @@ export const files = pgTable(
 
     // 文件信息
     filename: varchar('filename', { length: 255 }).notNull(), // UUID.ext
+    storageKey: varchar('storage_key', { length: 500 }).notNull(), // 存储商内完整对象 Key（如 topics/uuid.jpg 或 prefix/topics/uuid.jpg）
     originalName: varchar('original_name', { length: 255 }), // 原始文件名
-    url: varchar('url', { length: 500 }).notNull(), // 访问路径
-    category: varchar('category', { length: 50 }).notNull(), // avatars/topics/assets
+    url: varchar('url', { length: 500 }).notNull(), // 访问路径（冗余快照，便于前端直接引用）
+    category: varchar('category', { length: 50 }).notNull(), // avatars/topics/assets/attachments 等
+    visibility: varchar('visibility', { length: 20 }).notNull().default('public'), // 'public' | 'private'
     mimetype: varchar('mimetype', { length: 100 }).notNull(),
-    size: integer('size').notNull(), // 字节
+    size: bigint('size', { mode: 'number' }).notNull(), // 字节
 
     // 图片属性（独立字段，查询频繁）
     width: integer('width'),
     height: integer('height'),
 
-    // 存储服务商标识（记录文件存储在哪个服务商，便于旧文件读取）
-    provider: varchar('provider', { length: 50 }).default('local'),
+    // 存储服务商标识（记录文件存储在哪个服务商，便于旧文件读取与删除）
+    provider: varchar('provider', { length: 50 }).notNull().default('local'),
 
     // 扩展元数据（JSON）
     metadata: text('metadata'), // blurhash, exif, duration 等
@@ -421,7 +424,9 @@ export const files = pgTable(
   (table) => [
     index('files_user_id_idx').on(table.userId),
     index('files_category_idx').on(table.category),
+    index('files_provider_idx').on(table.provider),
     index('files_created_at_idx').on(table.createdAt),
+    uniqueIndex('files_provider_storage_key_uidx').on(table.provider, table.storageKey),
   ]
 );
 

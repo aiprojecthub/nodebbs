@@ -4,29 +4,33 @@ import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import sharp from 'sharp';
-import { dirname } from '../../utils/index.js';
 import { MAX_UPLOAD_SIZE_DEFAULT_KB, EXT_MIME_MAP, defaultExtensionsFor } from '../../constants/upload.js';
 import { files } from '../../db/schema.js';
+import { resolveLocalUploadsDir } from '../../plugins/storage/providers/local.js';
+import {
+  savePresignTicket,
+  getPresignTicket,
+  deletePresignTicket,
+} from '../../plugins/storage/utils/presignTicket.js';
 
-// 允许的上传分类（attachments 为话题附件：不走公开 /uploads，只能经鉴权下载路由取回）
-const UPLOAD_CATEGORIES = ['assets', 'avatars', 'badges', 'topics', 'items', 'frames', 'emojis', 'attachments'];
+const PRESIGN_EXPIRES_SECONDS = 600;
+const PRESIGN_TICKET_TTL_SECONDS = PRESIGN_EXPIRES_SECONDS + 120;
 
 export default async function uploadRoutes(fastify) {
   fastify.post('/', {
     preHandler: [fastify.authenticate],
     schema: {
       tags: ['upload'],
-      description: '上传文件',
+      description: '上传文件（服务端中转）',
       security: [{ bearerAuth: [] }],
       querystring: {
         type: 'object',
         properties: {
           category: {
             type: 'string',
-            enum: UPLOAD_CATEGORIES,
-            default: 'assets'
-          }
-        }
+            default: 'assets',
+          },
+        },
       },
       response: {
         200: {
@@ -38,15 +42,20 @@ export default async function uploadRoutes(fastify) {
             originalName: { type: 'string' },
             mimetype: { type: 'string' },
             category: { type: 'string' },
+            visibility: { type: 'string' },
             size: { type: 'number' },
             width: { type: ['integer', 'null'] },
-            height: { type: ['integer', 'null'] }
-          }
-        }
-      }
-    }
+            height: { type: ['integer', 'null'] },
+          },
+        },
+      },
+    },
   }, async (request, reply) => {
     const category = request.query.category || 'assets';
+    const categoryDef = fastify.storage.getCategory(category);
+    if (!categoryDef) {
+      return reply.code(400).send({ error: `不支持的上传分类: ${category}` });
+    }
 
     // 1. 验证权限并获取条件限制（包含频率限制、账号时长等检查）
     // 注意：此调用会触发 Rate Limit 计数增加
@@ -58,13 +67,12 @@ export default async function uploadRoutes(fastify) {
       return reply.code(403).send({ error: error.message });
     }
 
-    // 2. 获取具体限制数值（从 RBAC 条件中读取或使用合理的后备默认值）
+    // 2. 获取具体限制数值（从 RBAC 条件中读取或使用分类默认白名单）
     const maxFileSizeKB = conditions.maxFileSize || MAX_UPLOAD_SIZE_DEFAULT_KB;
-    // allowedFileTypes: ['*'] 表示无限制（如管理员），未设置则使用该分类的默认白名单
     const rawAllowedTypes = conditions.allowedFileTypes;
     const allowedExts = rawAllowedTypes?.includes('*')
-      ? null  // ['*'] 表示无限制
-      : (rawAllowedTypes || defaultExtensionsFor(category));
+      ? null
+      : (rawAllowedTypes || categoryDef.defaultExtensions || defaultExtensionsFor(category));
 
     // 3. 处理文件流
     const data = await request.file();
@@ -77,28 +85,23 @@ export default async function uploadRoutes(fastify) {
     if (!ext) {
       return reply.code(400).send({ error: '文件必须包含扩展名' });
     }
-    // 如果 allowedExts 不为 null，则进行白名单校验
     if (allowedExts && !allowedExts.includes(ext)) {
       return reply.code(400).send({ error: `不支持的文件类型，允许：${allowedExts.join(', ')}` });
     }
 
-    // 4b. 验证 MIME 类型一致性 (双重校验，防止伪装绕过)
-    // 注意：管理员可在 RBAC「允许的文件类型」里自由输入扩展名，未收录进 EXT_MIME_MAP 的
-    // 扩展名此处会跳过校验。附件的最终防线是下载路由强制的 Content-Disposition: attachment
-    // + X-Content-Type-Options: nosniff（浏览器不会在同源下执行其内容）。
+    // 4b. 验证 MIME 类型一致性（双重校验，防止伪装绕过）
     const expectedMimes = EXT_MIME_MAP[ext];
     if (expectedMimes && !expectedMimes.includes(data.mimetype)) {
       fastify.log.warn(`文件上传伪装尝试：ext=${ext}, mimetype=${data.mimetype}, user=${request.user.id}`);
       return reply.code(400).send({ error: '文件内容与后缀不匹配，请上传正确的文件' });
     }
 
-    // 5. 生成唯一文件名和存储 key
+    // 5. 生成唯一文件名和逻辑存储 key
     const filename = `${randomUUID()}.${ext}`;
-    const storageKey = `${category}/${filename}`;
+    const relativeKey = `${category}/${filename}`;
 
-    // 6. 先将文件流缓存到临时文件（用于大小检查和图片元数据提取）
-    const __dirname = dirname(import.meta.url);
-    const tmpDir = path.join(__dirname, '../../../uploads', '.tmp');
+    // 6. 先将文件流缓存到临时文件（用于大小检查、EXIF 剥离和图片元数据提取）
+    const tmpDir = path.join(resolveLocalUploadsDir(), '.tmp');
     await fs.promises.mkdir(tmpDir, { recursive: true });
     const tmpPath = path.join(tmpDir, filename);
 
@@ -108,7 +111,6 @@ export default async function uploadRoutes(fastify) {
     const writeStream = fs.createWriteStream(tmpPath);
 
     try {
-      // 使用 Transform 流进行流量监控（避免双重消费流）
       const monitor = new Transform({
         transform(chunk, encoding, callback) {
           byteCount += chunk.length;
@@ -118,12 +120,11 @@ export default async function uploadRoutes(fastify) {
             return callback(err);
           }
           callback(null, chunk);
-        }
+        },
       });
 
       await pipeline(data.file, monitor, writeStream);
     } catch (error) {
-      // 捕获异常并清理临时文件
       try {
         await fs.promises.unlink(tmpPath);
       } catch {
@@ -131,7 +132,9 @@ export default async function uploadRoutes(fastify) {
       }
 
       if (error.code === 'FILE_TOO_LARGE') {
-        const readableLimit = maxFileSizeKB >= 1024 ? (maxFileSizeKB / 1024).toFixed(1) + 'MB' : maxFileSizeKB + 'KB';
+        const readableLimit = maxFileSizeKB >= 1024
+          ? `${(maxFileSizeKB / 1024).toFixed(1)}MB`
+          : `${maxFileSizeKB}KB`;
         return reply.code(400).send({ error: `文件大小超过限制，当前等级最大允许 ${readableLimit}` });
       }
 
@@ -143,29 +146,30 @@ export default async function uploadRoutes(fastify) {
       return reply.code(500).send({ error: '文件上传失败' });
     }
 
-    // 8. EXIF 处理：自动旋转并剥离元数据（排除 SVG、GIF）
-    const { name: activeSlug, config: activeConfig } = await fastify.storage.getActiveProviderInfo();
+    // 8. EXIF 处理：读取全局系统设置 upload_strip_exif（自动旋转并剥离元数据，排除 SVG、GIF）
+    const stripExif = fastify.settings
+      ? await fastify.settings.get('upload_strip_exif', true)
+      : true;
+    const { name: activeSlug } = await fastify.storage.getActiveProviderInfo();
     const processableImage = data.mimetype.startsWith('image/')
       && !['image/svg+xml', 'image/gif'].includes(data.mimetype);
-    if (processableImage) {
+    if (processableImage && stripExif !== false) {
       try {
-        if (activeConfig.stripExif !== false) {
-          const processedPath = tmpPath + '.processed';
-          await sharp(tmpPath).rotate().toFile(processedPath);
-          await fs.promises.rename(processedPath, tmpPath);
-          const stat = await fs.promises.stat(tmpPath);
-          byteCount = stat.size;
-        }
+        const processedPath = `${tmpPath}.processed`;
+        await sharp(tmpPath).rotate().toFile(processedPath);
+        await fs.promises.rename(processedPath, tmpPath);
+        const stat = await fs.promises.stat(tmpPath);
+        byteCount = stat.size;
       } catch (error) {
         fastify.log.warn({ err: error }, 'EXIF strip failed, keeping original');
-        try { await fs.promises.unlink(tmpPath + '.processed'); } catch {}
+        try { await fs.promises.unlink(`${tmpPath}.processed`); } catch {}
       }
     }
 
     // 9. 提取图片元数据（宽高）
     let width = null;
     let height = null;
-    if (data.mimetype.startsWith('image/') && !['image/svg+xml'].includes(data.mimetype)) {
+    if (data.mimetype.startsWith('image/') && data.mimetype !== 'image/svg+xml') {
       try {
         const imageMetadata = await sharp(tmpPath).metadata();
         width = imageMetadata.width || null;
@@ -175,10 +179,10 @@ export default async function uploadRoutes(fastify) {
       }
     }
 
-    // 10. 通过 storage 插件上传文件到目标存储
+    // 10. 通过 storage 插件上传文件到目标存储（S3 内部流式分片上传，不整文件入内存）
     let storageResult;
     try {
-      storageResult = await fastify.storage.uploadFromFile(tmpPath, storageKey, {
+      storageResult = await fastify.storage.uploadFromFile(tmpPath, relativeKey, {
         mimetype: data.mimetype,
         size: byteCount,
         providerSlug: activeSlug,
@@ -187,7 +191,6 @@ export default async function uploadRoutes(fastify) {
       fastify.log.error(error, 'Storage upload error');
       return reply.code(500).send({ error: '文件上传失败' });
     } finally {
-      // 清理临时文件（本地存储已 rename，unlink 会静默失败）
       try {
         await fs.promises.unlink(tmpPath);
       } catch {
@@ -195,15 +198,16 @@ export default async function uploadRoutes(fastify) {
       }
     }
 
-    // 11. 保存文件记录到数据库
-    const url = storageResult.url;
-    const provider = storageResult.provider;
+    // 11. 保存文件记录到数据库（持久化权威 storageKey 与 visibility）
+    const { url, key: storageKey, provider } = storageResult;
     const [file] = await fastify.db.insert(files).values({
       userId: request.user.id,
       filename,
+      storageKey,
       originalName: data.filename,
       url,
       category,
+      visibility: categoryDef.visibility,
       mimetype: data.mimetype,
       size: byteCount,
       width,
@@ -211,7 +215,6 @@ export default async function uploadRoutes(fastify) {
       provider,
     }).returning();
 
-    // 12. 返回访问 URL 和文件元数据
     return {
       id: file.id,
       url,
@@ -219,6 +222,7 @@ export default async function uploadRoutes(fastify) {
       originalName: data.filename,
       mimetype: data.mimetype,
       category,
+      visibility: categoryDef.visibility,
       size: byteCount,
       width,
       height,
@@ -230,7 +234,7 @@ export default async function uploadRoutes(fastify) {
     preHandler: [fastify.authenticate],
     schema: {
       tags: ['upload'],
-      description: '获取预签名上传 URL（客户端直传）',
+      description: '获取预签名上传 URL（客户端直传，绑定精确大小与一次性票据）',
       security: [{ bearerAuth: [] }],
       body: {
         type: 'object',
@@ -238,18 +242,21 @@ export default async function uploadRoutes(fastify) {
         properties: {
           filename: { type: 'string' },
           mimetype: { type: 'string' },
-          size: { type: 'number' },
+          size: { type: 'number', minimum: 1 },
           category: {
             type: 'string',
-            enum: UPLOAD_CATEGORIES,
-            default: 'assets'
-          }
-        }
-      }
-    }
+            default: 'assets',
+          },
+        },
+      },
+    },
   }, async (request, reply) => {
     const { filename: originalName, mimetype, size } = request.body;
     const category = request.body.category || 'assets';
+    const categoryDef = fastify.storage.getCategory(category);
+    if (!categoryDef) {
+      return reply.code(400).send({ error: `不支持的上传分类: ${category}` });
+    }
 
     // 1. 鉴权 + RBAC 权限检查
     let conditions = {};
@@ -263,8 +270,13 @@ export default async function uploadRoutes(fastify) {
     // 2. 验证文件大小
     const maxFileSizeKB = conditions.maxFileSize || MAX_UPLOAD_SIZE_DEFAULT_KB;
     const maxSizeBytes = maxFileSizeKB * 1024;
+    if (!Number.isFinite(size) || size <= 0) {
+      return reply.code(400).send({ error: '无效的文件大小' });
+    }
     if (size > maxSizeBytes) {
-      const readableLimit = maxFileSizeKB >= 1024 ? (maxFileSizeKB / 1024).toFixed(1) + 'MB' : maxFileSizeKB + 'KB';
+      const readableLimit = maxFileSizeKB >= 1024
+        ? `${(maxFileSizeKB / 1024).toFixed(1)}MB`
+        : `${maxFileSizeKB}KB`;
       return reply.code(400).send({ error: `文件大小超过限制，当前等级最大允许 ${readableLimit}` });
     }
 
@@ -276,7 +288,7 @@ export default async function uploadRoutes(fastify) {
     const rawAllowedTypes = conditions.allowedFileTypes;
     const allowedExts = rawAllowedTypes?.includes('*')
       ? null
-      : (rawAllowedTypes || defaultExtensionsFor(category));
+      : (rawAllowedTypes || categoryDef.defaultExtensions || defaultExtensionsFor(category));
     if (allowedExts && !allowedExts.includes(ext)) {
       return reply.code(400).send({ error: `不支持的文件类型，允许：${allowedExts.join(', ')}` });
     }
@@ -287,21 +299,44 @@ export default async function uploadRoutes(fastify) {
       return reply.code(400).send({ error: '文件内容与后缀不匹配' });
     }
 
-    // 5. 生成文件名和 key
+    // 5. 生成文件名和逻辑 key
     const newFilename = `${randomUUID()}.${ext}`;
-    const storageKey = `${category}/${newFilename}`;
+    const relativeKey = `${category}/${newFilename}`;
 
-    // 6. 调用 presign（usePresignedUpload 检查已内置于 presign 方法）
+    // 6. 调用 presign（绑定精确 size 参与 SigV4 签名，防止篡改上传体积）
     try {
-      const presignResult = await fastify.storage.presign(storageKey, { mimetype });
+      const presignResult = await fastify.storage.presign(relativeKey, {
+        mimetype,
+        size,
+        expires: PRESIGN_EXPIRES_SECONDS,
+      });
       if (!presignResult.supported) {
         return { mode: 'server' };
       }
+
+      // 7. 落入一次性预签名票据，供 /confirm 核验归属权、真实体积与防重放
+      await savePresignTicket(
+        fastify,
+        presignResult.key,
+        {
+          userId: request.user.id,
+          key: presignResult.key,
+          filename: newFilename,
+          category,
+          visibility: categoryDef.visibility,
+          provider: presignResult.provider,
+          expectedSize: size,
+          maxSizeBytes,
+          mimetype,
+        },
+        PRESIGN_TICKET_TTL_SECONDS
+      );
+
       return {
         mode: 'presigned',
         uploadUrl: presignResult.url,
         headers: presignResult.headers,
-        key: storageKey,
+        key: presignResult.key,
         filename: newFilename,
         provider: presignResult.provider,
       };
@@ -316,83 +351,126 @@ export default async function uploadRoutes(fastify) {
     preHandler: [fastify.authenticate],
     schema: {
       tags: ['upload'],
-      description: '确认客户端直传完成',
+      description: '确认客户端直传完成（消费一次性票据并核验对象存储真实元信息）',
       security: [{ bearerAuth: [] }],
       body: {
         type: 'object',
-        required: ['key', 'filename', 'originalName', 'mimetype', 'size', 'category', 'provider'],
+        required: ['key', 'filename', 'originalName', 'category', 'provider'],
         properties: {
           key: { type: 'string' },
           filename: { type: 'string' },
           originalName: { type: 'string' },
           mimetype: { type: 'string' },
           size: { type: 'number' },
-          category: {
-            type: 'string',
-            enum: UPLOAD_CATEGORIES
-          },
+          category: { type: 'string' },
           provider: { type: 'string' },
           width: { type: ['integer', 'null'] },
           height: { type: ['integer', 'null'] },
-        }
-      }
-    }
+        },
+      },
+    },
   }, async (request, reply) => {
-    const { key, filename, originalName, mimetype, size, category, provider, width, height } = request.body;
+    const { key, filename, originalName, category, provider, width, height } = request.body;
 
-    // 1. 校验 key 格式（防路径遍历），并确认与 category/filename 自洽——
-    //    否则可以拿 assets 的直传槽位登记出一条 category='attachments' 的记录，
-    //    后续按 `${category}/${filename}` 定位对象时全部错位
-    if (!/^[a-z]+\/[a-f0-9-]+\.\w+$/.test(key)) {
+    // 1. 基础格式校验（允许可选 keyPrefix，但禁止路径穿越并要求末尾匹配 category/filename）
+    const expectedTail = `${category}/${filename}`;
+    if (
+      !key ||
+      key.includes('..') ||
+      key.includes('\\') ||
+      key.includes('\0') ||
+      (key !== expectedTail && !key.endsWith(`/${expectedTail}`))
+    ) {
       return reply.code(400).send({ error: '无效的文件 key' });
     }
-    if (key !== `${category}/${filename}`) {
-      return reply.code(400).send({ error: 'key 与 category/filename 不一致' });
+
+    // 2. 先只读获取预签名票据并校验归属权与参数（先校验再消费，防止未授权请求撞毁合法票据，
+    //    也允许对象存储瞬时 5xx 时安全重试；并发双确认由 (provider, storage_key) 唯一索引兜底）
+    const ticket = await getPresignTicket(fastify, key);
+    if (!ticket) {
+      return reply.code(400).send({ error: '上传凭证无效或已过期，请重新上传' });
+    }
+    if (
+      ticket.userId !== request.user.id ||
+      ticket.category !== category ||
+      ticket.filename !== filename ||
+      ticket.provider !== provider
+    ) {
+      fastify.log.warn(
+        { userId: request.user.id, key, ticketUserId: ticket.userId },
+        '[存储] /upload/confirm 票据归属或参数不匹配'
+      );
+      return reply.code(403).send({ error: '上传凭证与当前请求不匹配' });
     }
 
-    // 1b. 该分类的上传权限。conditions（大小/类型/频率）已在 presign 阶段评估过，
-    //     这里只确认权限本身仍在，避免重复计入频率限制
+    // 3. 确认权限仍在（不重复计入频率限制）
     const allowed = await fastify.permission.hasAnyPermission(request.user.id, [`upload.${category}`]);
     if (!allowed) {
+      await fastify.storage.delete(key, provider).catch(() => {});
+      await deletePresignTicket(fastify, key);
       return reply.code(403).send({ error: `没有上传 ${category} 的权限` });
     }
 
-    // 2. 验证文件确实已上传到存储
+    // 4. 向对象存储读取真实元信息（HeadObject），不再轻信客户端提交的 size 与 mimetype
+    let head;
     try {
-      const exists = await fastify.storage.exists(key, provider);
-      if (!exists) {
+      head = await fastify.storage.headObject(key, provider);
+      if (!head.exists) {
         return reply.code(400).send({ error: '文件未找到，请重新上传' });
       }
     } catch (error) {
-      fastify.log.error(error, 'Confirm exists check error');
-      return reply.code(500).send({ error: '验证文件失败' });
+      fastify.log.error(error, 'Confirm headObject check error');
+      return reply.code(500).send({ error: '验证文件失败，请稍后重试' });
     }
 
-    // 3. 获取文件 URL
+    const actualSize = typeof head.size === 'number' ? head.size : ticket.expectedSize;
+    if (actualSize > ticket.maxSizeBytes) {
+      await fastify.storage.delete(key, provider).catch(() => {});
+      await deletePresignTicket(fastify, key);
+      return reply.code(400).send({ error: '文件实际大小超过允许限制，已自动清理' });
+    }
+
+    // 使用 presign 阶段通过白名单校验的 mimetype 作为权威 MIME
+    const actualMimetype = ticket.mimetype;
     const url = await fastify.storage.getUrlAsync(key, provider);
 
-    // 4. 写入数据库
-    const [file] = await fastify.db.insert(files).values({
-      userId: request.user.id,
-      filename,
-      originalName,
-      url,
-      category,
-      mimetype,
-      size,
-      width: width || null,
-      height: height || null,
-      provider,
-    }).returning();
+    // 5. 写入数据库（(provider, storage_key) 唯一索引保证并发原子幂等防重放）
+    let file;
+    try {
+      [file] = await fastify.db.insert(files).values({
+        userId: request.user.id,
+        filename,
+        storageKey: key,
+        originalName,
+        url,
+        category,
+        visibility: ticket.visibility || 'public',
+        mimetype: actualMimetype,
+        size: actualSize,
+        width: width || null,
+        height: height || null,
+        provider,
+      }).returning();
+    } catch (error) {
+      if (error.code === '23505' || error.cause?.code === '23505') {
+        await deletePresignTicket(fastify, key);
+        return reply.code(409).send({ error: '该文件已确认上传，请勿重复提交' });
+      }
+      throw error;
+    }
+
+    // 6. 落库成功后再删除票据
+    await deletePresignTicket(fastify, key);
 
     return {
       id: file.id,
       url,
       filename,
       originalName,
-      mimetype,
+      mimetype: actualMimetype,
       category,
-      size,
+      visibility: ticket.visibility || 'public',
+      size: actualSize,
       width: width || null,
       height: height || null,
     };

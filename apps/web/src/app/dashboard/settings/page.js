@@ -198,7 +198,7 @@ function SystemSettingsContent() {
       case 'message':
         return <MessageSettings />;
       case 'storage':
-        return <StorageSettings />;
+        return <StorageSettings settings={settings} handleChange={handleChange} saving={saving} />;
       case 'webhook':
         return <WebhookSettings />;
       default:

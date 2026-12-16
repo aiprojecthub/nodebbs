@@ -37,6 +37,7 @@ export const CATEGORY_NAMES = {
   user_settings: '用户设置',
   spam_protection: '垃圾注册拦截',
   rate_limit: '访问限速',
+  storage: '存储与上传',
   webhook: 'Webhook 集成',
   other: '其他设置',
 };
@@ -405,6 +406,16 @@ export const SETTING_KEYS = {
     category: 'appearance',
     accessLevel: ACCESS_LEVEL.PUBLIC,
     validate: validateSiteThemeConfig,
+  },
+
+  // ============ 存储与上传策略 ============
+  UPLOAD_STRIP_EXIF: {
+    key: 'upload_strip_exif',
+    defaultValue: 'true',
+    valueType: 'boolean',
+    description: '服务端中转上传图片时自动按 EXIF 旋转并剥离元数据（保护用户隐私；客户端直传不经过服务端时不生效）',
+    category: 'storage',
+    accessLevel: ACCESS_LEVEL.ADMIN,
   },
 
   // ============ Webhook 设置 ============

@@ -1,7 +1,6 @@
 import fp from 'fastify-plugin';
 import fastifyStatic from '@fastify/static';
 import path from 'path';
-import { fileURLToPath } from 'url';
 import {
   createIPX,
   createIPXNodeHandler,
@@ -10,9 +9,9 @@ import {
   parseIPXURL,
   WEB_INPUT_FORMATS,
 } from 'ipx';
+import { resolveLocalUploadsDir } from './storage/providers/local.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const uploadsDir = path.join(__dirname, '..', '..', 'uploads');
+const uploadsDir = resolveLocalUploadsDir();
 const UPLOADS_PREFIX = '/uploads';
 const UPLOADS_PREFIX_RE = /^\/uploads(?=\/|$)/;
 
@@ -31,7 +30,7 @@ const ipx = createIPX({
 const CORE_STATIC_TYPES = ['assets', 'avatars'];
 
 /**
- * 归一化并校验 IPX 资源路径，防止经由 `..%2f` 等编码路径穿越读取白名单之外的目录（如 attachments）
+ * 归一化并校验 IPX 资源路径，防止经由 `..%2f` 等编码路径穿越读取白名单之外的目录（如私有分类）
  * @param {string} rawId
  * @param {Set<string>} allowedTypes
  * @returns {string}
@@ -65,14 +64,37 @@ function sanitizeAllowedUploadId(rawId, allowedTypes) {
 
 /**
  * 静态文件服务插件
- * 支持图片处理和静态资源服务
+ * 支持图片处理和静态资源服务，依据上传分类 visibility 自动放行公开目录并阻断私有目录及 .tmp
  */
 async function staticPlugin(fastify, options) {
-  // 底座仅内置核心目录，其余目录由启用的 extensions 与 modules 通过 options.staticTypes 注入
+  const uploadCategories = Array.isArray(options?.uploadCategories) ? options.uploadCategories : [];
   const extraTypes = Array.isArray(options?.staticTypes) ? options.staticTypes : [];
-  const allowedSet = new Set(
-    [...CORE_STATIC_TYPES, ...extraTypes].filter((t) => t && t !== 'attachments')
-  );
+
+  // 私有目录集合：默认拦截 .tmp 及所有声明为 visibility === 'private' 的分类
+  const blockedDirs = new Set(['.tmp']);
+  for (const cat of uploadCategories) {
+    if (cat?.name && cat.visibility === 'private') {
+      blockedDirs.add(cat.name);
+    }
+  }
+
+  // IPX 公开图片处理白名单：底座核心目录 + 已注册的公开且启用 IPX 的分类
+  const allowedSet = new Set(CORE_STATIC_TYPES);
+  for (const cat of uploadCategories) {
+    if (cat?.name && cat.visibility !== 'private' && cat.ipxEnabled !== false) {
+      allowedSet.add(cat.name);
+    }
+  }
+  for (const t of extraTypes) {
+    if (t && !blockedDirs.has(t)) {
+      allowedSet.add(t);
+    }
+  }
+  // 兜底确保私有目录永远不会出现在 IPX 白名单中
+  for (const dir of blockedDirs) {
+    allowedSet.delete(dir);
+  }
+
   const types = Array.from(allowedSet).join('|');
 
   // IPX Node 请求处理函数：通过 parseURL 剥离 /uploads 前缀并二次校验解码后的目标目录
@@ -88,7 +110,7 @@ async function staticPlugin(fastify, options) {
     },
   });
 
-  // 为每种上传类型注册 IPX 图片处理路由
+  // 为每种公开图片分类注册 IPX 图片处理路由
   fastify.get(
     `${UPLOADS_PREFIX}/:modifiers/:type(${types})/*`,
     {
@@ -126,16 +148,32 @@ async function staticPlugin(fastify, options) {
     }
   );
 
-  // 保留原始静态文件服务（可选）
+  // 原始静态文件服务
   fastify.register(fastifyStatic, {
     root: uploadsDir,
     prefix: `${UPLOADS_PREFIX}/`,
-    // 话题附件受下载策略约束（登录/回复/积分/角色），不能由公开静态路径直取。
-    // 一律走 /api/attachments/:id/download 鉴权后出内容。
-    // 注意：上方 IPX 图片处理路由的 types 白名单同样不含 attachments，请勿加入。
+    // 阻断所有私有上传分类目录（含运行期通过 fastify.storage.registerCategory 注册的私有分类）及临时目录 .tmp
     allowedPath: (pathName) => {
       const normalized = path.posix.normalize(pathName);
-      return normalized !== '/attachments' && !normalized.startsWith('/attachments/');
+      const firstSegment = normalized.replace(/^\/+/, '').split('/')[0];
+      if (
+        !firstSegment ||
+        blockedDirs.has(firstSegment) ||
+        fastify.storage?.isPrivateCategory(firstSegment)
+      ) {
+        return false;
+      }
+      return true;
+    },
+    setHeaders: (res, filePath) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      // SVG 可携带内联脚本：直接打开 URL 时通过 sandbox 阻断同源脚本执行，同时不影响 <img> 渲染
+      if (path.extname(filePath).toLowerCase() === '.svg') {
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        );
+      }
     },
   });
 }

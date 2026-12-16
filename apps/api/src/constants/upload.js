@@ -40,16 +40,36 @@ export const ATTACHMENT_EXTENSION_CHOICES = [
 ];
 
 /**
+ * 动态注册的上传分类默认扩展名映射（由 storage 插件在启动时写入）
+ * @type {Map<string, string[]>}
+ */
+const categoryDefaultExtensions = new Map([
+  ['attachments', DEFAULT_ATTACHMENT_EXTENSIONS],
+]);
+
+/**
+ * 为指定上传分类注册默认扩展名白名单
+ * @param {string} category
+ * @param {string[]} extensions
+ */
+export function registerCategoryDefaultExtensions(category, extensions) {
+  if (!category || !Array.isArray(extensions) || extensions.length === 0) return;
+  categoryDefaultExtensions.set(category, extensions);
+}
+
+/**
  * 取某上传分类的默认扩展名白名单（RBAC 未配置 allowedFileTypes 时的后备值）。
  *
- * 上传路由与 RBAC 引擎必须用同一份映射，否则「不配置就按系统默认」在两处会给出
- * 不同答案。放在 constants 而非路由里，就是为了让 plugins/rbac 也能取用。
+ * 上传路由与 RBAC 引擎共用同一份映射，确保「不配置就按系统默认」在两处给出一致结果。
  *
- * @param {string} [category] - 上传分类；非上传场景传 null/undefined 即取图片白名单
+ * @param {string} [category] - 上传分类；未单独注册的分类默认取图片白名单
  * @returns {string[]}
  */
 export function defaultExtensionsFor(category) {
-  return category === 'attachments' ? DEFAULT_ATTACHMENT_EXTENSIONS : DEFAULT_IMAGE_EXTENSIONS;
+  if (category && categoryDefaultExtensions.has(category)) {
+    return categoryDefaultExtensions.get(category);
+  }
+  return DEFAULT_IMAGE_EXTENSIONS;
 }
 
 // 扩展名与 MIME 类型的映射关系 (用于安全校验)

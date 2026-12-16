@@ -33,12 +33,19 @@ const ALL_EXTENSIONS = new Map(
       name: '积分商城',
       dependencies: ['ledger'],
       staticDirs: ['items', 'frames'],
+      uploadCategories: [
+        { name: 'items', label: '商品', visibility: 'public', ipxEnabled: true, badgeColor: 'purple' },
+        { name: 'frames', label: '头像框', visibility: 'public', ipxEnabled: true, badgeColor: 'pink' },
+      ],
       plugin: shopPlugin,
     }),
     defineExtension({
       id: 'badges',
       name: '勋章系统',
       staticDirs: ['badges'],
+      uploadCategories: [
+        { name: 'badges', label: '勋章', visibility: 'public', ipxEnabled: true, badgeColor: 'yellow' },
+      ],
       plugin: badgesPlugin,
     }),
     defineExtension({
@@ -56,6 +63,9 @@ const ALL_EXTENSIONS = new Map(
       id: 'emojis',
       name: '表情包系统',
       staticDirs: ['emojis'],
+      uploadCategories: [
+        { name: 'emojis', label: '表情', visibility: 'public', ipxEnabled: true, badgeColor: 'orange' },
+      ],
       plugin: emojisPlugin,
     }),
     defineExtension({

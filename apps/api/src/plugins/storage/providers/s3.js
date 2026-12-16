@@ -1,15 +1,201 @@
 /**
  * S3 兼容存储提供商
- * 支持 AWS S3、MinIO、Cloudflare R2 等
- * SDK: @aws-sdk/client-s3, @aws-sdk/lib-storage（动态导入）
+ * 支持 AWS S3、Cloudflare R2、阿里云 OSS、腾讯云 COS、MinIO 等
+ * SDK: @aws-sdk/client-s3, @aws-sdk/lib-storage, @aws-sdk/s3-request-presigner（动态导入）
  */
+import fs from 'fs';
 import { BaseStorageProvider } from './base.js';
 import { StorageError, StorageErrorCode } from '../errors.js';
+import { isValidExternalHttpUrl } from '../../../utils/urlValidation.js';
+
+const SAFE_KEY_PREFIX_RE = /^[a-zA-Z0-9/_-]+$/;
+
+/**
+ * 归一化对象路径前缀（去除首尾斜杠与重复斜杠）
+ * @param {string} raw
+ * @returns {string}
+ */
+function normalizeKeyPrefix(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .replace(/\/+/g, '/')
+    .replace(/^\/+|\/+$/g, '');
+}
 
 export class S3Provider extends BaseStorageProvider {
+  static metadata = {
+    type: 's3',
+    defaultDisplayName: 'S3 兼容存储',
+    description: '支持 AWS S3、Cloudflare R2、阿里云 OSS、腾讯云 COS、MinIO 等 S3 兼容对象存储',
+    canCreateMultiple: true,
+    canDelete: true,
+    supportsTest: true,
+    supportsPresign: true,
+    supportsSignedDownload: true,
+    summaryFields: [
+      { key: 'bucket', label: 'Bucket' },
+      { key: 'region', label: 'Region' },
+      { key: 'endpoint', label: 'Endpoint' },
+      { key: 'customDomain', label: 'CDN' },
+      { key: 'keyPrefix', label: '前缀' },
+    ],
+    configFields: [
+      {
+        key: 'accessKeyId',
+        label: 'Access Key ID',
+        type: 'text',
+        required: true,
+        placeholder: 'Access Key ID',
+      },
+      {
+        key: 'secretAccessKey',
+        label: 'Secret Access Key',
+        type: 'password',
+        required: true,
+        secret: true,
+        placeholder: 'Secret Access Key',
+      },
+      {
+        key: 'bucket',
+        label: 'Bucket',
+        type: 'text',
+        required: true,
+        halfWidth: true,
+        placeholder: 'your-bucket',
+      },
+      {
+        key: 'region',
+        label: 'Region',
+        type: 'text',
+        required: false,
+        halfWidth: true,
+        defaultValue: 'us-east-1',
+        placeholder: 'us-east-1 / auto',
+      },
+      {
+        key: 'endpoint',
+        label: 'Endpoint',
+        type: 'text',
+        required: false,
+        placeholder: 'https://oss-cn-hangzhou.aliyuncs.com',
+        description:
+          'AWS S3 可留空；Cloudflare R2 填 https://<account_id>.r2.cloudflarestorage.com；阿里云 OSS 填 https://oss-cn-hangzhou.aliyuncs.com；腾讯云 COS 填 https://cos.ap-guangzhou.myqcloud.com',
+      },
+      {
+        key: 'forcePathStyle',
+        label: 'Path Style 访问',
+        type: 'boolean',
+        defaultValue: false,
+        description: 'MinIO 等自托管对象存储通常需要开启',
+      },
+      {
+        key: 'customDomain',
+        label: '自定义域名（CDN）',
+        type: 'text',
+        required: false,
+        placeholder: 'https://cdn.example.com',
+        description: '配置后公开文件访问 URL 将使用此域名',
+      },
+      {
+        key: 'keyPrefix',
+        label: '对象路径前缀',
+        type: 'text',
+        required: false,
+        placeholder: '如 nodebbs（可选）',
+        description: '可选，上传对象时统一附加的桶内子目录前缀，便于多环境共用同一 Bucket',
+      },
+      {
+        key: 'usePresignedUpload',
+        label: '客户端直传（Presigned URL）',
+        type: 'boolean',
+        defaultValue: true,
+        description: '开启后文件由客户端直传对象存储，不经过服务端中转，带宽和内存开销更低（需在存储桶配置 CORS）',
+      },
+    ],
+    presets: [
+      {
+        id: 'cloudflare-r2',
+        label: 'Cloudflare R2',
+        suggestedSlug: 'cloudflare-r2',
+        displayName: 'Cloudflare R2',
+        defaults: { region: 'auto', forcePathStyle: false, usePresignedUpload: true },
+      },
+      {
+        id: 'aliyun-oss',
+        label: '阿里云 OSS',
+        suggestedSlug: 'aliyun-oss',
+        displayName: '阿里云 OSS',
+        defaults: { region: 'oss-cn-hangzhou', forcePathStyle: false, usePresignedUpload: true },
+      },
+      {
+        id: 'tencent-cos',
+        label: '腾讯云 COS',
+        suggestedSlug: 'tencent-cos',
+        displayName: '腾讯云 COS',
+        defaults: { region: 'ap-guangzhou', forcePathStyle: false, usePresignedUpload: true },
+      },
+      {
+        id: 'minio',
+        label: 'MinIO / 自托管 S3',
+        suggestedSlug: 'minio',
+        displayName: 'MinIO',
+        defaults: { region: 'us-east-1', forcePathStyle: true, usePresignedUpload: true },
+      },
+      {
+        id: 'aws-s3',
+        label: 'AWS S3',
+        suggestedSlug: 'aws-s3',
+        displayName: 'AWS S3',
+        defaults: { region: 'us-east-1', forcePathStyle: false, usePresignedUpload: true },
+      },
+    ],
+  };
+
   constructor(config = {}) {
     super(config);
     this.client = null;
+  }
+
+  buildObjectKey(relativeKey) {
+    const cleanRel = String(relativeKey || '').replace(/^\/+/, '');
+    const prefix = normalizeKeyPrefix(this.config.keyPrefix);
+    if (!prefix) return cleanRel;
+    return `${prefix}/${cleanRel}`;
+  }
+
+  validateDraftConfig(config = {}) {
+    if (config.endpoint && String(config.endpoint).trim() !== '') {
+      if (!isValidExternalHttpUrl(String(config.endpoint))) {
+        throw new StorageError(
+          StorageErrorCode.INVALID_CONFIG,
+          'Endpoint 必须为有效的外部 HTTP(S) 地址（生产环境禁止指向本机或内网地址）'
+        );
+      }
+    }
+
+    if (config.customDomain && String(config.customDomain).trim() !== '') {
+      if (!isValidExternalHttpUrl(String(config.customDomain))) {
+        throw new StorageError(
+          StorageErrorCode.INVALID_CONFIG,
+          '自定义域名必须为有效的外部 HTTP(S) 地址'
+        );
+      }
+    }
+
+    if (config.keyPrefix && String(config.keyPrefix).trim() !== '') {
+      const normalized = normalizeKeyPrefix(String(config.keyPrefix));
+      if (
+        !normalized ||
+        normalized.includes('..') ||
+        !SAFE_KEY_PREFIX_RE.test(normalized)
+      ) {
+        throw new StorageError(
+          StorageErrorCode.INVALID_CONFIG,
+          '对象路径前缀仅允许字母、数字、斜杠、下划线和连字符，且不能包含 ..'
+        );
+      }
+    }
   }
 
   async _getClient() {
@@ -79,6 +265,18 @@ export class S3Provider extends BaseStorageProvider {
     }
   }
 
+  /**
+   * 流式分片上传本地临时文件，避免大文件整份读入内存导致 OOM
+   */
+  async uploadFromFile(tmpPath, key, options = {}) {
+    const readStream = fs.createReadStream(tmpPath);
+    try {
+      return await this.upload(readStream, key, options);
+    } finally {
+      readStream.destroy();
+    }
+  }
+
   async delete(key) {
     const client = await this._getClient();
 
@@ -96,38 +294,43 @@ export class S3Provider extends BaseStorageProvider {
     }
   }
 
-  async exists(key) {
+  async headObject(key) {
     const client = await this._getClient();
 
     try {
       const { HeadObjectCommand } = await import('@aws-sdk/client-s3');
-      await client.send(new HeadObjectCommand({
+      const res = await client.send(new HeadObjectCommand({
         Bucket: this.config.bucket,
         Key: key,
       }));
-      return true;
+      return {
+        exists: true,
+        size: typeof res.ContentLength === 'number' ? res.ContentLength : null,
+        mimetype: res.ContentType || null,
+        etag: res.ETag || null,
+      };
     } catch (error) {
       if (error.name === 'NotFound' || error.$metadata?.httpStatusCode === 404) {
-        return false;
+        return { exists: false };
       }
       throw error;
     }
   }
 
   getUrl(key) {
+    const cleanKey = String(key || '').replace(/^\/+/, '');
     if (this.config.customDomain) {
-      return `${this.config.customDomain.replace(/\/$/, '')}/${key}`;
+      return `${this.config.customDomain.replace(/\/+$/, '')}/${cleanKey}`;
     }
     const { bucket, region, endpoint, forcePathStyle } = this.config;
     if (endpoint) {
       if (forcePathStyle) {
-        return `${endpoint.replace(/\/$/, '')}/${bucket}/${key}`;
+        return `${endpoint.replace(/\/+$/, '')}/${bucket}/${cleanKey}`;
       }
-      // 虚拟主机风格
       const url = new URL(endpoint);
-      return `${url.protocol}//${bucket}.${url.host}/${key}`;
+      return `${url.protocol}//${bucket}.${url.host}/${cleanKey}`;
     }
-    return `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
+    return `https://${bucket}.s3.${region || 'us-east-1'}.amazonaws.com/${cleanKey}`;
   }
 
   async getPresignedUrl(key, options = {}) {
@@ -136,16 +339,26 @@ export class S3Provider extends BaseStorageProvider {
       const { PutObjectCommand } = await import('@aws-sdk/client-s3');
       const { getSignedUrl } = await import('@aws-sdk/s3-request-presigner');
       const expires = options.expires || 600;
-      const command = new PutObjectCommand({
+      const contentType = options.mimetype || 'application/octet-stream';
+
+      const commandParams = {
         Bucket: this.config.bucket,
         Key: key,
-        ContentType: options.mimetype || 'application/octet-stream',
-      });
+        ContentType: contentType,
+      };
+
+      // 绑定精确字节长度参与 SigV4 签名，防止客户端篡改文件体积绕过配额
+      if (Number.isFinite(options.size) && options.size > 0) {
+        commandParams.ContentLength = options.size;
+      }
+
+      const command = new PutObjectCommand(commandParams);
       const url = await getSignedUrl(client, command, { expiresIn: expires });
       return {
         supported: true,
         url,
-        headers: { 'Content-Type': options.mimetype || 'application/octet-stream' },
+        // 浏览器 fetch 禁止手动设置 Content-Length，会自动按 body 实际字节数发送并匹配签名
+        headers: { 'Content-Type': contentType },
       };
     } catch (error) {
       throw new StorageError(
@@ -153,16 +366,6 @@ export class S3Provider extends BaseStorageProvider {
         `S3 生成预签名 URL 失败: ${error.message}`
       );
     }
-  }
-
-  validateConfig(config) {
-    const required = ['accessKeyId', 'secretAccessKey', 'bucket'];
-    for (const field of required) {
-      if (!config[field]) {
-        return { valid: false, message: `缺少必填配置: ${field}` };
-      }
-    }
-    return { valid: true };
   }
 
   /**
@@ -189,7 +392,7 @@ export class S3Provider extends BaseStorageProvider {
         expiresIn: options.expiresIn || 300,
       });
       return { supported: true, url };
-    } catch (error) {
+    } catch {
       // 签名失败不是致命错误：调用方会回退到 getDownloadStream 由 API 转发
       return { supported: false };
     }
@@ -217,5 +420,16 @@ export class S3Provider extends BaseStorageProvider {
       }
       throw error;
     }
+  }
+
+  async destroy() {
+    if (this.client && typeof this.client.destroy === 'function') {
+      try {
+        this.client.destroy();
+      } catch {
+        // Ignore destroy errors
+      }
+    }
+    this.client = null;
   }
 }

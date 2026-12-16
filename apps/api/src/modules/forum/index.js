@@ -3,6 +3,7 @@ import path from 'node:path';
 import AutoLoad from '@fastify/autoload';
 import { sql } from 'drizzle-orm';
 import { dirname } from '#core/utils/index.js';
+import { DEFAULT_ATTACHMENT_EXTENSIONS } from '#core/constants/upload.js';
 import db from '#core/db/index.js';
 import { notifications } from '#core/db/schema.js';
 import { categories } from '#modules/forum/db/schema.js';
@@ -110,8 +111,27 @@ const wrappedForumModule = fp(forumModule, {
   dependencies: ['db', 'cleanup', 'rbac', 'registries'],
 });
 
-// 声明论坛模块需要放行 IPX 图片处理的 uploads 子目录（供 server.js 自动汇总给 staticPlugin）
+// 声明论坛模块需要放行 IPX 图片处理的 uploads 子目录（兼容字段）
 wrappedForumModule.staticDirs = ['topics'];
+
+// 声明论坛模块的上传分类（供 server.js 自动汇总给 storagePlugin 与 staticPlugin）
+wrappedForumModule.uploadCategories = [
+  {
+    name: 'topics',
+    label: '话题',
+    visibility: 'public',
+    ipxEnabled: true,
+    badgeColor: 'green',
+  },
+  {
+    name: 'attachments',
+    label: '附件',
+    visibility: 'private',
+    ipxEnabled: false,
+    defaultExtensions: DEFAULT_ATTACHMENT_EXTENSIONS,
+    badgeColor: 'teal',
+  },
+];
 
 // 声明论坛模块的自定义数据库索引（供 scripts/db-setup.js 自动汇总执行）
 wrappedForumModule.dbSetupStatements = [

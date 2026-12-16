@@ -1,18 +1,34 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { Badge } from '@/components/ui/badge';
 import { storageConfigApi } from '@/lib/api';
 import { toast } from 'sonner';
-import { Loader2, Check, HardDrive, Database, Server, Plus, Trash2 } from 'lucide-react';
+import {
+  Loader2,
+  Check,
+  HardDrive,
+  Database,
+  Server,
+  Plus,
+  Trash2,
+  ShieldCheck,
+} from 'lucide-react';
 import { ConfigProviderCard } from './ConfigProviderCard';
 import { FormDialog } from '@/components/common/FormDialog';
 import { confirm } from '@/components/common/ConfirmPopover';
 import { Loading } from '@/components/common/Loading';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useProviderSettings } from '@/hooks/dashboard/useProviderSettings';
 import { useProviderCard } from '@/hooks/dashboard/useProviderCard';
 
@@ -21,12 +37,87 @@ const TYPE_ICONS = {
   s3: Database,
 };
 
-// 可创建的存储类型（排除 local）
-const STORAGE_TYPES = [
-  { value: 's3', label: 'S3 兼容存储', description: 'AWS S3 / 阿里云 OSS / 腾讯云 COS / Cloudflare R2 / MinIO 等' },
-];
+/**
+ * 基于驱动元数据初始化表单值（密钥字段始终初始化为空，留空表示保留服务端原密文）
+ */
+function buildInitialFormData(provider) {
+  const cfg = provider.config || {};
+  const fields = Array.isArray(provider.metadata?.configFields)
+    ? provider.metadata.configFields
+    : [];
+  const data = {};
 
-export function StorageSettings() {
+  for (const field of fields) {
+    if (field.secret) {
+      data[field.key] = '';
+    } else if (field.type === 'boolean') {
+      data[field.key] =
+        cfg[field.key] !== undefined ? Boolean(cfg[field.key]) : Boolean(field.defaultValue);
+    } else if (field.type === 'number') {
+      const raw = cfg[field.key] ?? field.defaultValue ?? '';
+      data[field.key] = raw === null || raw === undefined ? '' : String(raw);
+    } else {
+      data[field.key] = cfg[field.key] ?? field.defaultValue ?? '';
+    }
+  }
+
+  return data;
+}
+
+/**
+ * 基于驱动元数据构造 PATCH 保存载荷：
+ * - 不提交 isEnabled（由右上角 Switch 独立控制，避免编辑态旧快照覆盖）
+ * - 密钥字段留空时不提交，保留服务端已加密密钥
+ */
+function buildSaveConfigPayload(formData, provider) {
+  const fields = Array.isArray(provider.metadata?.configFields)
+    ? provider.metadata.configFields
+    : [];
+  const config = {};
+
+  for (const field of fields) {
+    const val = formData[field.key];
+
+    if (field.secret) {
+      if (typeof val === 'string' && val.trim() !== '') {
+        config[field.key] = val.trim();
+      }
+      continue;
+    }
+
+    if (field.type === 'boolean') {
+      config[field.key] = Boolean(val);
+      continue;
+    }
+
+    if (field.type === 'number') {
+      if (val === '' || val === null || val === undefined) {
+        config[field.key] = null;
+      } else {
+        const parsed = Number(val);
+        config[field.key] = Number.isNaN(parsed) ? null : parsed;
+      }
+      continue;
+    }
+
+    const trimmed = typeof val === 'string' ? val.trim() : val;
+    config[field.key] = trimmed === '' ? null : trimmed;
+  }
+
+  return { config };
+}
+
+export function StorageSettings({ settings, handleChange, saving: settingSaving }) {
+  const [providerTypes, setProviderTypes] = useState([]);
+
+  const fetchProvidersWithMeta = useCallback(async () => {
+    const data = await storageConfigApi.getAllProviders();
+    if (Array.isArray(data.providerTypes)) {
+      setProviderTypes(data.providerTypes);
+    }
+    return data;
+  }, []);
+
   const {
     providers,
     setProviders,
@@ -38,15 +129,62 @@ export function StorageSettings() {
     updateProvider,
     fetchProviders,
   } = useProviderSettings({
-    fetchFn: storageConfigApi.getAllProviders,
+    fetchFn: fetchProvidersWithMeta,
     idField: 'slug',
     exclusiveEnable: true,
     errorMessage: '获取存储服务配置失败',
   });
 
+  const creatableTypes = useMemo(
+    () => providerTypes.filter((t) => t.canCreateMultiple),
+    [providerTypes]
+  );
+
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [newProvider, setNewProvider] = useState({ slug: '', type: 's3', displayName: '' });
+  const [newProvider, setNewProvider] = useState({
+    slug: '',
+    type: 's3',
+    displayName: '',
+    presetId: '',
+    config: {},
+  });
+
+  const selectedTypeMeta = useMemo(
+    () => creatableTypes.find((t) => t.type === newProvider.type) || creatableTypes[0] || null,
+    [creatableTypes, newProvider.type]
+  );
+
+  const handleOpenCreateForm = () => {
+    const defaultType = creatableTypes[0]?.type || 's3';
+    setNewProvider({
+      slug: '',
+      type: defaultType,
+      displayName: '',
+      presetId: '',
+      config: {},
+    });
+    setShowCreateForm(true);
+  };
+
+  const handleApplyPreset = (preset) => {
+    const presets = Array.isArray(selectedTypeMeta?.presets) ? selectedTypeMeta.presets : [];
+    setNewProvider((prev) => {
+      const prevPreset = presets.find((p) => p.id === prev.presetId);
+      const shouldReplaceSlug =
+        !prev.slug || (prevPreset && prev.slug === prevPreset.suggestedSlug);
+      const shouldReplaceName =
+        !prev.displayName || (prevPreset && prev.displayName === prevPreset.displayName);
+
+      return {
+        ...prev,
+        presetId: preset.id,
+        slug: shouldReplaceSlug ? preset.suggestedSlug : prev.slug,
+        displayName: shouldReplaceName ? preset.displayName : prev.displayName,
+        config: { ...(preset.defaults || {}) },
+      };
+    });
+  };
 
   const handleCreate = async () => {
     if (!newProvider.slug || !newProvider.displayName) {
@@ -57,14 +195,15 @@ export function StorageSettings() {
     try {
       setCreating(true);
       await storageConfigApi.createProvider({
-        slug: newProvider.slug,
+        slug: newProvider.slug.trim(),
         type: newProvider.type,
-        displayName: newProvider.displayName,
+        displayName: newProvider.displayName.trim(),
+        config: newProvider.config,
       });
       toast.success('存储服务商已创建');
-      const createdSlug = newProvider.slug;
+      const createdSlug = newProvider.slug.trim();
       setShowCreateForm(false);
-      setNewProvider({ slug: '', type: 's3', displayName: '' });
+      setNewProvider({ slug: '', type: 's3', displayName: '', presetId: '', config: {} });
       await fetchProviders();
       setEditingSlug(createdSlug);
     } catch (error) {
@@ -78,7 +217,7 @@ export function StorageSettings() {
   const handleDelete = async (e, slug) => {
     const confirmed = await confirm(e, {
       title: '删除存储服务商',
-      description: '删除后配置将丢失，但已上传的文件不会被删除。',
+      description: '确定删除此存储服务商配置吗？删除后将无法恢复。',
       confirmText: '删除',
       variant: 'destructive',
     });
@@ -98,25 +237,58 @@ export function StorageSettings() {
   };
 
   if (loading) {
-    return <Loading text='加载中...' className='min-h-50' />;
+    return <Loading text="加载中..." className="min-h-50" />;
   }
 
+  const stripExifSetting = settings?.upload_strip_exif;
+  const stripExifEnabled =
+    stripExifSetting !== undefined ? Boolean(stripExifSetting.value) : true;
+
   return (
-    <div className='space-y-4'>
-      <div className='flex items-start justify-between gap-4 mb-4'>
-        <div className='text-sm text-muted-foreground'>
-          配置文件存储服务，用于保存用户上传的图片、附件等文件。切换服务商后，已上传的文件仍保留在原始存储位置。
+    <div className="space-y-4">
+      <div className="flex items-start justify-between gap-4 mb-2">
+        <div className="text-sm text-muted-foreground">
+          配置文件存储服务，用于保存用户上传的图片、附件等文件。切换服务商后，已上传的文件仍保留在原始存储位置并按原服务商回源。
         </div>
-        <Button
-          variant='outline'
-          size='sm'
-          className='shrink-0'
-          onClick={() => setShowCreateForm(true)}
-        >
-          <Plus className='h-4 w-4' />
-          添加
-        </Button>
+        {creatableTypes.length > 0 && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            onClick={handleOpenCreateForm}
+          >
+            <Plus className="h-4 w-4" />
+            添加
+          </Button>
+        )}
       </div>
+
+      {/* 全局上传媒体策略（与具体存储服务商解耦） */}
+      {settings && handleChange && (
+        <div className="rounded-lg border border-border bg-card p-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                <ShieldCheck className="h-4 w-4" />
+              </div>
+              <div className="space-y-0.5">
+                <Label htmlFor="global-upload-strip-exif" className="text-sm font-medium">
+                  服务端上传自动剥离 EXIF 元数据
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  开启后，经服务端中转上传的图片将自动按 EXIF 校正方向并剥离 GPS 定位与设备信息（对象存储客户端直传模式不经过服务端，此选项不生效）
+                </p>
+              </div>
+            </div>
+            <Switch
+              id="global-upload-strip-exif"
+              checked={stripExifEnabled}
+              disabled={settingSaving}
+              onCheckedChange={(checked) => handleChange('upload_strip_exif', checked)}
+            />
+          </div>
+        </div>
+      )}
 
       {providers.map((provider) => (
         <StorageProviderCard
@@ -135,55 +307,82 @@ export function StorageSettings() {
         open={showCreateForm}
         onOpenChange={(open) => {
           setShowCreateForm(open);
-          if (!open) setNewProvider({ slug: '', type: 's3', displayName: '' });
+          if (!open) {
+            setNewProvider({ slug: '', type: 's3', displayName: '', presetId: '', config: {} });
+          }
         }}
-        title='添加存储服务商'
-        description='创建一个新的存储服务商，创建后可在卡片中配置详细参数。'
-        submitText='创建'
+        title="添加存储服务商"
+        description="创建一个新的存储服务商实例，创建后可在卡片中配置详细参数。"
+        submitText="创建"
         onSubmit={handleCreate}
         loading={creating}
         disabled={!newProvider.slug || !newProvider.displayName}
       >
-        <div className='space-y-4'>
-          <div className='space-y-2'>
-            <Label htmlFor='new-provider-type'>存储类型</Label>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="new-provider-type">存储类型</Label>
             <Select
               value={newProvider.type}
-              onValueChange={(value) => setNewProvider({ ...newProvider, type: value })}
+              onValueChange={(value) =>
+                setNewProvider((prev) => ({ ...prev, type: value, presetId: '', config: {} }))
+              }
             >
-              <SelectTrigger id='new-provider-type'>
-                <SelectValue placeholder='选择类型' />
+              <SelectTrigger id="new-provider-type">
+                <SelectValue placeholder="选择类型" />
               </SelectTrigger>
               <SelectContent>
-                {STORAGE_TYPES.map((t) => (
-                  <SelectItem key={t.value} value={t.value}>
-                    {t.label}
+                {creatableTypes.map((t) => (
+                  <SelectItem key={t.type} value={t.type}>
+                    {t.defaultDisplayName || t.type}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            {selectedTypeMeta?.description && (
+              <p className="text-xs text-muted-foreground">{selectedTypeMeta.description}</p>
+            )}
           </div>
-          <div className='space-y-2'>
-            <Label htmlFor='new-provider-slug'>标识 (slug)</Label>
+
+          {Array.isArray(selectedTypeMeta?.presets) && selectedTypeMeta.presets.length > 0 && (
+            <div className="space-y-2">
+              <Label>厂商快捷预设（可选）</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {selectedTypeMeta.presets.map((preset) => (
+                  <Button
+                    key={preset.id}
+                    type="button"
+                    size="sm"
+                    variant={newProvider.presetId === preset.id ? 'default' : 'outline'}
+                    className="h-7 text-xs"
+                    onClick={() => handleApplyPreset(preset)}
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <Label htmlFor="new-provider-slug">标识 (slug)</Label>
             <Input
-              id='new-provider-slug'
+              id="new-provider-slug"
               value={newProvider.slug}
               onChange={(e) => setNewProvider({ ...newProvider, slug: e.target.value })}
-              placeholder='如 aliyun-oss、r2、minio'
+              placeholder="如 aliyun-oss、cloudflare-r2、minio"
             />
-            <p className='text-xs text-muted-foreground'>
-              仅限小写字母、数字和连字符
+            <p className="text-xs text-muted-foreground">
+              仅限小写字母、数字和连字符，创建后不可修改
             </p>
           </div>
-          <div className='space-y-2'>
-            <Label htmlFor='new-provider-name'>显示名称</Label>
+          <div className="space-y-2">
+            <Label htmlFor="new-provider-name">显示名称</Label>
             <Input
-              id='new-provider-name'
+              id="new-provider-name"
               value={newProvider.displayName}
               onChange={(e) => setNewProvider({ ...newProvider, displayName: e.target.value })}
-              placeholder='如 阿里云 OSS、Cloudflare R2'
+              placeholder="如 阿里云 OSS、Cloudflare R2"
             />
-            <p />
           </div>
         </div>
       </FormDialog>
@@ -200,54 +399,36 @@ function StorageProviderCard({
   testingSlug,
   setTestingSlug,
 }) {
+  const metadata = provider.metadata || {};
   const config = provider.config || {};
-  const isS3 = provider.type === 's3';
-  const isLocal = provider.type === 'local';
+  const secretStatus = provider.secretStatus || {};
+  const configFields = Array.isArray(metadata.configFields) ? metadata.configFields : [];
+  const fileCount = provider.fileCount ?? 0;
   const Icon = TYPE_ICONS[provider.type] || Server;
 
-  const getInitialFormData = useCallback((p) => {
-    const cfg = p.config || {};
-    return {
-      isEnabled: p.isEnabled,
-      stripExif: cfg.stripExif !== false,
-      // S3
-      accessKeyId: cfg.accessKeyId || '',
-      secretAccessKey: cfg.secretAccessKey || '',
-      bucket: cfg.bucket || '',
-      region: cfg.region || '',
-      endpoint: cfg.endpoint || '',
-      customDomain: cfg.customDomain || '',
-      forcePathStyle: cfg.forcePathStyle || false,
-      usePresignedUpload: cfg.usePresignedUpload !== false,
-    };
+  // 暂存后端返回的最新脱敏 provider，确保明文密钥永不进入 React state
+  const latestServerProviderRef = useRef(null);
+
+  const updateApiFn = useCallback(async (slug, payload) => {
+    const res = await storageConfigApi.updateProvider(slug, payload);
+    latestServerProviderRef.current = res?.provider || null;
+    return res;
   }, []);
 
-  const buildSavePayload = useCallback((formData, p) => {
-    const configPayload = {};
-    const pIsLocal = p.type === 'local';
-    const pIsS3 = p.type === 's3';
+  const handleProviderUpdate = useCallback(
+    (slug, updates) => {
+      const serverProvider = latestServerProviderRef.current;
+      latestServerProviderRef.current = null;
+      if (serverProvider) {
+        onUpdate(slug, serverProvider);
+        return;
+      }
+      onUpdate(slug, updates);
+    },
+    [onUpdate]
+  );
 
-    if (pIsLocal) {
-      configPayload.stripExif = formData.stripExif;
-    }
-
-    if (pIsS3) {
-      configPayload.accessKeyId = formData.accessKeyId;
-      configPayload.secretAccessKey = formData.secretAccessKey;
-      configPayload.bucket = formData.bucket;
-      configPayload.region = formData.region;
-      configPayload.endpoint = formData.endpoint || null;
-      configPayload.forcePathStyle = formData.forcePathStyle;
-      configPayload.customDomain = formData.customDomain || null;
-      configPayload.usePresignedUpload = formData.usePresignedUpload;
-      configPayload.stripExif = formData.stripExif;
-    }
-
-    return {
-      isEnabled: formData.isEnabled,
-      config: configPayload,
-    };
-  }, []);
+  const testApiFn = useCallback((slug) => storageConfigApi.testProvider(slug), []);
 
   const {
     formData,
@@ -263,248 +444,248 @@ function StorageProviderCard({
   } = useProviderCard({
     provider,
     idField: 'slug',
-    updateApiFn: (slug, payload) => storageConfigApi.updateProvider(slug, payload),
-    onUpdate,
-    getInitialFormData,
-    buildSavePayload,
+    updateApiFn,
+    onUpdate: handleProviderUpdate,
+    getInitialFormData: buildInitialFormData,
+    buildSavePayload: buildSaveConfigPayload,
     editingProvider: editingSlug,
     setEditingProvider: setEditingSlug,
-    testApiFn: (slug) => storageConfigApi.testProvider(slug),
+    testApiFn,
     testingProvider: testingSlug,
     setTestingProvider: setTestingSlug,
   });
 
-  const getSummary = () => {
-    if (isS3) {
-      return config.bucket ? (
-        <div className='flex flex-col gap-1'>
-          <div>Bucket: {config.bucket}</div>
-          <div className='opacity-80'>Region: {config.region}</div>
-          {config.endpoint && <div className='opacity-80'>Endpoint: {config.endpoint}</div>}
-          {config.customDomain && <div className='opacity-80'>CDN: {config.customDomain}</div>}
-        </div>
-      ) : null;
+  const handleFieldChange = (key, value) => {
+    setFormData((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const summaryLines = useMemo(() => {
+    const lines = [];
+    const summaryFields = Array.isArray(metadata.summaryFields) ? metadata.summaryFields : [];
+    for (const sf of summaryFields) {
+      const val = config[sf.key];
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        lines.push(`${sf.label}: ${val}`);
+      }
     }
-    return null;
+
+    const secretFields = configFields.filter((f) => f.secret);
+    for (const sf of secretFields) {
+      const status = secretStatus[sf.key];
+      if (status?.configured) {
+        lines.push(`${sf.label}: ${status.mask || '已配置'}`);
+      }
+    }
+
+    if (fileCount > 0) {
+      lines.push(`关联文件: ${fileCount} 个`);
+    }
+
+    return lines;
+  }, [metadata.summaryFields, config, configFields, secretStatus, fileCount]);
+
+  const summaryContent =
+    summaryLines.length > 0 ? (
+      <div className="flex flex-col gap-1">
+        {summaryLines.map((line, idx) => (
+          <div key={idx} className={idx > 0 ? 'opacity-80' : ''}>
+            {line}
+          </div>
+        ))}
+      </div>
+    ) : null;
+
+  const canDelete = metadata.canDelete === true && provider.type !== 'local';
+  const deleteDisabled = provider.isEnabled || fileCount > 0;
+  const deleteTitle = provider.isEnabled
+    ? '请先切换到其他存储服务商后再删除'
+    : fileCount > 0
+      ? `该服务商下仍有 ${fileCount} 个历史文件引用，不可删除`
+      : '删除此存储服务商';
+
+  // 将连续的 halfWidth 字段两两分组渲染，其余整行展示
+  const fieldRows = useMemo(() => {
+    const rows = [];
+    let i = 0;
+    while (i < configFields.length) {
+      const current = configFields[i];
+      const next = configFields[i + 1];
+      if (current.halfWidth && next?.halfWidth) {
+        rows.push([current, next]);
+        i += 2;
+      } else {
+        rows.push([current]);
+        i += 1;
+      }
+    }
+    return rows;
+  }, [configFields]);
+
+  const renderField = (field) => {
+    const inputId = `${provider.slug}-${field.key}`;
+
+    if (field.type === 'boolean') {
+      return (
+        <div
+          key={field.key}
+          className="flex items-center justify-between gap-4 rounded-md border border-border/60 p-3"
+        >
+          <div className="space-y-0.5">
+            <Label htmlFor={inputId}>{field.label}</Label>
+            {field.description && (
+              <p className="text-xs text-muted-foreground">{field.description}</p>
+            )}
+          </div>
+          <Switch
+            id={inputId}
+            checked={Boolean(formData[field.key])}
+            onCheckedChange={(checked) => handleFieldChange(field.key, checked)}
+          />
+        </div>
+      );
+    }
+
+    if (field.type === 'select' && Array.isArray(field.options)) {
+      return (
+        <div key={field.key} className="space-y-2">
+          <Label htmlFor={inputId}>
+            {field.label}
+            {field.required ? ' *' : ''}
+          </Label>
+          <Select
+            value={String(formData[field.key] ?? field.defaultValue ?? '')}
+            onValueChange={(val) => handleFieldChange(field.key, val)}
+          >
+            <SelectTrigger id={inputId}>
+              <SelectValue placeholder={field.placeholder || '请选择'} />
+            </SelectTrigger>
+            <SelectContent>
+              {field.options.map((opt) => (
+                <SelectItem key={opt.value} value={String(opt.value)}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {field.description && (
+            <p className="text-xs text-muted-foreground">{field.description}</p>
+          )}
+        </div>
+      );
+    }
+
+    const secretInfo = field.secret ? secretStatus[field.key] : null;
+    const isConfiguredSecret = Boolean(secretInfo?.configured);
+
+    return (
+      <div key={field.key} className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor={inputId}>
+            {field.label}
+            {field.required ? ' *' : ''}
+          </Label>
+          {field.secret && isConfiguredSecret && (
+            <Badge variant="secondary" className="text-[11px] font-mono">
+              已配置 {secretInfo.mask || '••••••••'}
+            </Badge>
+          )}
+        </div>
+        <Input
+          id={inputId}
+          type={
+            field.type === 'password'
+              ? 'password'
+              : field.type === 'number'
+                ? 'number'
+                : 'text'
+          }
+          value={formData[field.key] ?? ''}
+          onChange={(e) => handleFieldChange(field.key, e.target.value)}
+          placeholder={
+            field.secret && isConfiguredSecret
+              ? '已加密保存，留空表示保持不变'
+              : field.placeholder || ''
+          }
+          autoComplete={field.secret ? 'new-password' : 'off'}
+        />
+        {field.description && (
+          <p className="text-xs text-muted-foreground">{field.description}</p>
+        )}
+      </div>
+    );
   };
 
   return (
     <ConfigProviderCard
-      title={provider.displayName}
-      description={isS3 ? provider.slug : null}
+      title={provider.displayName || metadata.defaultDisplayName || provider.slug}
+      description={
+        provider.type === 'local'
+          ? metadata.description
+          : `${provider.slug}${metadata.defaultDisplayName ? ` · ${metadata.defaultDisplayName}` : ''}`
+      }
       icon={Icon}
       isEnabled={provider.isEnabled}
       isEditing={isEditing}
       onToggleEnabled={handleToggleEnabled}
-      {...((isS3 || isLocal) && {
-        onEditClick: handleEditClick,
-        onCancelClick: handleCancelClick,
-      })}
-      summary={getSummary()}
+      onEditClick={configFields.length > 0 ? handleEditClick : undefined}
+      onCancelClick={configFields.length > 0 ? handleCancelClick : undefined}
+      summary={summaryContent}
     >
-      {isLocal && (
-        <div className='space-y-4 pt-2'>
-          <div className='flex items-center justify-between'>
-            <div>
-              <Label htmlFor={`${provider.slug}-stripExif`}>上传剥离 EXIF</Label>
-              <p className='text-xs text-muted-foreground'>
-                上传图片时自动根据 EXIF 旋转像素方向并剥离 EXIF 元数据（保护用户隐私，移除 GPS 定位和设备信息）
-              </p>
+      <div className="space-y-4 pt-2">
+        {fieldRows.map((row, idx) =>
+          row.length === 2 ? (
+            <div key={idx} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {row.map((field) => renderField(field))}
             </div>
-            <Switch
-              id={`${provider.slug}-stripExif`}
-              checked={formData.stripExif}
-              onCheckedChange={(checked) => setFormData({ ...formData, stripExif: checked })}
-            />
-          </div>
+          ) : (
+            renderField(row[0])
+          )
+        )}
 
-          <div className='flex items-center gap-2 pt-2 border-t border-border'>
-            <Button
-              onClick={handleSave}
-              disabled={saving}
-            >
-              {saving ? (
-                <>
-                  <Loader2 className='h-4 w-4 animate-spin' />
-                  保存中...
-                </>
-              ) : (
-                <>
-                  <Check className='h-4 w-4' />
-                  保存配置
-                </>
-              )}
-            </Button>
-          </div>
-        </div>
-      )}
+        {/* 操作按钮 */}
+        <div className="flex items-center gap-2 pt-2 border-t border-border">
+          <Button onClick={handleSave} disabled={saving}>
+            {saving ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                保存中...
+              </>
+            ) : (
+              <>
+                <Check className="h-4 w-4" />
+                保存配置
+              </>
+            )}
+          </Button>
 
-      {isS3 && (
-        <div className='space-y-4 pt-2'>
-
-          {/* ========== S3 兼容存储配置 ========== */}
-          <div className='space-y-2'>
-            <Label htmlFor={`${provider.slug}-accessKeyId`}>Access Key ID *</Label>
-            <Input
-              id={`${provider.slug}-accessKeyId`}
-              value={formData.accessKeyId}
-              onChange={(e) => setFormData({ ...formData, accessKeyId: e.target.value })}
-              placeholder='Access Key ID'
-            />
-          </div>
-
-          <div className='space-y-2'>
-            <Label htmlFor={`${provider.slug}-secretAccessKey`}>Secret Access Key *</Label>
-            <Input
-              id={`${provider.slug}-secretAccessKey`}
-              type='password'
-              value={formData.secretAccessKey}
-              onChange={(e) => setFormData({ ...formData, secretAccessKey: e.target.value })}
-              placeholder='Secret Access Key'
-            />
-          </div>
-
-          <div className='grid grid-cols-2 gap-4'>
-            <div className='space-y-2'>
-              <Label htmlFor={`${provider.slug}-bucket`}>Bucket *</Label>
-              <Input
-                id={`${provider.slug}-bucket`}
-                value={formData.bucket}
-                onChange={(e) => setFormData({ ...formData, bucket: e.target.value })}
-                placeholder='your-bucket'
-              />
-            </div>
-
-            <div className='space-y-2'>
-              <Label htmlFor={`${provider.slug}-region`}>Region</Label>
-              <Input
-                id={`${provider.slug}-region`}
-                value={formData.region}
-                onChange={(e) => setFormData({ ...formData, region: e.target.value })}
-                placeholder='us-east-1'
-              />
-            </div>
-          </div>
-
-          <div className='space-y-2'>
-            <Label htmlFor={`${provider.slug}-endpoint`}>Endpoint</Label>
-            <Input
-              id={`${provider.slug}-endpoint`}
-              value={formData.endpoint}
-              onChange={(e) => setFormData({ ...formData, endpoint: e.target.value })}
-              placeholder='支持阿里云 OSS / 腾讯云 COS / Cloudflare R2 / MinIO 等'
-            />
-            <p className='text-xs text-muted-foreground'>
-              AWS S3 可留空；阿里云 OSS 填 https://oss-cn-hangzhou.aliyuncs.com；腾讯云 COS 填 https://cos.ap-guangzhou.myqcloud.com
-            </p>
-          </div>
-
-          <div className='flex items-center justify-between'>
-            <div>
-              <Label htmlFor={`${provider.slug}-forcePathStyle`}>Path Style 访问</Label>
-              <p className='text-xs text-muted-foreground'>
-                MinIO 等自托管服务通常需要开启
-              </p>
-            </div>
-            <Switch
-              id={`${provider.slug}-forcePathStyle`}
-              checked={formData.forcePathStyle}
-              onCheckedChange={(checked) => setFormData({ ...formData, forcePathStyle: checked })}
-            />
-          </div>
-
-          <div className='space-y-2'>
-            <Label htmlFor={`${provider.slug}-customDomain`}>自定义域名（CDN）</Label>
-            <Input
-              id={`${provider.slug}-customDomain`}
-              value={formData.customDomain}
-              onChange={(e) => setFormData({ ...formData, customDomain: e.target.value })}
-              placeholder='https://cdn.example.com'
-            />
-            <p className='text-xs text-muted-foreground'>
-              配置后文件 URL 将使用此域名
-            </p>
-          </div>
-
-          <div className='flex items-center justify-between'>
-            <div>
-              <Label htmlFor={`${provider.slug}-usePresignedUpload`}>客户端直传（Presigned URL）</Label>
-              <p className='text-xs text-muted-foreground'>
-                开启后文件由客户端直传至存储服务，不经过服务端，上传更快、服务端负载更低
-              </p>
-            </div>
-            <Switch
-              id={`${provider.slug}-usePresignedUpload`}
-              checked={formData.usePresignedUpload}
-              onCheckedChange={(checked) => setFormData({ ...formData, usePresignedUpload: checked })}
-            />
-          </div>
-
-          <div className='flex items-center justify-between'>
-            <div>
-              <Label htmlFor={`${provider.slug}-stripExif`}>上传剥离 EXIF</Label>
-              <p className='text-xs text-muted-foreground'>
-                {formData.usePresignedUpload
-                  ? '客户端直传模式下文件不经过服务端，此选项不生效'
-                  : '上传图片时自动根据 EXIF 旋转像素方向并剥离 EXIF 元数据（保护用户隐私）'}
-              </p>
-            </div>
-            <Switch
-              id={`${provider.slug}-stripExif`}
-              checked={formData.stripExif}
-              disabled={formData.usePresignedUpload}
-              onCheckedChange={(checked) => setFormData({ ...formData, stripExif: checked })}
-            />
-          </div>
-
-          {/* 操作按钮 */}
-          <div className='flex items-center gap-2 pt-2 border-t border-border'>
-            <Button
-              onClick={handleSave}
-              disabled={saving}
-            >
-              {saving ? (
-                <>
-                  <Loader2 className='h-4 w-4 animate-spin' />
-                  保存中...
-                </>
-              ) : (
-                <>
-                  <Check className='h-4 w-4' />
-                  保存配置
-                </>
-              )}
-            </Button>
-            <Button
-              variant='outline'
-              onClick={handleTest}
-              disabled={isTesting}
-            >
+          {metadata.supportsTest && (
+            <Button variant="outline" onClick={() => handleTest()} disabled={isTesting}>
               {isTesting ? (
                 <>
-                  <Loader2 className='h-4 w-4 animate-spin' />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                   测试中...
                 </>
               ) : (
                 '测试连接'
               )}
             </Button>
+          )}
 
-            {/* 删除按钮（仅 S3 类型可删除） */}
+          {canDelete && (
             <Button
-              variant='ghost'
-              size='sm'
-              className='ml-auto text-destructive hover:text-destructive hover:bg-destructive/10'
+              variant="ghost"
+              size="sm"
+              className="ml-auto text-destructive hover:text-destructive hover:bg-destructive/10"
               onClick={(e) => onDelete(e, provider.slug)}
-              disabled={provider.isEnabled}
-              title={provider.isEnabled ? '请先切换到其他服务商后再删除' : '删除此存储服务商'}
+              disabled={deleteDisabled}
+              title={deleteTitle}
             >
-              <Trash2 className='h-4 w-4' />
+              <Trash2 className="h-4 w-4" />
               删除
             </Button>
-          </div>
+          )}
         </div>
-      )}
+      </div>
     </ConfigProviderCard>
   );
 }

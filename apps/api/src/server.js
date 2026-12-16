@@ -13,7 +13,11 @@ import AutoLoad from '@fastify/autoload';
 import { dirname } from './utils/index.js';
 import { modules } from './modules/index.js';
 import { extensions } from './extensions/index.js';
-import { collectStaticDirs, registerExtensions } from './extensions/loader.js';
+import {
+  collectStaticDirs,
+  collectUploadCategories,
+  registerExtensions,
+} from './extensions/loader.js';
 
 const __dirname = dirname(import.meta.url);
 
@@ -23,17 +27,18 @@ const __dirname = dirname(import.meta.url);
  * @param {object} opts - 选项
  */
 export default async function (fastify, opts) {
-  // 从启用的扩展和业务模块中汇总允许 IPX 处理的静态图片子目录（避免 core 硬编码业务目录）
+  // 从启用的扩展和业务模块中汇总上传分类与允许 IPX 处理的静态图片子目录（避免 core 硬编码业务目录）
   const staticTypes = collectStaticDirs([...extensions, ...modules]);
+  const uploadCategories = collectUploadCategories([...extensions, ...modules]);
 
   /**
    * 加载基础插件
    * 位置：src/plugins/
-   * 包含：数据库 (db)、Redis (redis)、认证 (auth)、消息 (message)、扩展点注册表 (registries) 等
+   * 包含：数据库 (db)、Redis (redis)、认证 (auth)、消息 (message)、存储 (storage)、扩展点注册表 (registries) 等
    */
   fastify.register(AutoLoad, {
     dir: path.join(__dirname, 'plugins'),
-    options: Object.assign({}, opts, { staticTypes }),
+    options: Object.assign({}, opts, { staticTypes, uploadCategories }),
     maxDepth: 1,
   });
 

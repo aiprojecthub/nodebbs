@@ -18,8 +18,8 @@ const S3_DEFAULT_CONFIG = {
   endpoint: null,
   forcePathStyle: false,
   customDomain: null,
+  keyPrefix: null,
   usePresignedUpload: true,
-  stripExif: false,
 };
 
 /**
@@ -32,7 +32,7 @@ export const STORAGE_PROVIDERS = [
     isEnabled: true,
     displayName: '本地存储',
     displayOrder: 1,
-    config: JSON.stringify({ stripExif: true }),
+    config: JSON.stringify({ baseUrl: '/uploads' }),
   },
   {
     slug: 'cloudflare-r2',
@@ -40,7 +40,7 @@ export const STORAGE_PROVIDERS = [
     isEnabled: false,
     displayName: 'Cloudflare R2',
     displayOrder: 2,
-    config: JSON.stringify(S3_DEFAULT_CONFIG),
+    config: JSON.stringify({ ...S3_DEFAULT_CONFIG, region: 'auto' }),
   },
   {
     slug: 'aliyun-oss',

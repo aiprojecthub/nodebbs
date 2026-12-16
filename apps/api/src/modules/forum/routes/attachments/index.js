@@ -358,11 +358,8 @@ export default async function attachmentRoutes(fastify, options) {
         });
       }
 
-      const key = `${file.category}/${file.filename}`;
+      const key = file.storageKey || `${file.category}/${file.filename}`;
       const downloadName = file.originalName || file.filename;
-      // provider 是可空列（schema 只给了 default('local')，没有 notNull）。不兜底的话
-      // storage 会回退到「当前激活的 provider」，站点切到 S3 后，历史的 NULL 行就会
-      // 被拿去 S3 桶里找，必然 404。与 routes/files 的处理保持一致。
       const provider = file.provider || 'local';
 
       // 只有无访问限制的附件才走 302 预签名直连。

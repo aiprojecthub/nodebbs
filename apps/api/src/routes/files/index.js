@@ -12,6 +12,50 @@ const INLINE_SAFE_MIMES = [
 ];
 
 export default async function filesRoutes(fastify) {
+  // 获取已注册的上传分类元信息（管理员，供文件管理筛选器与标签动态渲染）
+  fastify.get('/categories', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['files'],
+      description: '获取已注册的上传分类列表（管理员）',
+      security: [{ bearerAuth: [] }],
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  label: { type: 'string' },
+                  visibility: { type: 'string' },
+                  badgeColor: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      await fastify.permission.check(request, 'dashboard.files');
+    } catch (error) {
+      return reply.code(403).send({ error: error.message });
+    }
+
+    const items = fastify.storage.listCategories().map((cat) => ({
+      name: cat.name,
+      label: cat.label,
+      visibility: cat.visibility,
+      badgeColor: cat.badgeColor || 'gray',
+    }));
+
+    return { items };
+  });
+
   // 获取文件列表（管理员）
   fastify.get('/', {
     preHandler: [fastify.authenticate],
@@ -25,10 +69,11 @@ export default async function filesRoutes(fastify) {
           page: { type: 'integer', default: 1 },
           limit: { type: 'integer', default: 20 },
           category: { type: 'string' },
+          provider: { type: 'string' },
           type: { type: 'string', enum: ['image', 'video', 'audio', 'other'] },
           search: { type: 'string' },
           userId: { type: 'integer' },
-        }
+        },
       },
       response: {
         200: {
@@ -42,47 +87,51 @@ export default async function filesRoutes(fastify) {
                   id: { type: 'integer' },
                   url: { type: 'string' },
                   filename: { type: 'string' },
+                  storageKey: { type: 'string' },
                   originalName: { type: ['string', 'null'] },
                   category: { type: 'string' },
+                  visibility: { type: 'string' },
                   mimetype: { type: 'string' },
-                  size: { type: 'integer' },
+                  size: { type: 'number' },
                   width: { type: ['integer', 'null'] },
                   height: { type: ['integer', 'null'] },
-                  provider: { type: ['string', 'null'] },
+                  provider: { type: 'string' },
                   createdAt: { type: 'string' },
                   user: {
                     type: 'object',
                     properties: {
                       id: { type: 'integer' },
                       username: { type: 'string' },
+                      name: { type: ['string', 'null'] },
                       avatar: { type: ['string', 'null'] },
-                    }
-                  }
-                }
-              }
+                    },
+                  },
+                },
+              },
             },
             total: { type: 'integer' },
             page: { type: 'integer' },
             limit: { type: 'integer' },
-          }
-        }
-      }
-    }
+          },
+        },
+      },
+    },
   }, async (request, reply) => {
-    // 权限检查
     try {
       await fastify.permission.check(request, 'dashboard.files');
     } catch (error) {
       return reply.code(403).send({ error: error.message });
     }
 
-    const { page = 1, limit = 20, category, type, search, userId } = request.query;
+    const { page = 1, limit = 20, category, provider, type, search, userId } = request.query;
     const offset = (page - 1) * limit;
 
-    // 构建查询条件
     const conditions = [];
     if (category) {
       conditions.push(eq(files.category, category));
+    }
+    if (provider) {
+      conditions.push(eq(files.provider, provider));
     }
     if (userId) {
       conditions.push(eq(files.userId, userId));
@@ -90,7 +139,6 @@ export default async function filesRoutes(fastify) {
     if (search) {
       conditions.push(like(files.originalName, `%${search}%`));
     }
-    // MIME 类型筛选
     if (type) {
       const mimePrefix = {
         image: 'image/%',
@@ -100,21 +148,23 @@ export default async function filesRoutes(fastify) {
       if (mimePrefix[type]) {
         conditions.push(like(files.mimetype, mimePrefix[type]));
       } else if (type === 'other') {
-        // 非图片、视频、音频的其他文件
-        conditions.push(sql`${files.mimetype} NOT LIKE 'image/%' AND ${files.mimetype} NOT LIKE 'video/%' AND ${files.mimetype} NOT LIKE 'audio/%'`);
+        conditions.push(
+          sql`${files.mimetype} NOT LIKE 'image/%' AND ${files.mimetype} NOT LIKE 'video/%' AND ${files.mimetype} NOT LIKE 'audio/%'`
+        );
       }
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-    // 查询文件列表
     const items = await fastify.db
       .select({
         id: files.id,
         url: files.url,
         filename: files.filename,
+        storageKey: files.storageKey,
         originalName: files.originalName,
         category: files.category,
+        visibility: files.visibility,
         mimetype: files.mimetype,
         size: files.size,
         width: files.width,
@@ -126,7 +176,7 @@ export default async function filesRoutes(fastify) {
           username: users.username,
           name: users.name,
           avatar: users.avatar,
-        }
+        },
       })
       .from(files)
       .leftJoin(users, eq(files.userId, users.id))
@@ -135,7 +185,6 @@ export default async function filesRoutes(fastify) {
       .limit(limit)
       .offset(offset);
 
-    // 查询总数
     const [{ count }] = await fastify.db
       .select({ count: sql`count(*)::int` })
       .from(files)
@@ -150,10 +199,7 @@ export default async function filesRoutes(fastify) {
   });
 
   // 读取文件原始内容（管理员）
-  //
-  // 附件（category='attachments'）不经公开的 /uploads 路径（plugins/static.js 已拦截），
-  // 后台的预览与下载必须走本路由鉴权后出内容。其余分类虽然公开可访问，
-  // 也一并支持，便于前端统一取用。
+  // 私有分类文件不经公开的 /uploads 路径，后台预览与下载走本路由鉴权后出内容。
   fastify.get('/:id/raw', {
     preHandler: [fastify.authenticate],
     schema: {
@@ -163,17 +209,17 @@ export default async function filesRoutes(fastify) {
       params: {
         type: 'object',
         properties: {
-          id: { type: 'integer' }
+          id: { type: 'integer' },
         },
-        required: ['id']
+        required: ['id'],
       },
       querystring: {
         type: 'object',
         properties: {
-          disposition: { type: 'string', enum: ['inline', 'attachment'], default: 'inline' }
-        }
-      }
-    }
+          disposition: { type: 'string', enum: ['inline', 'attachment'], default: 'inline' },
+        },
+      },
+    },
   }, async (request, reply) => {
     try {
       await fastify.permission.check(request, 'dashboard.files');
@@ -193,7 +239,7 @@ export default async function filesRoutes(fastify) {
       return reply.code(404).send({ error: '文件不存在' });
     }
 
-    const storageKey = `${file.category}/${file.filename}`;
+    const storageKey = file.storageKey || `${file.category}/${file.filename}`;
     let stored;
     try {
       stored = await fastify.storage.getDownloadStream(storageKey, file.provider || 'local');
@@ -203,8 +249,6 @@ export default async function filesRoutes(fastify) {
     }
 
     const downloadName = file.originalName || file.filename;
-    // 只有确认安全的图片类型才按原 MIME 内联渲染。其余（含 svg/html）一律
-    // 以二进制附件下发——内联渲染用户上传的内容等于在同源下执行它。
     const inlineSafe = INLINE_SAFE_MIMES.includes(file.mimetype);
     const wantInline = request.query.disposition !== 'attachment' && inlineSafe;
 
@@ -237,22 +281,21 @@ export default async function filesRoutes(fastify) {
       params: {
         type: 'object',
         properties: {
-          id: { type: 'integer' }
+          id: { type: 'integer' },
         },
-        required: ['id']
+        required: ['id'],
       },
       response: {
         200: {
           type: 'object',
           properties: {
             success: { type: 'boolean' },
-            message: { type: 'string' }
-          }
-        }
-      }
-    }
+            message: { type: 'string' },
+          },
+        },
+      },
+    },
   }, async (request, reply) => {
-    // 权限检查
     try {
       await fastify.permission.check(request, 'dashboard.files');
     } catch (error) {
@@ -261,7 +304,6 @@ export default async function filesRoutes(fastify) {
 
     const { id } = request.params;
 
-    // 查询文件记录
     const [file] = await fastify.db
       .select()
       .from(files)
@@ -272,22 +314,19 @@ export default async function filesRoutes(fastify) {
       return reply.code(404).send({ error: '文件不存在' });
     }
 
-    // 删除物理文件（根据 provider 分派）
     const fileProvider = file.provider || 'local';
+    const storageKey = file.storageKey || `${file.category}/${file.filename}`;
     try {
-      const storageKey = `${file.category}/${file.filename}`;
       await fastify.storage.delete(storageKey, fileProvider);
     } catch (error) {
-      // 文件可能已经不存在，或 provider 不可用，记录日志但继续删除数据库记录
-      fastify.log.warn({ err: error }, `Failed to delete file from ${fileProvider}: ${file.filename}`);
+      fastify.log.warn({ err: error }, `Failed to delete file from ${fileProvider}: ${storageKey}`);
     }
 
-    // 删除数据库记录
     await fastify.db.delete(files).where(eq(files.id, id));
 
     return {
       success: true,
-      message: '文件已删除'
+      message: '文件已删除',
     };
   });
 }

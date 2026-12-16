@@ -869,30 +869,42 @@ function getImageDimensions(file) {
 export const uploadApi = {
   async upload(file, category = 'assets') {
     // 1. 尝试获取预签名 URL
+    let presignResult = null;
     try {
-      const presignResult = await apiClient.post('/upload/presign', {
+      presignResult = await apiClient.post('/upload/presign', {
         filename: file.name,
         mimetype: file.type,
         size: file.size,
         category,
       });
+    } catch (err) {
+      // 4xx 为明确的业务校验/权限/限流错误，直接抛出，禁止降级重传与双倍扣减限流配额
+      if (err?.status >= 400 && err.status < 500) {
+        throw err;
+      }
+      console.warn('Presign request failed, falling back to server upload:', err.message);
+    }
 
-      if (presignResult.mode === 'presigned') {
-        // 2. 客户端直传到云存储
+    if (presignResult?.mode === 'presigned') {
+      // 2. 客户端直传到对象存储（仅直传阶段失败可降级为服务端中转）
+      let putSucceeded = false;
+      try {
         const putResponse = await fetch(presignResult.uploadUrl, {
           method: 'PUT',
           headers: presignResult.headers || {},
           body: file,
         });
-
         if (!putResponse.ok) {
-          throw new Error('直传上传失败');
+          throw new Error(`直传上传失败 (${putResponse.status})`);
         }
+        putSucceeded = true;
+      } catch (err) {
+        console.warn('Direct PUT upload failed, falling back to server upload:', err.message);
+      }
 
-        // 3. 提取图片宽高
+      if (putSucceeded) {
+        // 3. 提取图片宽高并确认上传完成（confirm 失败不再降级，避免重复上传）
         const { width, height } = await getImageDimensions(file);
-
-        // 4. 确认上传完成
         return apiClient.post('/upload/confirm', {
           key: presignResult.key,
           filename: presignResult.filename,
@@ -905,16 +917,13 @@ export const uploadApi = {
           height,
         });
       }
-    } catch (err) {
-      // presign 失败，降级到服务端上传
-      console.warn('Presign failed, falling back to server upload:', err.message);
     }
 
-    // 降级：服务端上传
+    // 降级：服务端中转上传
     const formData = new FormData();
     formData.append('file', file);
 
-    const url = `${apiClient.baseURL}/upload?category=${category}`;
+    const url = `${apiClient.baseURL}/upload?category=${encodeURIComponent(category)}`;
 
     const response = await fetch(url, {
       method: 'POST',
@@ -923,7 +932,7 @@ export const uploadApi = {
     });
 
     if (!response.ok) {
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       throw new Error(data.message || data.error || '上传失败');
     }
 
@@ -933,6 +942,11 @@ export const uploadApi = {
 
 // ============= 文件管理 API =============
 export const filesApi = {
+  // 获取已注册上传分类列表（管理员）
+  async getCategories() {
+    return apiClient.get('/files/categories');
+  },
+
   // 获取文件列表（管理员）
   async getList(params) {
     return apiClient.get('/files', params);
