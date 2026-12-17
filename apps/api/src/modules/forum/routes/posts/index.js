@@ -963,9 +963,16 @@ export default async function postRoutes(fastify, options) {
               userId: topic.userId,
               type: 'reply',
               triggeredByUserId: request.user.id,
+              targetType: 'post',
+              targetId: newPost.id,
               topicId,
               postId: newPost.id,
-              message: `${actorDisplayName} 回复了你的话题`
+              message: `${actorDisplayName} 回复了你的话题`,
+              metadata: {
+                topicId,
+                postId: newPost.id,
+                replyTarget: 'topic',
+              },
             });
           }
         }
@@ -983,9 +990,16 @@ export default async function postRoutes(fastify, options) {
               userId: replyToPost.userId,
               type: 'reply',
               triggeredByUserId: request.user.id,
+              targetType: 'post',
+              targetId: newPost.id,
               topicId,
               postId: newPost.id,
-              message: `${actorDisplayName} 回复了你`
+              message: `${actorDisplayName} 回复了你`,
+              metadata: {
+                topicId,
+                postId: newPost.id,
+                replyTarget: 'post',
+              },
             });
           }
         }
@@ -1030,9 +1044,15 @@ export default async function postRoutes(fastify, options) {
               userId: sub.userId,
               type: 'topic_reply',
               triggeredByUserId: request.user.id,
+              targetType: 'post',
+              targetId: newPost.id,
               topicId,
               postId: newPost.id,
-              message: `${actorDisplayName} 在 "${topic.title}" 中回复了`
+              message: `${actorDisplayName} 在 "${topic.title}" 中回复了`,
+              metadata: {
+                topicId,
+                postId: newPost.id,
+              },
             }));
             await fastify.notification.sendBatch(notificationList);
           }
@@ -1431,10 +1451,18 @@ export default async function postRoutes(fastify, options) {
           userId: post.userId,
           type: 'like',
           triggeredByUserId: request.user.id,
+          targetType: 'post',
+          targetId: id,
+          dedupeKey: `like:post:${id}:by:${request.user.id}`,
+          dedupeMode: 'upsert',
           topicId: post.topicId,
           postId: id,
           message: `${request.user.name || request.user.username} 赞了你的${isTopicContent ? '话题' : '回复'}`,
-          metadata: { isTopicContent }
+          metadata: {
+            isTopicContent,
+            topicId: post.topicId,
+            postId: id,
+          },
         });
       }
 
@@ -1483,6 +1511,7 @@ export default async function postRoutes(fastify, options) {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
+    let removedLike = false;
     await db.transaction(async (tx) => {
       const deleted = await tx
         .delete(likes)
@@ -1490,11 +1519,21 @@ export default async function postRoutes(fastify, options) {
         .returning();
 
       if (deleted.length > 0) {
+        removedLike = true;
         await tx.update(posts).set({
           likeCount: sql`GREATEST(${posts.likeCount} - 1, 0)`
         }).where(eq(posts.id, id));
       }
     });
+
+    // 取消点赞时撤回对应的未读点赞通知，防止反复点赞刷屏
+    if (removedLike && post.userId !== request.user.id) {
+      await fastify.notification.revoke({
+        userId: post.userId,
+        dedupeKey: `like:post:${id}:by:${request.user.id}`,
+        unreadOnly: true,
+      });
+    }
 
     return { message: 'Like removed successfully' };
   });

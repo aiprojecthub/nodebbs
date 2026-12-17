@@ -242,6 +242,11 @@ export default async function badgeRoutes(fastify, options) {
         userId: userId,
         type: 'badge_earned',
         triggeredByUserId: request.user.id,
+        targetType: 'badge',
+        targetId: badgeExists.id,
+        actionUrl: '/profile/badges',
+        dedupeKey: `badge:${badgeExists.id}`,
+        dedupeMode: 'ignore',
         message: `恭喜！你获得了 "${badgeExists.name}" 勋章`,
         metadata: {
           badgeId: badgeExists.id,

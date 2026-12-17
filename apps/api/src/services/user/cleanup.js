@@ -2,7 +2,7 @@ import db from '../../db/index.js';
 import {
   users, accounts, sessions, notifications, verifications,
 } from '../../db/schema.js';
-import { eq, or } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import crypto from 'crypto';
 
 /**
@@ -43,15 +43,15 @@ export async function anonymizeUser(userId) {
       deletionReason: null,
     }).where(eq(users.id, userId));
 
-    // 2. 清除底座关联数据
-    await Promise.all([
-      tx.delete(sessions).where(eq(sessions.userId, userId)),
-      tx.delete(accounts).where(eq(accounts.userId, userId)),
-      tx.delete(verifications).where(eq(verifications.userId, userId)),
-      tx.delete(notifications).where(
-        or(eq(notifications.userId, userId), eq(notifications.triggeredByUserId, userId))
-      ),
-    ]);
+    // 2. 清除底座关联数据（在单事务连接内按明确顺序逐条执行，避免 Promise.all 并发写触发 25P02 级联失败）
+    await tx.delete(sessions).where(eq(sessions.userId, userId));
+    await tx.delete(accounts).where(eq(accounts.userId, userId));
+    await tx.delete(verifications).where(eq(verifications.userId, userId));
+    await tx.delete(notifications).where(eq(notifications.userId, userId));
+    await tx
+      .update(notifications)
+      .set({ triggeredByUserId: null })
+      .where(eq(notifications.triggeredByUserId, userId));
 
     // 3. 在同一事务内执行扩展/模块注册的清理钩子（如 social 的私信/关注/拉黑、forum 的收藏/订阅/点赞）
     for (const hook of anonymizeHooks.values()) {

@@ -692,18 +692,28 @@ async function sendDrawNotifications({
         userId: p.userId,
         type: 'lottery_won',
         triggeredByUserId: creatorId,
+        targetType: 'topic',
+        targetId: topicId,
+        actionUrl: `/topic/${topicId}`,
+        dedupeKey: `lottery:${lotteryId}:won`,
+        dedupeMode: 'ignore',
         topicId,
         message: `恭喜！你在抽奖「${title}」中中奖了`,
-        metadata: { lotteryId, pointsAwarded: pointsPerWinner || 0 },
+        metadata: { lotteryId, topicId, pointsAwarded: pointsPerWinner || 0 },
       });
     } else {
       payloads.push({
         userId: p.userId,
         type: 'lottery_lost',
         triggeredByUserId: creatorId,
+        targetType: 'topic',
+        targetId: topicId,
+        actionUrl: `/topic/${topicId}`,
+        dedupeKey: `lottery:${lotteryId}:lost`,
+        dedupeMode: 'ignore',
         topicId,
         message: `抽奖「${title}」已开奖，可惜没有中奖`,
-        metadata: { lotteryId },
+        metadata: { lotteryId, topicId },
       });
     }
   }
@@ -713,11 +723,16 @@ async function sendDrawNotifications({
     userId: creatorId,
     type: 'lottery_drawn',
     triggeredByUserId: null,
+    targetType: 'topic',
+    targetId: topicId,
+    actionUrl: `/topic/${topicId}`,
+    dedupeKey: `lottery:${lotteryId}:drawn`,
+    dedupeMode: 'ignore',
     topicId,
     message: winnerUserIds.length > 0
       ? `你的抽奖「${title}」已开奖，${winnerUserIds.length} 人中奖${refundedAmount > 0 ? `，已退还 ${refundedAmount} 积分` : ''}`
       : `你的抽奖「${title}」已开奖，无人参与，已退还 ${refundedAmount} 积分`,
-    metadata: { lotteryId, winnersCount: winnerUserIds.length, refundedAmount },
+    metadata: { lotteryId, topicId, winnersCount: winnerUserIds.length, refundedAmount },
   });
 
   if (payloads.length > 0) {

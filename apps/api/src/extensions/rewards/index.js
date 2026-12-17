@@ -54,6 +54,24 @@ async function rewardsPlugin(fastify) {
     }
   });
 
+  // 注册通用打赏站内通知类型
+  if (fastify.notification) {
+    fastify.notification.registerType('reward', {
+      category: 'reward',
+      icon: 'coins',
+      tone: 'warning',
+      actorMode: 'user',
+      format(item) {
+        const actionUrl = item.actionUrl || item.metadata?.href || null;
+        return {
+          text: item.message || '打赏了你的内容',
+          actionUrl,
+          actionLabel: actionUrl ? '查看内容' : null,
+        };
+      },
+    });
+  }
+
   // 注册路由
   fastify.register(rewardsRoutes, { prefix: '/api/rewards' });
   fastify.register(checkInRoutes, { prefix: '/api' });
@@ -68,5 +86,5 @@ async function rewardsPlugin(fastify) {
 
 export default fp(rewardsPlugin, {
   name: 'rewards',
-  dependencies: ['event-bus', 'ledger', 'moderation'],
+  dependencies: ['event-bus', 'ledger', 'moderation', 'notification'],
 });

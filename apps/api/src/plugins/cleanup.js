@@ -1,6 +1,6 @@
 import fp from 'fastify-plugin';
 import db from '../db/index.js';
-import { qrLoginRequests, users, oplogs, messageLogs } from '../db/schema.js';
+import { qrLoginRequests, users, oplogs, messageLogs, notifications } from '../db/schema.js';
 import { cleanupExpiredCodes } from '../services/verificationService.js';
 import { and, eq, lt, sql } from 'drizzle-orm';
 import { anonymizeUser } from '../services/user/index.js';
@@ -159,6 +159,19 @@ async function cleanupPlugin(fastify, options) {
     const result = await db
       .delete(messageLogs)
       .where(lt(messageLogs.createdAt, threshold));
+    return result.rowCount || 0;
+  });
+
+  // 4.7 过期已读站内通知自动清理（默认保留 90 天，仅清理已读记录避免误删未读重要提醒）
+  registerCleanupTask('expired-notifications', async () => {
+    const retentionDays = await fastify.settings.get('notification_retention_days', 90);
+    if (!retentionDays || retentionDays <= 0) {
+      return 0;
+    }
+    const threshold = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+    const result = await db
+      .delete(notifications)
+      .where(and(eq(notifications.isRead, true), lt(notifications.createdAt, threshold)));
     return result.rowCount || 0;
   });
 

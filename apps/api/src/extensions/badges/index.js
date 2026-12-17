@@ -76,6 +76,32 @@ async function badgesPlugin(fastify) {
     }
   });
 
+  // 注册勋章解锁站内通知类型
+  if (fastify.notification) {
+    fastify.notification.registerType('badge_earned', {
+      category: 'reward',
+      icon: 'medal',
+      tone: 'warning',
+      actorMode: 'system',
+      format(item) {
+        const meta = item.metadata || {};
+        let actionUrl = '/profile/badges';
+        if (meta.badgeId && !item.isRead) {
+          const params = new URLSearchParams();
+          params.set('unlockBadgeId', String(meta.badgeId));
+          if (meta.badgeName) params.set('unlockBadgeName', String(meta.badgeName));
+          if (meta.iconUrl) params.set('unlockBadgeIcon', String(meta.iconUrl));
+          actionUrl = `/profile/badges?${params.toString()}`;
+        }
+        return {
+          text: item.message || '恭喜！你获得了一枚新勋章',
+          actionUrl,
+          actionLabel: '查看勋章',
+        };
+      },
+    });
+  }
+
   // 注册路由
   fastify.register(badgeRoutes, { prefix: '/api/badges' });
 
@@ -90,5 +116,5 @@ async function badgesPlugin(fastify) {
 
 export default fp(badgesPlugin, {
   name: 'badges',
-  dependencies: ['event-bus'],
+  dependencies: ['event-bus', 'notification'],
 });

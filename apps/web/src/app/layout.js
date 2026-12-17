@@ -2,6 +2,7 @@ import './globals.css';
 
 import { headers } from 'next/headers';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { NotificationProvider } from '@/contexts/NotificationContext';
 import { SettingsProvider } from '@/contexts/SettingsContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { ExtensionProviders } from '@/extensions/ExtensionProviders';
@@ -110,13 +111,15 @@ export default async function RootLayout({ children }) {
         <SettingsProvider initialSettings={clientSettings}>
           <ThemeProvider initialSiteThemeConfig={siteThemeConfig}>
             <AuthProvider initialUser={user}>
-              <ExtensionProviders initialData={extensionData}>
-                <ProgressBar>
-                  <AppLayout apiInfo={apiInfo}>{children}</AppLayout>
-                  <Toaster />
-                  <ConfirmPopoverPortal />
-                </ProgressBar>
-              </ExtensionProviders>
+              <NotificationProvider>
+                <ExtensionProviders initialData={extensionData}>
+                  <ProgressBar>
+                    <AppLayout apiInfo={apiInfo}>{children}</AppLayout>
+                    <Toaster />
+                    <ConfirmPopoverPortal />
+                  </ProgressBar>
+                </ExtensionProviders>
+              </NotificationProvider>
             </AuthProvider>
           </ThemeProvider>
         </SettingsProvider>

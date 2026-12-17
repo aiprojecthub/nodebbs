@@ -23,6 +23,11 @@ export async function triggerBadgeCheck(fastify, userId, options = {}) {
         await fastify.notification.send({
           userId,
           type: 'badge_earned',
+          targetType: 'badge',
+          targetId: badge.id,
+          actionUrl: '/profile/badges',
+          dedupeKey: `badge:${badge.id}`,
+          dedupeMode: 'ignore',
           message: `恭喜！你获得了一枚新勋章：${badge.name}`,
           metadata: {
             badgeId: badge.id,

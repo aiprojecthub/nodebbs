@@ -8,6 +8,7 @@ import { createTopicAdapter, createPostAdapter } from './moderationAdapters.js';
 import { loadCategoryHierarchy } from './visibilityService.js';
 import { getPostHref } from '../utils/postHelpers.js';
 import { registerForumSitemapProviders } from '../routes/sitemap/index.js';
+import { registerForumNotifications } from './notificationRegistrations.js';
 
 /**
  * 将论坛模块的各项业务能力通过依赖反转注册到底座与扩展提供的标准扩展点。
@@ -41,6 +42,19 @@ export function registerForumIntegrations(fastify) {
           .limit(1);
         return topic || null;
       },
+      async getNotificationMeta(targetId) {
+        return {
+          actionUrl: `/topic/${targetId}`,
+          actionLabel: '查看话题',
+        };
+      },
+      buildNotificationLink(meta) {
+        if (!meta?.targetId) return null;
+        return {
+          actionUrl: `/topic/${meta.targetId}`,
+          actionLabel: '查看话题',
+        };
+      },
     });
 
     fastify.reports.registerTarget('post', {
@@ -72,7 +86,20 @@ export function registerForumIntegrations(fastify) {
           .from(posts)
           .where(eq(posts.id, targetId))
           .limit(1);
-        return post ? { topicId: post.topicId, postNumber: post.postNumber } : {};
+        if (!post) return {};
+        return {
+          topicId: post.topicId,
+          postNumber: post.postNumber,
+          actionUrl: getPostHref(post.topicId, post.postNumber),
+          actionLabel: '查看回复',
+        };
+      },
+      buildNotificationLink(meta) {
+        if (!meta?.topicId) return null;
+        return {
+          actionUrl: getPostHref(meta.topicId, meta.postNumber),
+          actionLabel: '查看回复',
+        };
       },
     });
   }
@@ -241,40 +268,8 @@ export function registerForumIntegrations(fastify) {
     ]);
   });
 
-  // 7.5 通知列表批量回填 topicTitle 与 postNumber
-  if (fastify.notificationEnricher) {
-    fastify.notificationEnricher.register('forum-topic-title', async (items) => {
-      const topicIds = [...new Set(items.map((item) => item.topicId).filter(Boolean))];
-      const postIds = [...new Set(items.map((item) => item.postId).filter(Boolean))];
-      if (topicIds.length === 0 && postIds.length === 0) return;
-
-      const [topicRows, postRows] = await Promise.all([
-        topicIds.length > 0
-          ? db
-              .select({ id: topics.id, title: topics.title })
-              .from(topics)
-              .where(inArray(topics.id, topicIds))
-          : [],
-        postIds.length > 0
-          ? db
-              .select({ id: posts.id, postNumber: posts.postNumber })
-              .from(posts)
-              .where(inArray(posts.id, postIds))
-          : [],
-      ]);
-
-      const titleMap = new Map(topicRows.map((r) => [r.id, r.title]));
-      const postNumberMap = new Map(postRows.map((r) => [r.id, r.postNumber]));
-      for (const item of items) {
-        if (item.topicId) {
-          item.topicTitle = titleMap.get(item.topicId) ?? null;
-        }
-        if (item.postId) {
-          item.postNumber = postNumberMap.get(item.postId) ?? null;
-        }
-      }
-    });
-  }
+  // 7.5 注册论坛通知批量增强器与全部论坛通知类型
+  registerForumNotifications(fastify);
 
   // 8. 勋章扩展指标注入（当 badges 扩展启用时）
   if (fastify.badges) {
@@ -345,12 +340,15 @@ export function registerForumIntegrations(fastify) {
           defaultDescription: isTopic ? '打赏话题' : '打赏回复',
           notificationType: isTopic ? 'reward_topic' : 'reward_reply',
           notificationMessage: isTopic ? '打赏了你的话题' : '打赏了你的回复',
+          actionUrl: postHref,
           notificationExtra: {
             topicId: post.topicId,
             postId: post.id,
           },
           notificationMeta: {
             isTopic,
+            topicId: post.topicId,
+            postId: post.id,
           },
           ledgerMetadata: {
             relatedPostId: post.id,

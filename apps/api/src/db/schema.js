@@ -11,7 +11,7 @@ import {
   bigint,
   jsonb,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { $createdAt, $defaults } from './columns.js';
 
 // ============ Users (用户) ============
@@ -79,21 +79,50 @@ export const notifications = pgTable(
     userId: integer('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    type: varchar('type', { length: 50 }).notNull(), // mention (提及), reply (回复), like (点赞), follow (关注), reward_topic (打赏话题), reward_reply (打赏帖子) 等
+    category: varchar('category', { length: 30 })
+      .notNull()
+      .default('system'), // interaction | social | reward | system
+    type: varchar('type', { length: 50 }).notNull(),
     triggeredByUserId: integer('triggered_by_user_id').references(
       () => users.id,
-      { onDelete: 'cascade' }
+      { onDelete: 'set null' }
     ),
+    targetType: varchar('target_type', { length: 30 }),
+    targetId: integer('target_id'),
+    actionUrl: varchar('action_url', { length: 500 }),
+    message: text('message').notNull(),
+    metadata: jsonb('metadata'),
+    dedupeKey: varchar('dedupe_key', { length: 120 }),
+    isRead: boolean('is_read').notNull().default(false),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    // @deprecated 历史兼容列，Expand -> Backfill -> Contract 流程下将在下一大版本移除
     topicId: integer('topic_id'),
     postId: integer('post_id'),
-    message: text('message').notNull(),
-    metadata: text('metadata'), // 额外数据的 JSON 字符串（例如徽章信息、打赏金额）
-    isRead: boolean('is_read').notNull().default(false),
   },
   (table) => [
-    index('notifications_user_idx').on(table.userId),
-    index('notifications_is_read_idx').on(table.isRead),
-    index('notifications_created_at_idx').on(table.createdAt),
+    index('notifications_user_created_id_idx').on(
+      table.userId,
+      table.createdAt.desc(),
+      table.id.desc()
+    ),
+    index('notifications_user_category_created_idx').on(
+      table.userId,
+      table.category,
+      table.createdAt.desc(),
+      table.id.desc()
+    ),
+    index('notifications_user_unread_idx')
+      .on(table.userId)
+      .where(sql`${table.isRead} = false`),
+    uniqueIndex('notifications_user_dedupe_idx')
+      .on(table.userId, table.dedupeKey)
+      .where(sql`${table.dedupeKey} IS NOT NULL`),
+    index('notifications_cleanup_idx')
+      .on(table.createdAt)
+      .where(sql`${table.isRead} = true`),
+    index('notifications_triggered_by_user_idx')
+      .on(table.triggeredByUserId)
+      .where(sql`${table.triggeredByUserId} IS NOT NULL`),
   ]
 );
 
@@ -108,8 +137,6 @@ export const notificationsRelations = relations(notifications, ({ one }) => ({
     references: [users.id],
     relationName: 'notificationSender',
   }),
-  // topic/post 关系已随论坛 schema 迁出；通知路由通过列 topicId/postId + 显式 join 取用，
-  // 不再使用 drizzle 关系（原 with:{topic} 未被使用）。
 }));
 
 // ============ Reports (举报) ============

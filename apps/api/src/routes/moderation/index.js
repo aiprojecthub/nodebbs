@@ -43,7 +43,13 @@ export default async function moderationRoutes(fastify, options) {
           .from(users)
           .where(eq(users.id, targetId))
           .limit(1);
-        return user ? { targetUsername: user.username } : {};
+        return user
+          ? {
+              targetUsername: user.username,
+              actionUrl: `/users/${user.username}`,
+              actionLabel: '查看用户',
+            }
+          : {};
       },
     });
   }
@@ -274,6 +280,9 @@ export default async function moderationRoutes(fastify, options) {
         userId: report.reporterId,
         type: action === 'resolve' ? 'report_resolved' : 'report_dismissed',
         triggeredByUserId: request.user.id,
+        targetType: 'report',
+        targetId: report.id,
+        actionUrl: extraMeta?.actionUrl || null,
         message: getReportNotificationMessage(targetHandler?.label, action),
         metadata: notificationMeta
       });

@@ -85,14 +85,20 @@ export async function dispatchMentionNotifications({
   }
 
   const displayAuthor = authorName || authorUsername;
+  const targetType = postId ? 'post' : 'topic';
+  const targetId = postId || topicId;
   const payloads = recipients.map((u) => ({
     userId: u.id,
     type: 'mention',
     triggeredByUserId: authorId,
+    targetType,
+    targetId,
+    dedupeKey: `mention:${targetType}:${targetId}`,
+    dedupeMode: 'ignore',
     topicId,
     postId,
     message: `${displayAuthor} 在「${topicTitle}」中提到了你`,
-    metadata: { mentionedUsername: u.username },
+    metadata: { mentionedUsername: u.username, topicId, postId },
   }));
 
   await notification.sendBatch(payloads);

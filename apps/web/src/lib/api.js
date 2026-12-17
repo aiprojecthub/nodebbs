@@ -403,13 +403,38 @@ export const userApi = {
 
 // ============= 通知 API =============
 export const notificationApi = {
-  // 获取通知列表（支持 unreadOnly 布尔或 readStatus: 'all' | 'unread' | 'read'）
-  async getList(page = 1, limit = 20, unreadOnly = false, readStatus = undefined) {
+  // 轻量级获取未读通知数量（供顶栏定时轮询）
+  async getUnreadCount() {
+    return apiClient.get('/notifications/unread-count');
+  },
+
+  // 获取通知列表（支持 unreadOnly 布尔、readStatus 以及 category/type/search 等扩展参数）
+  async getList(
+    page = 1,
+    limit = 20,
+    unreadOnly = false,
+    readStatus = undefined,
+    extraParams = {}
+  ) {
     const params = { page, limit };
     if (readStatus) {
       params.readStatus = readStatus;
     } else if (unreadOnly) {
       params.unreadOnly = true;
+    }
+    if (extraParams && typeof extraParams === 'object') {
+      if (extraParams.category && extraParams.category !== 'all') {
+        params.category = extraParams.category;
+      }
+      if (extraParams.type) {
+        params.type = extraParams.type;
+      }
+      if (extraParams.search) {
+        params.search = extraParams.search;
+      }
+      if (extraParams.cursor) {
+        params.cursor = extraParams.cursor;
+      }
     }
     return apiClient.get('/notifications', params);
   },
@@ -419,9 +444,10 @@ export const notificationApi = {
     return apiClient.patch(`/notifications/${id}/read`);
   },
 
-  // 标记所有为已读
-  async markAllAsRead() {
-    return apiClient.post('/notifications/read-all');
+  // 标记所有（或指定分类）为已读
+  async markAllAsRead(category = undefined) {
+    const body = category && category !== 'all' ? { category } : {};
+    return apiClient.post('/notifications/read-all', body);
   },
 
   // 删除通知
@@ -429,9 +455,13 @@ export const notificationApi = {
     return apiClient.delete(`/notifications/${id}`);
   },
 
-  // 删除所有已读通知
-  async deleteAllRead() {
-    return apiClient.delete('/notifications/read/all');
+  // 删除所有（或指定分类）已读通知
+  async deleteAllRead(category = undefined) {
+    const url =
+      category && category !== 'all'
+        ? `/notifications/read/all?category=${encodeURIComponent(category)}`
+        : '/notifications/read/all';
+    return apiClient.delete(url);
   },
 };
 

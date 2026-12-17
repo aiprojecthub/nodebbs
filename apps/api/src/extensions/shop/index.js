@@ -99,6 +99,26 @@ async function shopPlugin(fastify, options) {
     registerShopPaymentHandler(fastify, shopFacade);
   });
 
+  // 注册礼物站内通知类型
+  if (fastify.notification) {
+    fastify.notification.registerType('gift_received', {
+      category: 'reward',
+      icon: 'gift',
+      tone: 'pink',
+      actorMode: 'user',
+      format(item) {
+        const itemName = item.metadata?.itemName;
+        return {
+          text: itemName
+            ? `赠送了你一份礼物「${itemName}」`
+            : item.message || '赠送了你一份礼物',
+          actionUrl: item.actionUrl || '/profile/items',
+          actionLabel: '查看我的物品',
+        };
+      },
+    });
+  }
+
   // 注册路由
   fastify.register(shopRoutes, { prefix: '/api/shop' });
 
@@ -110,5 +130,5 @@ async function shopPlugin(fastify, options) {
 
 export default fp(shopPlugin, {
   name: 'shop',
-  dependencies: ['ledger'],
+  dependencies: ['ledger', 'notification'],
 });

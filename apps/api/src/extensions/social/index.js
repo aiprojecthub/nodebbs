@@ -37,6 +37,26 @@ async function socialPlugin(fastify) {
       .where(eq(messages.senderId, userId));
   });
 
+  // 注册私信站内通知类型
+  if (fastify.notification) {
+    fastify.notification.registerType('message', {
+      category: 'social',
+      icon: 'message-circle',
+      tone: 'info',
+      actorMode: 'user',
+      format(item) {
+        const actionUrl = item.triggeredByUserId
+          ? `/profile/messages/${item.triggeredByUserId}`
+          : item.actionUrl || null;
+        return {
+          text: '给你发送了一条新消息',
+          actionUrl,
+          actionLabel: actionUrl ? '查看对话' : null,
+        };
+      },
+    });
+  }
+
   // 注册路由（保持原有 API 路径一致）
   fastify.register(conversationsRoutes, { prefix: '/api/conversations' });
   fastify.register(blockedUsersRoutes, { prefix: '/api/blocked-users' });
@@ -46,5 +66,5 @@ async function socialPlugin(fastify) {
 
 export default fp(socialPlugin, {
   name: 'social',
-  dependencies: ['db'],
+  dependencies: ['db', 'notification'],
 });

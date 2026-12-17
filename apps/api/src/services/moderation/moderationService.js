@@ -252,6 +252,9 @@ export class ModerationService {
         await this.fastify.notification.send({
           userId: item.submittedBy,
           type: notif.type,
+          targetType: 'moderation',
+          targetId: item.id,
+          actionUrl: link || null,
           message: notif.message,
           metadata: { targetType: item.targetType, field: item.field, moderationItemId: item.id, link },
         });

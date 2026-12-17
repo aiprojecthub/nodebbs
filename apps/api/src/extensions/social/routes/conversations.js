@@ -500,13 +500,19 @@ export default async function conversationRoutes(fastify) {
         return msg;
       });
 
-      // 发送通知
+      // 发送通知（同一会话同一发送者使用 upsert 去重，防止连发多条私信轰炸通知栏）
       await fastify.notification.send({
         userId: recipientId,
         type: 'message',
         triggeredByUserId: currentUserId,
+        targetType: 'conversation',
+        targetId: conversation.id,
+        actionUrl: `/profile/messages/${currentUserId}`,
+        dedupeKey: `msg:conv:${conversation.id}:from:${currentUserId}`,
+        dedupeMode: 'upsert',
         message: `${request.user.name || request.user.username} 给你发送了一条新消息`,
         metadata: {
+          conversationId: conversation.id,
           messageId: newMessage.id,
         },
       });

@@ -180,6 +180,14 @@ export const SETTING_KEYS = {
     category: 'features',
     accessLevel: ACCESS_LEVEL.ADMIN,
   },
+  NOTIFICATION_RETENTION_DAYS: {
+    key: 'notification_retention_days',
+    defaultValue: '90',
+    valueType: 'number',
+    description: '已读站内通知保留天数（超过此天数的已读通知将被自动清理，0 表示永不清理）',
+    category: 'features',
+    accessLevel: ACCESS_LEVEL.ADMIN,
+  },
   QR_LOGIN_ENABLED: {
     key: 'qr_login_enabled',
     defaultValue: 'false',

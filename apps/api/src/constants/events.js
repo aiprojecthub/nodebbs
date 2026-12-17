@@ -10,6 +10,7 @@
  *   USER_DELETION_REQUESTED → { userId, username }
  *   USER_DELETED  → { userId, username }
  *   BADGE_DELETED → { badgeId }
+ *   NOTIFICATION_CREATED → { id, userId, category, type, targetType, targetId, triggeredByUserId, createdAt }
  */
 export const EVENTS = {
   TOPIC_CREATED: 'topic.created',
@@ -19,4 +20,5 @@ export const EVENTS = {
   USER_DELETION_REQUESTED: 'user.deletion_requested',
   USER_DELETED: 'user.deleted',
   BADGE_DELETED: 'badge.deleted',
+  NOTIFICATION_CREATED: 'notification.created',
 };

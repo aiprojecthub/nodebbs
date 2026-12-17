@@ -49,15 +49,30 @@ async function forumModule(fastify, opts) {
       cleanupExcessPostRevisions()
     );
     // 论坛内容（topics/posts）永久删除后，notifications 已无 FK 级联（schema 拆分时解除耦合），
-    // 此任务清理指向已不存在内容的孤儿通知，替代原数据库级 ON DELETE CASCADE。
+    // 此任务清理指向已不存在内容的孤儿通知，并失效受影响用户的未读数缓存。
     fastify.cleanup.registerTask('orphan-content-notifications', async () => {
-      const res = await db.delete(notifications).where(sql`
-        (${notifications.topicId} IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM topics WHERE topics.id = ${notifications.topicId}))
-        OR (${notifications.postId} IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM posts WHERE posts.id = ${notifications.postId}))
-      `);
-      return res.rowCount ?? 0;
+      const deleted = await db
+        .delete(notifications)
+        .where(sql`
+          (${notifications.targetType} = 'topic' AND ${notifications.targetId} IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM topics WHERE topics.id = ${notifications.targetId}))
+          OR (${notifications.targetType} = 'post' AND ${notifications.targetId} IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM posts WHERE posts.id = ${notifications.targetId}))
+          OR (${notifications.topicId} IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM topics WHERE topics.id = ${notifications.topicId}))
+          OR (${notifications.postId} IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM posts WHERE posts.id = ${notifications.postId}))
+        `)
+        .returning({ userId: notifications.userId, isRead: notifications.isRead });
+
+      const unreadUserIds = deleted
+        .filter((row) => !row.isRead)
+        .map((row) => row.userId);
+      if (unreadUserIds.length > 0 && fastify.notification?.invalidateUnreadCache) {
+        await fastify.notification.invalidateUnreadCache(unreadUserIds);
+      }
+
+      return deleted.length;
     });
     // post_rewards 已解除对 posts.id 的数据库外键（泛化为通用打赏），定期清理已删帖子的孤儿记录
     if (fastify.rewards) {
@@ -108,7 +123,7 @@ async function forumModule(fastify, opts) {
 const wrappedForumModule = fp(forumModule, {
   name: 'forum-module',
   // cleanup / rbac / registries 提供核心注册 API；extensions（ledger/badges/rewards）可选，按需接入
-  dependencies: ['db', 'cleanup', 'rbac', 'registries'],
+  dependencies: ['db', 'cleanup', 'rbac', 'registries', 'notification'],
 });
 
 // 声明论坛模块需要放行 IPX 图片处理的 uploads 子目录（兼容字段）
