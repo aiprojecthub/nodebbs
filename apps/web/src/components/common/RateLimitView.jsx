@@ -39,11 +39,18 @@ function bumpReloadCount() {
 
 /**
  * 限速（429）提示页。
- * @param {string} [resetTime] 后端预计恢复时间（ISO 字符串）——倒计时的权威来源。
+ * @param {string} [resetTime] 后端预计恢复时间（ISO 字符串）
+ * @param {number} [retryAfter] 后端返回的相对等待秒数（优先采用，避免客户端时钟偏移导致提前刷新）
  */
-export default function RateLimitView({ resetTime }) {
-  // resetTime 是真实时间戳，是倒计时的唯一来源
-  const resetAt = resetTime ? new Date(resetTime).getTime() : NaN;
+export default function RateLimitView({ resetTime, retryAfter }) {
+  // 优先基于相对秒数 retryAfter 在客户端挂载瞬间推导截止时间，防止客户端系统时钟快于服务端触发提前刷新
+  const [resetAt] = useState(() => {
+    const parsedSec = Number(retryAfter);
+    if (Number.isFinite(parsedSec) && parsedSec > 0) {
+      return Date.now() + Math.ceil(parsedSec) * 1000;
+    }
+    return resetTime ? new Date(resetTime).getTime() : NaN;
+  });
   const hasValidReset = Number.isFinite(resetAt);
 
   const [remaining, setRemaining] = useState(() =>

@@ -413,6 +413,7 @@ export const SYSTEM_PERMISSIONS = [
   {
     slug: 'system.bypass_rate_limit',
     name: '豁免访问限速',
+    description: '允许持有该权限的角色跳过常规读取、写入与高成本接口的访问限速（不豁免认证防爆破接口）',
     module: 'system',
     action: 'bypass_rate_limit',
     isSystem: true,

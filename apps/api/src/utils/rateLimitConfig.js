@@ -95,8 +95,85 @@ function roundToOneDecimal(num) {
   return Math.round(num * 10) / 10;
 }
 
+function toFiniteNumber(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
+    return NaN;
+  }
+  const num = Number(val);
+  return Number.isFinite(num) ? num : NaN;
+}
+
 /**
- * 将 IPv4 映射的 IPv6 地址（如 ::ffff:127.0.0.1）归一化为标准 IPv4
+ * 将合法 IPv6 地址规范为小写 + RFC 5952 最长零段压缩形式，
+ * 确保运行期限速键与应急重置/白名单比对在各种写法下严格一致。
+ */
+function canonicalizeIpv6(ip) {
+  const lower = ip.toLowerCase();
+  let work = lower;
+
+  // 处理尾部内嵌 IPv4（如 ::ffff:192.0.2.1 或 64:ff9b::192.0.2.1）
+  const lastColon = work.lastIndexOf(':');
+  const tail = work.slice(lastColon + 1);
+  if (tail.includes('.') && net.isIP(tail) === 4) {
+    const octets = tail.split('.').map((n) => Number.parseInt(n, 10));
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    work = `${work.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const parts = work.split('::');
+  if (parts.length > 2) return lower;
+
+  let groups;
+  if (parts.length === 2) {
+    const left = parts[0] ? parts[0].split(':') : [];
+    const right = parts[1] ? parts[1].split(':') : [];
+    const missing = 8 - left.length - right.length;
+    if (missing < 0) return lower;
+    groups = [...left, ...Array(missing).fill('0'), ...right];
+  } else {
+    groups = work.split(':');
+  }
+
+  if (groups.length !== 8) return lower;
+
+  const normalized = groups.map((g) => {
+    const parsed = Number.parseInt(g, 16);
+    return Number.isFinite(parsed) ? parsed.toString(16) : g;
+  });
+
+  // 寻找最长连续全 0 区间（长度 >= 2 才按 RFC 5952 压缩）
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i += 1) {
+    if (normalized[i] === '0') {
+      if (curStart === -1) curStart = i;
+      curLen += 1;
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+
+  if (bestLen < 2) {
+    return normalized.join(':');
+  }
+
+  const before = normalized.slice(0, bestStart).join(':');
+  const after = normalized.slice(bestStart + bestLen).join(':');
+  return `${before}::${after}`;
+}
+
+/**
+ * 归一化 IP 地址：
+ * - 将 IPv4 映射的 IPv6 地址（如 ::ffff:127.0.0.1）归一化为标准 IPv4
+ * - 将合法 IPv6 统一为小写与 RFC 5952 压缩形式
  */
 export function normalizeIpAddress(rawIp) {
   if (typeof rawIp !== 'string') return '';
@@ -106,7 +183,16 @@ export function normalizeIpAddress(rawIp) {
     const v4 = trimmed.slice(7);
     if (net.isIP(v4) === 4) return v4;
   }
+  const family = net.isIP(trimmed);
+  if (family === 6) {
+    return canonicalizeIpv6(trimmed);
+  }
   return trimmed;
+}
+
+export function isValidIpAddress(rawIp) {
+  const normalized = normalizeIpAddress(rawIp);
+  return Boolean(normalized && net.isIP(normalized) !== 0);
 }
 
 /**
@@ -156,9 +242,13 @@ export function parseIpOrCidr(rawEntry) {
   }
 
   const prefix = Number.parseInt(rawPrefix, 10);
+  const minPrefix = family === 4 ? 8 : 7;
   const maxPrefix = family === 4 ? 32 : 128;
-  if (prefix < 0 || prefix > maxPrefix) {
-    return { valid: false, error: `CIDR 掩码位数超出范围（0-${maxPrefix}）: ${entry}` };
+  if (prefix < minPrefix || prefix > maxPrefix) {
+    return {
+      valid: false,
+      error: `CIDR 掩码位数必须在 ${minPrefix}-${maxPrefix} 之间（禁止过宽网段）: ${entry}`,
+    };
   }
 
   return {
@@ -196,11 +286,17 @@ export function validateRateLimitConfig(raw) {
     return { valid: false, error: '访问限速配置必须为 JSON 对象' };
   }
 
-  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_RATE_LIMIT_CONFIG.enabled;
+  if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
+    return { valid: false, error: 'enabled 必须为布尔值' };
+  }
+  if (raw.enforceAuthGuard !== undefined && typeof raw.enforceAuthGuard !== 'boolean') {
+    return { valid: false, error: 'enforceAuthGuard 必须为布尔值' };
+  }
+  const enabled = raw.enabled === undefined ? DEFAULT_RATE_LIMIT_CONFIG.enabled : raw.enabled;
   const enforceAuthGuard =
-    typeof raw.enforceAuthGuard === 'boolean'
-      ? raw.enforceAuthGuard
-      : DEFAULT_RATE_LIMIT_CONFIG.enforceAuthGuard;
+    raw.enforceAuthGuard === undefined
+      ? DEFAULT_RATE_LIMIT_CONFIG.enforceAuthGuard
+      : raw.enforceAuthGuard;
 
   // 校验已登录倍率
   const rawMultiplier =
@@ -217,8 +313,13 @@ export function validateRateLimitConfig(raw) {
   const authMultiplier = roundToOneDecimal(rawMultiplier);
 
   // 校验四级分桶参数
-  const rawTiers =
-    raw.tiers && typeof raw.tiers === 'object' && !Array.isArray(raw.tiers) ? raw.tiers : {};
+  if (
+    raw.tiers !== undefined &&
+    (!raw.tiers || typeof raw.tiers !== 'object' || Array.isArray(raw.tiers))
+  ) {
+    return { valid: false, error: 'tiers 必须为对象' };
+  }
+  const rawTiers = raw.tiers || {};
   const tiers = {};
   const tierLabels = {
     read: '常规读取',
@@ -335,7 +436,7 @@ export function normalizeRateLimitConfig(raw) {
       ? obj.enforceAuthGuard
       : DEFAULT_RATE_LIMIT_CONFIG.enforceAuthGuard;
 
-  const rawMult = Number(obj.authMultiplier);
+  const rawMult = toFiniteNumber(obj.authMultiplier);
   const authMultiplier = Number.isFinite(rawMult)
     ? roundToOneDecimal(clamp(rawMult, AUTH_MULTIPLIER_MIN, AUTH_MULTIPLIER_MAX))
     : DEFAULT_RATE_LIMIT_CONFIG.authMultiplier;
@@ -346,8 +447,8 @@ export function normalizeRateLimitConfig(raw) {
   for (const tier of CONFIGURABLE_TIERS) {
     const bounds = TIER_BOUNDS[tier];
     const defaults = DEFAULT_RATE_LIMIT_CONFIG.tiers[tier];
-    const rawW = Number(rawTiers[tier]?.windowSec);
-    const rawM = Number(rawTiers[tier]?.max);
+    const rawW = toFiniteNumber(rawTiers[tier]?.windowSec);
+    const rawM = toFiniteNumber(rawTiers[tier]?.max);
     tiers[tier] = {
       windowSec: Number.isFinite(rawW)
         ? Math.trunc(clamp(rawW, bounds.minWindowSec, bounds.maxWindowSec))
@@ -396,7 +497,7 @@ export function buildCompatRateLimitConfigFromLegacy({
     base.enabled = enabled;
   }
 
-  const parsedWindowMs = Number(windowMs);
+  const parsedWindowMs = toFiniteNumber(windowMs);
   if (Number.isFinite(parsedWindowMs) && parsedWindowMs >= 5000) {
     const windowSec = Math.trunc(
       clamp(Math.round(parsedWindowMs / 1000), TIER_BOUNDS.read.minWindowSec, TIER_BOUNDS.read.maxWindowSec)
@@ -405,18 +506,16 @@ export function buildCompatRateLimitConfigFromLegacy({
     base.tiers.write.windowSec = windowSec;
   }
 
-  const parsedMax = Number(maxRequests);
+  const parsedMax = toFiniteNumber(maxRequests);
   if (Number.isFinite(parsedMax) && parsedMax >= TIER_BOUNDS.read.minMax) {
     const readMax = Math.trunc(clamp(parsedMax, TIER_BOUNDS.read.minMax, TIER_BOUNDS.read.maxMax));
     base.tiers.read.max = readMax;
-    // 若存量站点显式调低过总配额，按比例收紧写入桶，避免写入反而比读取更宽
-    base.tiers.write.max = Math.min(
-      base.tiers.write.max,
-      Math.max(TIER_BOUNDS.write.minMax, Math.floor(readMax * 0.5))
+    base.tiers.write.max = Math.trunc(
+      clamp(Math.floor(readMax * 0.5), TIER_BOUNDS.write.minMax, TIER_BOUNDS.write.maxMax)
     );
   }
 
-  const parsedMult = Number(authMultiplier);
+  const parsedMult = toFiniteNumber(authMultiplier);
   if (Number.isFinite(parsedMult)) {
     base.authMultiplier = roundToOneDecimal(
       clamp(parsedMult, AUTH_MULTIPLIER_MIN, AUTH_MULTIPLIER_MAX)
@@ -444,13 +543,9 @@ export function buildCompatRateLimitConfigFromMap(map = {}) {
 
   return buildCompatRateLimitConfigFromLegacy({
     enabled,
-    windowMs: map.rate_limit_window_ms !== undefined ? Number(map.rate_limit_window_ms) : undefined,
-    maxRequests:
-      map.rate_limit_max_requests !== undefined ? Number(map.rate_limit_max_requests) : undefined,
-    authMultiplier:
-      map.rate_limit_auth_multiplier !== undefined
-        ? Number(map.rate_limit_auth_multiplier)
-        : undefined,
+    windowMs: toFiniteNumber(map.rate_limit_window_ms),
+    maxRequests: toFiniteNumber(map.rate_limit_max_requests),
+    authMultiplier: toFiniteNumber(map.rate_limit_auth_multiplier),
   });
 }
 

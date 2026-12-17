@@ -61,6 +61,10 @@ function cloneTiers(tiers) {
 export function RateLimitSettings() {
   const { settings, updateSetting, refreshSettings } = useSettings();
   const hasAttemptedRefreshRef = useRef(false);
+  const [refreshingRemote, setRefreshingRemote] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+
+  const hasRemoteConfig = Boolean(settings?.rate_limit_config);
 
   const savedConfig = useMemo(
     () => normalizeRateLimitConfig(settings?.rate_limit_config?.value),
@@ -95,13 +99,34 @@ export function RateLimitSettings() {
   const [resetTarget, setResetTarget] = useState('');
   const [resetting, setResetting] = useState(false);
 
-  // 若软跳转进入且初始上下文尚未包含 rate_limit_config，至多静默拉取一次（防失败死循环）
-  useEffect(() => {
-    if (!settings?.rate_limit_config && !hasAttemptedRefreshRef.current) {
-      hasAttemptedRefreshRef.current = true;
-      refreshSettings({ silent: true });
+  // 若软跳转进入且初始上下文尚未包含 rate_limit_config，至多静默拉取一次（防失败死循环）；
+  // 在远端配置就绪前禁止任何保存操作，避免以本地默认值覆写生产配置。
+  const triggerRemoteRefresh = async () => {
+    setRefreshingRemote(true);
+    setRefreshFailed(false);
+    try {
+      const data = await refreshSettings({ silent: true });
+      if (!data?.rate_limit_config) {
+        setRefreshFailed(true);
+      }
+    } catch {
+      setRefreshFailed(true);
+    } finally {
+      setRefreshingRemote(false);
     }
-  }, [settings?.rate_limit_config, refreshSettings]);
+  };
+
+  useEffect(() => {
+    if (!hasRemoteConfig && !hasAttemptedRefreshRef.current) {
+      hasAttemptedRefreshRef.current = true;
+      triggerRemoteRefresh();
+    }
+  }, [hasRemoteConfig]);
+
+  // 三个配置区块共用同一个 JSON 配置键 rate_limit_config，统一加写锁防止并发保存丢更新
+  const isAnyConfigSaving =
+    savingToggleKey !== null || savingPolicy || savingWhitelist;
+  const isConfigLocked = !hasRemoteConfig || isAnyConfigSaving;
 
   // 按区块独立同步远端状态，切换开关不覆盖未保存草稿
   useEffect(() => {
@@ -121,10 +146,14 @@ export function RateLimitSettings() {
     setWhitelistDraft(savedWhitelistText);
   }, [savedWhitelistText]);
 
-  const parsedMultiplier = Number(multiplierDraft);
-  const effectiveMultiplier = Number.isFinite(parsedMultiplier)
-    ? parsedMultiplier
-    : savedConfig.authMultiplier;
+  const trimmedMultiplier = multiplierDraft.trim();
+  const parsedMultiplier = trimmedMultiplier === '' ? NaN : Number(trimmedMultiplier);
+  const effectiveMultiplier =
+    Number.isFinite(parsedMultiplier) &&
+    parsedMultiplier >= AUTH_MULTIPLIER_MIN &&
+    parsedMultiplier <= AUTH_MULTIPLIER_MAX
+      ? parsedMultiplier
+      : savedConfig.authMultiplier;
 
   const activePreset = useMemo(() => {
     const numericTiers = CONFIGURABLE_TIERS.reduce((acc, tier) => {
@@ -155,8 +184,12 @@ export function RateLimitSettings() {
     return JSON.stringify(parsedWhitelistEntries) !== JSON.stringify(savedConfig.whitelistIps);
   }, [parsedWhitelistEntries, savedConfig.whitelistIps]);
 
-  // 统一局部保存辅助方法，复用更新与错误提示逻辑
+  // 统一局部保存辅助方法，复用更新与错误提示逻辑，并返回服务端归一化后的值供草稿回写
   const saveConfigPatch = async (patch, successText, fallbackError) => {
+    if (!hasRemoteConfig) {
+      toast.error('远端限速配置尚未加载完成，请稍后重试');
+      return { ok: false, value: null };
+    }
     try {
       const result = await updateSetting('rate_limit_config', {
         ...savedConfig,
@@ -164,23 +197,24 @@ export function RateLimitSettings() {
       });
       if (result.success) {
         toast.success(successText);
-        return true;
+        return { ok: true, value: result.value };
       }
       toast.error(result.error || fallbackError);
-      return false;
+      return { ok: false, value: null };
     } catch (error) {
       toast.error(error?.message || fallbackError);
-      return false;
+      return { ok: false, value: null };
     }
   };
 
   // 开关即切即存
   const handleToggleImmediate = async (field, nextVal, setter, successText) => {
+    if (isConfigLocked) return;
     const prevVal = savedConfig[field];
     setter(nextVal);
     setSavingToggleKey(field);
     try {
-      const ok = await saveConfigPatch({ [field]: nextVal }, successText, '保存配置失败');
+      const { ok } = await saveConfigPatch({ [field]: nextVal }, successText, '保存配置失败');
       if (!ok) {
         setter(prevVal);
       }
@@ -245,7 +279,7 @@ export function RateLimitSettings() {
 
     setSavingPolicy(true);
     try {
-      await saveConfigPatch(
+      const { ok, value } = await saveConfigPatch(
         {
           authMultiplier: Math.round(mult * 10) / 10,
           tiers: nextTiers,
@@ -254,6 +288,12 @@ export function RateLimitSettings() {
         '分级限速策略已保存并同步生效',
         '保存策略失败'
       );
+      if (ok && value) {
+        // 显式用服务端归一化结果回写草稿（防止如 2.04 四舍五入为 2 与旧值相同时脏状态卡住）
+        const normalized = normalizeRateLimitConfig(value);
+        setTiersDraft(cloneTiers(normalized.tiers));
+        setMultiplierDraft(String(normalized.authMultiplier));
+      }
     } finally {
       setSavingPolicy(false);
     }
@@ -268,13 +308,27 @@ export function RateLimitSettings() {
 
     setSavingWhitelist(true);
     try {
-      await saveConfigPatch(
+      const { ok, value } = await saveConfigPatch(
         { whitelistIps: parsedWhitelistEntries },
         'IP 白名单已保存并同步生效',
         '保存 IP 白名单失败'
       );
+      if (ok && value) {
+        // 显式用服务端归一化结果回写草稿（防止如 ::ffff:127.0.0.1 归一化后与旧值相同时脏状态卡住）
+        const normalized = normalizeRateLimitConfig(value);
+        setWhitelistDraft(formatWhitelistText(normalized.whitelistIps));
+      }
     } finally {
       setSavingWhitelist(false);
+    }
+  };
+
+  // 切换应急解封范围时同步清空目标并避免选择无效组合（user + auth）
+  const handleResetScopeChange = (nextScope) => {
+    setResetScope(nextScope);
+    setResetTarget('');
+    if (nextScope === 'user' && resetTier === 'auth') {
+      setResetTier('all');
     }
   };
 
@@ -310,9 +364,13 @@ export function RateLimitSettings() {
         target: resetScope === 'all' ? '' : trimmedTarget,
         tier: resetTier,
       });
-      toast.success(res?.message || '限速计数已清理');
-      if (resetScope !== 'all') {
-        setResetTarget('');
+      if (res?.storage === 'memory') {
+        toast.warning(res.message || '当前未启用 Redis 分布式存储，无法清理计数');
+      } else {
+        toast.success(res?.message || '限速计数已清理');
+        if (resetScope !== 'all') {
+          setResetTarget('');
+        }
       }
     } catch (error) {
       toast.error(error?.message || '清理限速计数失败');
@@ -320,6 +378,36 @@ export function RateLimitSettings() {
       setResetting(false);
     }
   };
+
+  if (!hasRemoteConfig) {
+    return (
+      <div className="rounded-lg border border-border bg-card p-6">
+        {refreshFailed && !refreshingRemote ? (
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5 text-sm text-muted-foreground">
+              <AlertTriangle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
+              <span>未能加载当前访问限速配置，为避免使用默认配置覆盖线上设置，已暂停编辑。</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={triggerRemoteRefresh}
+              className="shrink-0"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              重新加载
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>正在加载访问限速配置…</span>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -334,8 +422,9 @@ export function RateLimitSettings() {
         >
           <Switch
             id="rate-limit-enabled"
+            aria-label="启用分级访问限速"
             checked={enabled}
-            disabled={savingToggleKey !== null}
+            disabled={isConfigLocked}
             onCheckedChange={(checked) =>
               handleToggleImmediate(
                 'enabled',
@@ -353,8 +442,9 @@ export function RateLimitSettings() {
         >
           <Switch
             id="rate-limit-auth-guard"
+            aria-label="认证防爆破独立守护"
             checked={enforceAuthGuard}
-            disabled={savingToggleKey !== null}
+            disabled={isConfigLocked}
             onCheckedChange={(checked) =>
               handleToggleImmediate(
                 'enforceAuthGuard',
@@ -393,7 +483,8 @@ export function RateLimitSettings() {
                 <button
                   key={preset.key}
                   type="button"
-                  disabled={savingPolicy}
+                  aria-pressed={selected}
+                  disabled={isConfigLocked}
                   onClick={() => applyPresetToDraft(preset.key)}
                   className={cn(
                     'flex flex-col items-start rounded-lg border p-3 text-left transition-colors',
@@ -440,13 +531,14 @@ export function RateLimitSettings() {
           <div className="flex items-center gap-2">
             <Input
               id="rate-limit-auth-multiplier"
+              aria-label="已登录用户限速倍数"
               type="number"
               min={AUTH_MULTIPLIER_MIN}
               max={AUTH_MULTIPLIER_MAX}
               step="0.1"
               value={multiplierDraft}
               onChange={(e) => setMultiplierDraft(e.target.value)}
-              disabled={savingPolicy}
+              disabled={isConfigLocked}
               className="w-24 font-mono tabular-nums"
             />
             <span className="text-xs text-muted-foreground">倍</span>
@@ -525,7 +617,7 @@ export function RateLimitSettings() {
                           onChange={(e) =>
                             handleTierFieldChange(tierKey, 'windowSec', e.target.value)
                           }
-                          disabled={savingPolicy}
+                          disabled={isConfigLocked}
                           className="w-24 h-8 font-mono tabular-nums"
                         />
                       </label>
@@ -538,7 +630,7 @@ export function RateLimitSettings() {
                           step="1"
                           value={draft.max}
                           onChange={(e) => handleTierFieldChange(tierKey, 'max', e.target.value)}
-                          disabled={savingPolicy}
+                          disabled={isConfigLocked}
                           className="w-24 h-8 font-mono tabular-nums"
                         />
                       </label>
@@ -553,8 +645,9 @@ export function RateLimitSettings() {
             <p className="text-xs text-muted-foreground flex items-start gap-1.5">
               <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
               <span>
-                健康检查（<code className="font-mono">GET /api/</code>）与静态图片（
-                <code className="font-mono">/uploads/*</code>）自动豁免；可在「角色权限」中授予{' '}
+                健康检查（<code className="font-mono">GET /api/</code>）与原始静态文件（
+                <code className="font-mono">/uploads/*</code>）自动豁免（动态图片处理归入{' '}
+                <code className="font-mono">read</code> 分级）；可在「角色权限」中授予{' '}
                 <code className="font-mono">system.bypass_rate_limit</code> 豁免特定角色的非认证接口限速（默认管理员已具备）。
               </span>
             </p>
@@ -564,7 +657,7 @@ export function RateLimitSettings() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={savingPolicy}
+                  disabled={isConfigLocked}
                   onClick={() => {
                     setTiersDraft(cloneTiers(savedConfig.tiers));
                     setMultiplierDraft(String(savedConfig.authMultiplier));
@@ -577,7 +670,7 @@ export function RateLimitSettings() {
               <Button
                 type="button"
                 size="sm"
-                disabled={!isPolicyDirty || savingPolicy}
+                disabled={!isPolicyDirty || isConfigLocked}
                 onClick={handleSavePolicy}
               >
                 {savingPolicy ? (
@@ -599,15 +692,16 @@ export function RateLimitSettings() {
       >
         <SettingItem
           title="白名单列表"
-          description={`每行一条记录（最多 ${MAX_WHITELIST_ENTRIES} 条），支持 IPv4、IPv6 与 CIDR 网段`}
+          description={`每行一条记录或英文逗号分隔（最多 ${MAX_WHITELIST_ENTRIES} 条），支持 IPv4、IPv6 与 CIDR 网段（禁止 0.0.0.0/0 等过宽网段）`}
           layout="vertical"
         >
           <Textarea
+            aria-label="IP 与 CIDR 白名单列表"
             rows={4}
-            placeholder={'127.0.0.1\n10.0.0.0/8\n::1'}
+            placeholder={'203.0.113.10\n198.51.100.0/24\n2001:db8::1'}
             value={whitelistDraft}
             onChange={(e) => setWhitelistDraft(e.target.value)}
-            disabled={savingWhitelist}
+            disabled={isConfigLocked}
             className="font-mono text-xs"
           />
           <div className="flex items-center justify-between gap-2 pt-1">
@@ -620,7 +714,7 @@ export function RateLimitSettings() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={savingWhitelist}
+                  disabled={isConfigLocked}
                   onClick={() => setWhitelistDraft(savedWhitelistText)}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -630,7 +724,7 @@ export function RateLimitSettings() {
               <Button
                 type="button"
                 size="sm"
-                disabled={!isWhitelistDirty || savingWhitelist}
+                disabled={!isWhitelistDirty || isConfigLocked}
                 onClick={handleSaveWhitelist}
               >
                 {savingWhitelist ? (
@@ -656,8 +750,8 @@ export function RateLimitSettings() {
           layout="vertical"
         >
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-            <Select value={resetScope} onValueChange={setResetScope} disabled={resetting}>
-              <SelectTrigger className="w-full sm:w-36">
+            <Select value={resetScope} onValueChange={handleResetScopeChange} disabled={resetting}>
+              <SelectTrigger aria-label="选择清理范围" className="w-full sm:w-36">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -668,23 +762,33 @@ export function RateLimitSettings() {
             </Select>
 
             <Select value={resetTier} onValueChange={setResetTier} disabled={resetting}>
-              <SelectTrigger className="w-full sm:w-40">
+              <SelectTrigger aria-label="选择限速分级" className="w-full sm:w-44">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部分级</SelectItem>
-                {CONFIGURABLE_TIERS.map((tierKey) => (
-                  <SelectItem key={tierKey} value={tierKey}>
-                    {TIER_META[tierKey].shortLabel}
-                  </SelectItem>
-                ))}
+                {CONFIGURABLE_TIERS.map((tierKey) => {
+                  const isDisabled = resetScope === 'user' && tierKey === 'auth';
+                  return (
+                    <SelectItem key={tierKey} value={tierKey} disabled={isDisabled}>
+                      {isDisabled ? `${TIER_META[tierKey].shortLabel} · 仅按 IP` : TIER_META[tierKey].shortLabel}
+                    </SelectItem>
+                  );
+                })}
               </SelectContent>
             </Select>
 
             {resetScope !== 'all' && (
               <Input
+                aria-label={resetScope === 'ip' ? '目标 IP 地址' : '目标用户 ID'}
                 value={resetTarget}
                 onChange={(e) => setResetTarget(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !resetting) {
+                    e.preventDefault();
+                    handleResetCounters(e);
+                  }
+                }}
                 disabled={resetting}
                 placeholder={resetScope === 'ip' ? '例如 203.0.113.10' : '例如 42'}
                 className="flex-1 font-mono text-xs"

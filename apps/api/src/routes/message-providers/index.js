@@ -485,6 +485,7 @@ export default async function messageProvidersRoutes(fastify) {
     '/:channel/:provider/test',
     {
       preHandler: [fastify.requirePermission('dashboard.settings')],
+      config: { rateLimitTier: 'sensitive' },
       schema: {
         tags: ['message-providers', 'admin'],
         description: '测试消息提供商配置并发送测试消息（仅管理员）',

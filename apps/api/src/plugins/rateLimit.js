@@ -1,4 +1,3 @@
-import net from 'node:net';
 import fp from 'fastify-plugin';
 import rateLimit from '@fastify/rate-limit';
 import {
@@ -6,12 +5,19 @@ import {
   CONFIGURABLE_TIERS,
   normalizeRateLimitConfig,
   normalizeIpAddress,
+  isValidIpAddress,
   createIpWhitelistMatcher,
 } from '../utils/rateLimitConfig.js';
 
 const REDIS_NAMESPACE = 'rl:';
 const EXEMPT_TIER = RATE_LIMIT_TIERS.EXEMPT;
 const AUTH_TIER = RATE_LIMIT_TIERS.AUTH;
+
+function createBadRequestError(message) {
+  const err = new Error(message);
+  err.statusCode = 400;
+  return err;
+}
 
 /**
  * 解析当前请求所属的限速分级
@@ -38,8 +44,7 @@ export function resolveRequestTier(request) {
   if (
     url === '/api' ||
     url === '/api/' ||
-    url.startsWith('/api/?') ||
-    url.startsWith('/uploads/')
+    url.startsWith('/api/?')
   ) {
     return EXEMPT_TIER;
   }
@@ -82,6 +87,9 @@ async function rateLimitPlugin(fastify) {
     }
   }
 
+  // 标记当前请求对应的用户是否处于有效封禁期（封禁用户不享受豁免与倍率放大）
+  fastify.decorateRequest('rateLimitUserBanned', false);
+
   // 在限速判断前尝试轻量化可选认证，以便对普通读/写/高成本分级按用户 ID 维度限速；
   // 豁免路径与 auth 认证防爆破分级跳过验签（auth 强制按 IP 计数且不受角色权限豁免，防止持权 Token 绕过防爆破）。
   fastify.addHook('onRequest', async (request) => {
@@ -90,14 +98,31 @@ async function rateLimitPlugin(fastify) {
       return;
     }
 
-    if (request.user?.id) {
-      return;
+    if (!request.user?.id) {
+      try {
+        await request.jwtVerify();
+      } catch {
+        request.user = null;
+        return;
+      }
     }
 
-    try {
-      await request.jwtVerify();
-    } catch {
-      request.user = null;
+    // 校验用户存在性与删除/封禁态（复用 Redis 缓存 user:${id}，避免已删/被封禁账号凭未过期 JWT 绕过限速）
+    if (request.user?.id && typeof fastify.getUserInfo === 'function') {
+      try {
+        const user = await fastify.getUserInfo(request.user.id);
+        if (!user || user.isDeleted) {
+          request.user = null;
+          return;
+        }
+        const isActiveBan = Boolean(
+          user.isBanned && (!user.bannedUntil || new Date(user.bannedUntil) > new Date())
+        );
+        request.rateLimitUserBanned = isActiveBan;
+      } catch {
+        // 查库/缓存异常时 fail-closed：退回匿名 IP 限速，禁止享受特权豁免与倍率放大
+        request.user = null;
+      }
     }
   });
 
@@ -143,7 +168,8 @@ async function rateLimitPlugin(fastify) {
         }
 
         // 3. RBAC 权限豁免（admin 角色在 permission.inspect 中自动短路放行；其他角色可按需授予 system.bypass_rate_limit）
-        if (request.user?.id && fastify.permission?.hasPermission) {
+        // 被封禁用户禁止触发权限豁免
+        if (request.user?.id && !request.rateLimitUserBanned && fastify.permission?.hasPermission) {
           return await fastify.permission.hasPermission(
             request.user.id,
             'system.bypass_rate_limit'
@@ -166,7 +192,7 @@ async function rateLimitPlugin(fastify) {
         return tierCfg.max;
       }
 
-      if (request.user?.id) {
+      if (request.user?.id && !request.rateLimitUserBanned) {
         return Math.max(1, Math.floor(tierCfg.max * config.authMultiplier));
       }
 
@@ -251,8 +277,8 @@ async function rateLimitPlugin(fastify) {
 
       if (scope === 'ip') {
         const normalizedIp = normalizeIpAddress(String(target));
-        if (!normalizedIp || net.isIP(normalizedIp) === 0) {
-          throw new Error('请输入有效的 IPv4 或 IPv6 地址');
+        if (!isValidIpAddress(normalizedIp)) {
+          throw createBadRequestError('请输入有效的 IPv4 或 IPv6 地址');
         }
         const exactKeys = tiersToClear.map((t) => `${REDIS_NAMESPACE}${t}:ip:${normalizedIp}`);
         const cleared = await unlinkKeys(exactKeys);
@@ -262,15 +288,19 @@ async function rateLimitPlugin(fastify) {
       if (scope === 'user') {
         const userId = String(target).trim();
         if (!/^\d+$/.test(userId)) {
-          throw new Error('请输入有效的数字用户 ID');
+          throw createBadRequestError('请输入有效的数字用户 ID');
         }
-        const exactKeys = tiersToClear.map((t) => `${REDIS_NAMESPACE}${t}:user:${userId}`);
+        if (tier === AUTH_TIER) {
+          throw createBadRequestError('认证防爆破（auth）分级强制按 IP 计数，请改用「按 IP 地址」方式清理');
+        }
+        const userTiers = tiersToClear.filter((t) => t !== AUTH_TIER);
+        const exactKeys = userTiers.map((t) => `${REDIS_NAMESPACE}${t}:user:${userId}`);
         const cleared = await unlinkKeys(exactKeys);
         return { cleared, storage: 'redis' };
       }
 
       if (scope !== 'all') {
-        throw new Error('不支持的清理范围');
+        throw createBadRequestError('不支持的清理范围');
       }
 
       const tierPart = tiersToClear.length === 1 ? tiersToClear[0] : '*';

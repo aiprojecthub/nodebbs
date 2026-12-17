@@ -31,7 +31,12 @@ export default function ErrorView({
 
   const rateLimitInfo = parseRateLimitError(error);
   if (rateLimitInfo) {
-    return <RateLimitView resetTime={rateLimitInfo.resetTime} />;
+    return (
+      <RateLimitView
+        resetTime={rateLimitInfo.resetTime}
+        retryAfter={rateLimitInfo.retryAfter}
+      />
+    );
   }
 
   return (

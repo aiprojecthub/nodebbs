@@ -34,7 +34,7 @@ const logger = {
 const app = Fastify({
   logger,
   disableRequestLogging: true, // 禁用默认的请求日志，由自定义中间件处理
-  trustProxy: true, // 信任反向代理（用于获取真实客户端 IP）
+  trustProxy: env.app.trustProxy, // 受控信任反向代理（默认仅信任本机与私网代理，可通过 TRUST_PROXY 覆写）
   ajv: {
     customOptions: {
       allowUnionTypes: true, // 允许 JSON Schema 联合类型（如 type: ['integer', 'null']）

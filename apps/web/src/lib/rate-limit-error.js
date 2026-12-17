@@ -10,9 +10,33 @@
  */
 export const RATE_LIMIT_DIGEST_PREFIX = 'RATE_LIMIT_429:';
 
+/**
+ * 解析标准 HTTP Retry-After 响应头（同时兼容秒数与 RFC 9110 HTTP-date 格式）
+ * @param {string | number | null | undefined} headerValue
+ * @returns {number | undefined} 正整数秒数，无法解析或已过期时返回 undefined
+ */
+export function parseRetryAfterHeader(headerValue) {
+  if (headerValue === null || headerValue === undefined) return undefined;
+  const raw = String(headerValue).trim();
+  if (!raw) return undefined;
+
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const seconds = Number(raw);
+    return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : undefined;
+  }
+
+  const parsedDate = Date.parse(raw);
+  if (Number.isFinite(parsedDate)) {
+    const diffSec = Math.ceil((parsedDate - Date.now()) / 1000);
+    return diffSec > 0 ? diffSec : undefined;
+  }
+
+  return undefined;
+}
+
 /** 将限速元数据编码成 digest 字符串（供 SSR request() 设置到 error.digest）。 */
-export function encodeRateLimitDigest({ resetTime } = {}) {
-  return RATE_LIMIT_DIGEST_PREFIX + JSON.stringify({ resetTime });
+export function encodeRateLimitDigest({ resetTime, retryAfter } = {}) {
+  return RATE_LIMIT_DIGEST_PREFIX + JSON.stringify({ resetTime, retryAfter });
 }
 
 /**
@@ -23,17 +47,17 @@ export function parseRateLimitError(error) {
 
   // 1. 服务端直接抛出、尚未跨边界序列化（如客户端 fetch 错误）：自定义属性仍在
   if (error.status === 429) {
-    return { resetTime: error.resetTime };
+    return { resetTime: error.resetTime, retryAfter: error.retryAfter };
   }
 
   // 2. 经 Next.js 转发到客户端错误边界后：元数据只剩在 digest 中
   if (typeof error.digest === 'string' && error.digest.startsWith(RATE_LIMIT_DIGEST_PREFIX)) {
     try {
       const parsed = JSON.parse(error.digest.slice(RATE_LIMIT_DIGEST_PREFIX.length));
-      return { resetTime: parsed.resetTime };
+      return { resetTime: parsed.resetTime, retryAfter: parsed.retryAfter };
     } catch {
       // digest 标记正确但负载损坏：仍按限速处理，只是缺少倒计时数据
-      return { resetTime: undefined };
+      return { resetTime: undefined, retryAfter: undefined };
     }
   }
 

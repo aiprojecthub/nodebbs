@@ -35,10 +35,33 @@ const getBooleanEnv = (key, defaultValue) => {
 
 const getOptionalBooleanEnv = (key) => {
   const value = getEnv(key);
-  if (value === undefined) return undefined;
+  if (value === undefined || value === '') return undefined;
   if (value === 'true') return true;
   if (value === 'false') return false;
   return Boolean(value);
+};
+
+/**
+ * 解析 Fastify trustProxy 配置
+ * 支持：'true' | 'false' | 非负整数跳数（如 '1'）| 逗号分隔的可信代理网段/关键字（如 'loopback,uniquelocal'）
+ * 默认仅信任私网与本机回环代理，防止公网直接伪造最左端 X-Forwarded-For 绕过限速与白名单
+ */
+const parseTrustProxyEnv = (key, defaultValue = 'loopback, linklocal, uniquelocal') => {
+  const raw = getEnv(key);
+  if (raw === undefined || raw.trim() === '') return defaultValue;
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'true') return true;
+  if (lower === 'false') return false;
+  if (/^\d+$/.test(trimmed)) return Number.parseInt(trimmed, 10);
+  if (trimmed.includes(',')) {
+    const items = trimmed
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return items.length > 0 ? items : defaultValue;
+  }
+  return trimmed;
 };
 
 const env = {
@@ -51,6 +74,7 @@ const env = {
   app: {
     port: parseInt(getEnv('PORT', '7100'), 10),
     host: getEnv('HOST', '0.0.0.0'),
+    trustProxy: parseTrustProxyEnv('TRUST_PROXY', 'loopback, linklocal, uniquelocal'),
   },
 
   // 数据库

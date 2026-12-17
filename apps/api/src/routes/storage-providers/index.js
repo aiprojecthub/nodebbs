@@ -361,6 +361,7 @@ export default async function storageProvidersRoutes(fastify) {
     '/:slug/test',
     {
       preHandler: [fastify.requirePermission('dashboard.settings')],
+      config: { rateLimitTier: 'sensitive' },
       schema: {
         tags: ['storage-providers', 'admin'],
         description: '测试存储服务商连接（仅管理员）',

@@ -133,12 +133,12 @@ async function staticPlugin(fastify, options) {
     },
   });
 
-  // 为每种公开图片分类注册 IPX 图片处理路由
+  // 为每种公开图片分类注册 IPX 动态图片处理路由（涉及 sharp 实时编解码，纳入 read 分级限速防止 CPU/内存滥用）
   if (allowedSet.size > 0) {
     fastify.get(
       `${UPLOADS_PREFIX}/:modifiers/:type(${types})/*`,
       {
-        config: { rateLimit: false },
+        config: { rateLimitTier: 'read' },
         schema: {
           hide: true,
         },
@@ -174,11 +174,13 @@ async function staticPlugin(fastify, options) {
     );
   }
 
-  // 原始静态文件服务（Fail-Closed 白名单：仅放行公开分类子目录下的文件，禁止根目录裸文件与私有目录；显式豁免访问限速）
+  // 原始静态文件服务（Fail-Closed 白名单：仅放行公开分类子目录下的文件，禁止根目录裸文件与私有目录；
+  // 通过 rateLimitTier: 'exempt' 在 resolveRequestTier 中零开销短路放行，不豁免上方的 IPX 动态处理路由）
   fastify.register(async function staticUploadsScope(instance) {
     instance.addHook('onRoute', (routeOptions) => {
       routeOptions.config = {
         ...routeOptions.config,
+        rateLimitTier: 'exempt',
         rateLimit: false,
       };
     });

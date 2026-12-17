@@ -189,6 +189,9 @@ async function authPlugin(fastify) {
     });
   }
   
+  // 暴露只读缓存查询供底座插件（如限速插件校验封禁/删除态）复用
+  fastify.decorate('getUserInfo', getUserInfo);
+
   // 清除用户缓存（当用户信息更新时调用）
   fastify.decorate('clearUserCache', async function(userId) {
     await fastify.cache.invalidate([`user:${userId}`]);

@@ -1,4 +1,5 @@
 import { getApiBaseUrl } from './api-url';
+import { parseRetryAfterHeader } from './rate-limit-error';
 
 // API 客户端配置
 
@@ -32,13 +33,17 @@ class ApiClient {
         }
       }
 
-      // 兼容反代（如 Nginx / Cloudflare）返回非 JSON 429/502 页面时避免 JSON.parse 吞掉状态码
+      // 仅在非 2xx 错误响应中容错反代（Nginx / Cloudflare）返回的非 JSON 页面；
+      // 2xx 响应体若非合法 JSON 应照常抛错，避免静默返回 {} 掩盖上游异常页面
       let data = {};
       const rawText = await response.text();
       if (rawText) {
         try {
           data = JSON.parse(rawText);
-        } catch {
+        } catch (parseErr) {
+          if (response.ok) {
+            throw parseErr;
+          }
           data = {};
         }
       }
@@ -67,10 +72,9 @@ class ApiClient {
 
         if (response.status === 429) {
           if (!retryAfter) {
-            const retryHeader = response.headers.get('retry-after');
-            const parsedHeader = Number(retryHeader);
-            if (Number.isFinite(parsedHeader) && parsedHeader > 0) {
-              retryAfter = Math.ceil(parsedHeader);
+            const headerSec = parseRetryAfterHeader(response.headers?.get?.('retry-after'));
+            if (headerSec) {
+              retryAfter = headerSec;
             } else if (resetTime) {
               const diffSec = Math.ceil((new Date(resetTime).getTime() - Date.now()) / 1000);
               if (Number.isFinite(diffSec) && diffSec > 0) {
@@ -80,19 +84,6 @@ class ApiClient {
           }
           if (!resetTime && retryAfter) {
             resetTime = new Date(Date.now() + retryAfter * 1000).toISOString();
-          }
-
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('rate-limited', {
-                detail: {
-                  resetTime,
-                  retryAfter,
-                  tier: data?.tier || null,
-                  endpoint,
-                },
-              })
-            );
           }
         }
 

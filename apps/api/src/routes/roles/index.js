@@ -3,10 +3,10 @@
  * 仅管理员可访问
  */
 
-import { eq, desc, ne } from 'drizzle-orm';
+import { eq, desc, ne, inArray } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { roles, permissions, rolePermissions, userRoles, users } from '../../db/schema.js';
-import { getRbacConfig } from '../../config/rbac.js';
+import { getRbacConfig, ALLOWED_ROLES_PERMISSIONS } from '../../config/rbac.js';
 
 export default async function rolesRoutes(fastify, options) {
   const { permission } = fastify;
@@ -403,6 +403,23 @@ export default async function rolesRoutes(fastify, options) {
       const [role] = await db.select().from(roles).where(eq(roles.id, id)).limit(1);
       if (!role) {
         return reply.code(404).send({ error: '角色不存在' });
+      }
+
+      // 服务端强制校验角色允许的权限白名单，防止绕过前端 UI 给 guest/user 等内置角色授予高危权限（如 system.bypass_rate_limit）
+      const allowedSlugs = ALLOWED_ROLES_PERMISSIONS[role.slug];
+      if (Array.isArray(allowedSlugs) && permissionConfigs.length > 0) {
+        const requestedIds = [...new Set(permissionConfigs.map((p) => p.permissionId))];
+        const permRows = await db
+          .select({ id: permissions.id, slug: permissions.slug })
+          .from(permissions)
+          .where(inArray(permissions.id, requestedIds));
+        const allowedSet = new Set(allowedSlugs);
+        const disallowed = permRows.filter((p) => !allowedSet.has(p.slug));
+        if (disallowed.length > 0) {
+          return reply.code(400).send({
+            error: `角色「${role.name}」不允许授予以下权限: ${disallowed.map((p) => p.slug).join(', ')}`,
+          });
+        }
       }
 
       await permission.setRolePermissions(id, permissionConfigs);

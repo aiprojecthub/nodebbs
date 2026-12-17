@@ -533,6 +533,11 @@ class PermissionService {
       };
     }
 
+    // 过期条目先删后插，确保刷新后移至 Map 队尾，不被误作最旧条目淘汰
+    if (existing) {
+      this._localRateLimitCounters.delete(cacheKey);
+    }
+
     // 超过容量上限时：带 10 秒冷却批量清理过期条目，仍满则 O(1) 淘汰最旧条目，严格封顶 5000
     const MAX_LOCAL_COUNTERS = 5000;
     if (this._localRateLimitCounters.size >= MAX_LOCAL_COUNTERS) {

@@ -19,9 +19,11 @@ export function SettingsProvider({ children, initialSettings = null }) {
       const data = await settingsApi.getAll();
       setSettings(data);
       setError(null);
+      return data;
     } catch (err) {
       console.error('Failed to load settings:', err);
       setError(err.message);
+      return null;
     } finally {
       if (!silent) {
         setLoading(false);

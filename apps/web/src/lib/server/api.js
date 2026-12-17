@@ -2,7 +2,7 @@
 import { cookies, headers as nextHeaders } from 'next/headers';
 import { getApiBaseUrl } from '../api-url';
 import { extractClientIp } from '../client-ip';
-import { encodeRateLimitDigest } from '../rate-limit-error';
+import { encodeRateLimitDigest, parseRetryAfterHeader } from '../rate-limit-error';
 
 // 默认超时时间（毫秒）
 const DEFAULT_TIMEOUT = 20000;
@@ -73,23 +73,41 @@ export const request = async (endpoint, options = {}) => {
     // 解析错误响应体，提取消息与限速元数据
     let errorMessage = 'Failed to fetch';
     let resetTime;
+    let retryAfter;
     try {
       const errorData = await response.json();
       errorMessage = errorData.error || errorData.message || errorMessage;
       resetTime = errorData.resetTime;
+      const parsedRetry =
+        errorData.retryAfter !== null && errorData.retryAfter !== undefined && errorData.retryAfter !== ''
+          ? Number(errorData.retryAfter)
+          : NaN;
+      if (Number.isFinite(parsedRetry) && parsedRetry > 0) {
+        retryAfter = Math.ceil(parsedRetry);
+      }
     } catch {
       // 忽略解析错误
+    }
+
+    if (response.status === 429) {
+      if (!retryAfter) {
+        retryAfter = parseRetryAfterHeader(response.headers?.get?.('retry-after'));
+      }
+      if (!resetTime && retryAfter) {
+        resetTime = new Date(Date.now() + retryAfter * 1000).toISOString();
+      }
     }
 
     const error = new Error(errorMessage);
     error.status = response.status;
     error.resetTime = resetTime;
+    error.retryAfter = retryAfter;
 
     // 限速错误需在「服务端组件 → 客户端错误边界」的序列化中存活。
     // 生产构建下 Next.js 会脱敏 error.message 并丢弃自定义属性，唯独
     // error.digest 被原样保留，故把 429 元数据编码进 digest。
     if (response.status === 429) {
-      error.digest = encodeRateLimitDigest({ resetTime });
+      error.digest = encodeRateLimitDigest({ resetTime, retryAfter });
     }
 
     throw error;

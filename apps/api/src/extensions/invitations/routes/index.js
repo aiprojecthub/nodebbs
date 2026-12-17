@@ -18,6 +18,7 @@ export default async function invitationsRoutes(fastify) {
   fastify.post(
     '/validate',
     {
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['invitations'],
         description: '验证邀请码是否有效',

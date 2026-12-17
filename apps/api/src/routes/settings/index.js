@@ -377,7 +377,11 @@ export default async function settingsRoutes(fastify) {
               : `已清理 ${result.cleared} 条限速计数记录`,
         };
       } catch (error) {
-        return reply.code(400).send({ error: error.message || '重置限速计数失败' });
+        if (error?.statusCode >= 400 && error.statusCode < 500) {
+          return reply.code(error.statusCode).send({ error: error.message || '参数无效' });
+        }
+        fastify.log.error(error, '[settings] 重置访问限速计数失败');
+        return reply.code(500).send({ error: '重置限速计数失败，请稍后重试或检查 Redis 状态' });
       }
     }
   );

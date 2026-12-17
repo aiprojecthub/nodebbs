@@ -109,6 +109,14 @@ function roundToOneDecimal(num) {
   return Math.round(num * 10) / 10;
 }
 
+function toFiniteNumber(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') {
+    return NaN;
+  }
+  const num = Number(val);
+  return Number.isFinite(num) ? num : NaN;
+}
+
 export function detectPresetName(authMultiplier, tiers) {
   for (const [name, preset] of Object.entries(RATE_LIMIT_PRESETS)) {
     if (roundToOneDecimal(Number(authMultiplier)) !== preset.authMultiplier) {
@@ -153,7 +161,7 @@ export function normalizeRateLimitConfig(raw) {
       ? obj.enforceAuthGuard
       : DEFAULT_RATE_LIMIT_CONFIG.enforceAuthGuard;
 
-  const rawMult = Number(obj.authMultiplier);
+  const rawMult = toFiniteNumber(obj.authMultiplier);
   const authMultiplier = Number.isFinite(rawMult)
     ? roundToOneDecimal(clamp(rawMult, AUTH_MULTIPLIER_MIN, AUTH_MULTIPLIER_MAX))
     : DEFAULT_RATE_LIMIT_CONFIG.authMultiplier;
@@ -164,8 +172,8 @@ export function normalizeRateLimitConfig(raw) {
   for (const tier of CONFIGURABLE_TIERS) {
     const { bounds } = TIER_META[tier];
     const defaults = DEFAULT_RATE_LIMIT_CONFIG.tiers[tier];
-    const rawW = Number(rawTiers[tier]?.windowSec);
-    const rawM = Number(rawTiers[tier]?.max);
+    const rawW = toFiniteNumber(rawTiers[tier]?.windowSec);
+    const rawM = toFiniteNumber(rawTiers[tier]?.max);
     tiers[tier] = {
       windowSec: Number.isFinite(rawW)
         ? Math.trunc(clamp(rawW, bounds.minWindowSec, bounds.maxWindowSec))

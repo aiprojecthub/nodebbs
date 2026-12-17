@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fp from 'fastify-plugin';
 import * as settingsService from '../services/settingsService.js';
 
-const SETTINGS_INVALIDATE_CHANNEL = 'nodebbs:settings:invalidate';
+const SETTINGS_INVALIDATE_CHANNEL = 'settings:invalidate';
 
 /**
  * 系统配置插件
@@ -32,10 +32,31 @@ async function settingsPlugin(fastify, options) {
     });
 
     try {
-      subscriber = fastify.redis.duplicate();
+      // 订阅连接必须禁用 maxRetriesPerRequest 上限，避免 Redis 瞬断后永久丢失跨实例同步能力
+      subscriber = fastify.redis.duplicate({ maxRetriesPerRequest: null });
+      let hasSubscribedOnce = false;
+
+      const subscribeChannel = () => {
+        if (!subscriber) return;
+        subscriber
+          .subscribe(SETTINGS_INVALIDATE_CHANNEL)
+          .then(() => {
+            if (hasSubscribedOnce) {
+              // 重连恢复订阅后主动清一次本地缓存，补齐断连期间可能漏收的配置失效广播
+              settingsService.clearLocalSettingsCache();
+              fastify.log.info('[Settings] Redis 订阅已重连恢复，已刷新本地配置缓存');
+            }
+            hasSubscribedOnce = true;
+          })
+          .catch((err) => {
+            fastify.log.warn({ err }, '[Settings] 订阅配置缓存失效频道失败');
+          });
+      };
+
       subscriber.on('error', (err) => {
         fastify.log.warn({ err }, '[Settings] Redis 订阅连接异常');
       });
+      subscriber.on('ready', subscribeChannel);
       subscriber.on('message', (channel, senderId) => {
         if (channel === SETTINGS_INVALIDATE_CHANNEL && senderId !== instanceId) {
           settingsService.clearLocalSettingsCache();
@@ -43,10 +64,10 @@ async function settingsPlugin(fastify, options) {
         }
       });
 
-      // 不阻塞启动流程：后台订阅频道
-      subscriber.subscribe(SETTINGS_INVALIDATE_CHANNEL).catch((err) => {
-        fastify.log.warn({ err }, '[Settings] 订阅配置缓存失效频道失败');
-      });
+      // 不阻塞启动流程：若连接已就绪立即订阅，否则等待 ready 事件触发
+      if (subscriber.status === 'ready') {
+        subscribeChannel();
+      }
 
       fastify.addHook('onClose', async () => {
         settingsService.setSettingsCacheBroadcaster(null);
