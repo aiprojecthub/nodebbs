@@ -25,6 +25,7 @@ function normalizeMimeType(raw) {
 export default async function uploadRoutes(fastify) {
   fastify.post('/', {
     preHandler: [fastify.authenticate],
+    config: { rateLimitTier: 'sensitive' },
     schema: {
       tags: ['upload'],
       description: '上传文件（服务端中转）',
@@ -250,6 +251,7 @@ export default async function uploadRoutes(fastify) {
   // ============= 预签名上传：获取直传 URL =============
   fastify.post('/presign', {
     preHandler: [fastify.authenticate],
+    config: { rateLimitTier: 'sensitive' },
     schema: {
       tags: ['upload'],
       description: '获取预签名上传 URL（客户端直传，绑定精确大小与一次性票据）',

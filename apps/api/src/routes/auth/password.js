@@ -13,6 +13,7 @@ export default async function passwordRoute(fastify, options) {
   fastify.post(
     '/reset-password',
     {
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '使用验证码重置密码',

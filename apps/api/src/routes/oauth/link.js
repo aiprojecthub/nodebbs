@@ -28,11 +28,6 @@ import {
 } from '../../plugins/oauth/txStore.js';
 import { getFrontendOrigin } from '../../utils/http-helpers.js';
 
-const LINK_RATE_LIMIT = {
-  max: 30,
-  timeWindow: '1 minute',
-};
-
 export default async function oauthLinkRoutes(fastify) {
   /**
    * 发起关联：返回授权链接
@@ -41,7 +36,7 @@ export default async function oauthLinkRoutes(fastify) {
     '/:provider/link/connect',
     {
       preHandler: [fastify.authenticate],
-      config: { rateLimit: LINK_RATE_LIMIT },
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '获取三方账号关联授权链接（需登录）',
@@ -149,7 +144,7 @@ export default async function oauthLinkRoutes(fastify) {
     {
       preHandler: [fastify.authenticate],
       // 账号安全类操作：被封禁用户仍可管理自己的登录方式
-      config: { skipBanCheck: true, rateLimit: LINK_RATE_LIMIT },
+      config: { skipBanCheck: true, rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '三方账号关联回调（需登录）',
@@ -285,7 +280,7 @@ export default async function oauthLinkRoutes(fastify) {
       preHandler: [fastify.authenticate],
       // 刻意不加 skipBanCheck：解绑会「释放」三方身份，配合换邮箱即可用同一个
       // GitHub/微信身份注册新号，构成封禁规避。关联（link）不释放任何东西，故放行。
-      config: { rateLimit: LINK_RATE_LIMIT },
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '解除三方账号关联',

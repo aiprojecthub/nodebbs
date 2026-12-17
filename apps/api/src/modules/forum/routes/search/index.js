@@ -4,6 +4,7 @@ export default async function searchRoutes(fastify, options) {
   // 搜索接口（单类型：topics / posts / users）
   fastify.get('/', {
     preHandler: [fastify.optionalAuth],
+    config: { rateLimitTier: 'sensitive' },
     schema: {
       tags: ['search'],
       description: '搜索话题、帖子或用户（单类型搜索）',

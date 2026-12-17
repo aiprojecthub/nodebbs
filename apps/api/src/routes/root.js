@@ -14,10 +14,11 @@ const PUBLIC_STATS_CACHE_KEY = 'stats:public';
 const PUBLIC_STATS_CACHE_TTL = 60; // 秒
 
 export default async function rootRoutes(fastify) {
-  // 健康检查
+  // 健康检查（豁免全局访问限速，避免 K8s/LB 高频探针误触 429）
   fastify.get(
     '/',
     {
+      config: { rateLimit: false },
       schema: {
         tags: ['system'],
         description: '健康检查端点',

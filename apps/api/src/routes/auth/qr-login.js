@@ -112,6 +112,7 @@ export default async function qrLoginRoutes(fastify, options) {
   fastify.post(
     '/generate',
     {
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '生成扫码登录请求',

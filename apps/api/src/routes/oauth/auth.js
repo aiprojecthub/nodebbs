@@ -26,11 +26,6 @@ import {
   getTxClearCookieOptions,
 } from '../../plugins/oauth/txStore.js';
 
-const OAUTH_RATE_LIMIT = {
-  max: 30,
-  timeWindow: '1 minute',
-};
-
 /**
  * 构造安全的跨站回调前端重定向地址
  * 当 frontendOrigin 缺失时回退站内相对路径，避免 new URL('//...') 抛出异常
@@ -89,7 +84,7 @@ export default async function oauthAuthRoutes(fastify) {
   fastify.get(
     '/:provider/connect',
     {
-      config: { rateLimit: OAUTH_RATE_LIMIT },
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '获取三方登录授权链接（支持全部内置与自定义 OIDC/OAuth2 提供商）',
@@ -179,7 +174,7 @@ export default async function oauthAuthRoutes(fastify) {
   fastify.post(
     '/:provider/callback',
     {
-      config: { rateLimit: OAUTH_RATE_LIMIT },
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '处理三方登录回调（自动适配前端 code 回调、Apple form_post 与小程序直连）',
@@ -434,7 +429,7 @@ export default async function oauthAuthRoutes(fastify) {
   fastify.post(
     '/wechat_miniprogram/login',
     {
-      config: { rateLimit: OAUTH_RATE_LIMIT },
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '微信小程序登录',

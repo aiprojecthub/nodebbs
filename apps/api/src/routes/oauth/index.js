@@ -30,11 +30,6 @@ import {
 import authRoutes from './auth.js';
 import linkRoutes from './link.js';
 
-const EXCHANGE_RATE_LIMIT = {
-  max: 30,
-  timeWindow: '1 minute',
-};
-
 // 保留路径/命名空间关键字，禁止用作自定义提供商 slug
 const RESERVED_PROVIDER_SLUGS = new Set([
   'providers',
@@ -575,7 +570,7 @@ export default async function oauthRoutes(fastify) {
   fastify.post(
     '/exchange',
     {
-      config: { rateLimit: EXCHANGE_RATE_LIMIT },
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '使用一次性 OAuth 票据完成登录或账号关联',

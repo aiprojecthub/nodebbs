@@ -16,6 +16,7 @@ export default async function registerRoute(fastify, options) {
     '/register',
     {
       preHandler: [fastify.verifyCaptcha('register')],
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '注册新用户',

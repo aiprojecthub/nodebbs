@@ -20,6 +20,7 @@ export default async function phoneLoginRoute(fastify) {
   fastify.post(
     '/',
     {
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '手机号验证码登录（用户不存在则自动注册）',

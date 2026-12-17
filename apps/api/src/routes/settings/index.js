@@ -9,11 +9,16 @@ import {
 import { sendWebhookRequest } from '../../utils/webhook.js';
 import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '../../constants/oplog.js';
 
-// 高危/代码注入类系统配置：修改后写入操作日志以供审计追溯
+// 高危/代码注入/安全防护类系统配置：修改后写入操作日志以供审计追溯
 const AUDITED_SETTING_LABELS = {
   site_analytics_config: '站点统计配置',
   site_analytics_scripts: '站点统计自定义脚本',
   site_footer_html: '页脚自定义 HTML',
+  rate_limit_config: '分级访问限速配置',
+  rate_limit_enabled: '访问限速总开关（旧版兼容键）',
+  rate_limit_window_ms: '访问限速时间窗口（旧版兼容键）',
+  rate_limit_max_requests: '访问限速最大请求数（旧版兼容键）',
+  rate_limit_auth_multiplier: '访问限速已登录倍数（旧版兼容键）',
 };
 
 /**
@@ -306,11 +311,83 @@ export default async function settingsRoutes(fastify) {
     }
   );
 
+  // 应急重置访问限速计数（按 IP / 用户 ID / 全量清理 Redis 计数）
+  fastify.post(
+    '/rate-limit/reset',
+    {
+      preHandler: [fastify.requirePermission('dashboard.settings')],
+      schema: {
+        tags: ['settings'],
+        description: '应急重置访问限速计数（仅管理员）',
+        security: [{ bearerAuth: [] }],
+        body: {
+          type: 'object',
+          required: ['scope'],
+          properties: {
+            scope: { type: 'string', enum: ['ip', 'user', 'all'] },
+            target: { type: 'string' },
+            tier: { type: 'string', enum: ['all', 'read', 'write', 'auth', 'sensitive'] },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { scope, target = '', tier = 'all' } = request.body || {};
+
+      if (!fastify.rateLimitAdmin?.resetCounters) {
+        return reply.code(503).send({ error: '限速服务尚未初始化' });
+      }
+
+      try {
+        const result = await fastify.rateLimitAdmin.resetCounters({
+          scope,
+          target,
+          tier,
+        });
+
+        if (fastify.oplog) {
+          try {
+            await fastify.oplog.add({
+              action: OPLOG_ACTIONS.SETTING_UPDATE,
+              targetType: OPLOG_TARGET_TYPES.SETTING,
+              targetId: 0,
+              moderatorId: request.user.id,
+              targetLabel: '应急重置访问限速计数',
+              ip: request.ip,
+              metadata: {
+                scope,
+                target: scope === 'all' ? '*' : String(target).trim(),
+                tier,
+                cleared: result.cleared,
+                storage: result.storage,
+              },
+            });
+          } catch (oplogError) {
+            fastify.log.error(oplogError, '[settings] 记录限速重置审计日志失败');
+          }
+        }
+
+        return {
+          success: true,
+          cleared: result.cleared,
+          storage: result.storage,
+          message:
+            result.storage === 'memory'
+              ? '当前未启用 Redis 分布式存储，无法跨实例清理内存计数'
+              : `已清理 ${result.cleared} 条限速计数记录`,
+        };
+      } catch (error) {
+        return reply.code(400).send({ error: error.message || '重置限速计数失败' });
+      }
+    }
+  );
+
   // 测试 Webhook 连接
   fastify.post(
     '/webhook/test',
     {
       preHandler: [fastify.requirePermission('dashboard.settings')],
+      config: { rateLimitTier: 'sensitive' },
       schema: {
         tags: ['settings'],
         description: '测试 Webhook 连接',

@@ -17,6 +17,13 @@ import {
   validateSiteAnalyticsConfig,
   validateSiteAnalyticsScripts,
 } from '../utils/siteAnalytics.js';
+import {
+  DEFAULT_RATE_LIMIT_CONFIG_JSON,
+  validateRateLimitConfig,
+  validateLegacyWindowMs,
+  validateLegacyMaxRequests,
+  validateLegacyAuthMultiplier,
+} from '../utils/rateLimitConfig.js';
 
 /**
  * 设置访问级别
@@ -372,11 +379,21 @@ export const SETTING_KEYS = {
   },
 
   // ============ 访问限速 ============
+  RATE_LIMIT_CONFIG: {
+    key: 'rate_limit_config',
+    defaultValue: DEFAULT_RATE_LIMIT_CONFIG_JSON,
+    valueType: 'json',
+    description: '分级访问限速综合配置（总开关、认证防爆破独立守护、四级分桶阈值、已登录倍率与 IP/CIDR 白名单）',
+    category: 'rate_limit',
+    accessLevel: ACCESS_LEVEL.ADMIN,
+    validate: validateRateLimitConfig,
+  },
+  // 兼容存量站点保留的旧版单维限速键（新后台已统一读写 rate_limit_config）
   RATE_LIMIT_ENABLED: {
     key: 'rate_limit_enabled',
     defaultValue: 'true',
     valueType: 'boolean',
-    description: '是否启用访问限速',
+    description: '是否启用访问限速（旧版兼容键）',
     category: 'rate_limit',
     accessLevel: ACCESS_LEVEL.ADMIN,
   },
@@ -384,25 +401,28 @@ export const SETTING_KEYS = {
     key: 'rate_limit_window_ms',
     defaultValue: '60000',
     valueType: 'number',
-    description: '限速时间窗口（毫秒），默认60秒',
+    description: '限速时间窗口（毫秒），默认60秒（旧版兼容键）',
     category: 'rate_limit',
     accessLevel: ACCESS_LEVEL.ADMIN,
+    validate: validateLegacyWindowMs,
   },
   RATE_LIMIT_MAX_REQUESTS: {
     key: 'rate_limit_max_requests',
     defaultValue: '100',
     valueType: 'number',
-    description: '时间窗口内最大请求数',
+    description: '时间窗口内最大请求数（旧版兼容键）',
     category: 'rate_limit',
     accessLevel: ACCESS_LEVEL.ADMIN,
+    validate: validateLegacyMaxRequests,
   },
   RATE_LIMIT_AUTH_MULTIPLIER: {
     key: 'rate_limit_auth_multiplier',
     defaultValue: '2',
     valueType: 'number',
-    description: '已登录用户的限速倍数',
+    description: '已登录用户的限速倍数（旧版兼容键）',
     category: 'rate_limit',
     accessLevel: ACCESS_LEVEL.ADMIN,
+    validate: validateLegacyAuthMultiplier,
   },
 
   // ============ 外观主题 ============

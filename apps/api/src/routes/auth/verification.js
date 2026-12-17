@@ -21,7 +21,7 @@ export default async function verificationRoute(fastify, options) {
     {
       preHandler: [fastify.authenticate],
       // 账号安全类操作：被封禁用户仍可完成邮箱验证
-      config: { skipBanCheck: true },
+      config: { skipBanCheck: true, rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '使用验证码验证邮箱',
@@ -119,6 +119,7 @@ export default async function verificationRoute(fastify, options) {
     '/send-code',
     {
       preHandler: [fastify.optionalAuth],
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '发送验证码（根据类型自动选择邮件或短信渠道）',
@@ -282,6 +283,7 @@ export default async function verificationRoute(fastify, options) {
     '/verify-code',
     {
       preHandler: [fastify.optionalAuth],
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '校验验证码',

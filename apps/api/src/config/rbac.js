@@ -47,6 +47,7 @@ export const MODULE_SPECIAL_ACTIONS = {
   ],
   system: [
     { value: 'stats', label: '统计' },
+    { value: 'bypass_rate_limit', label: '豁免限速' },
   ],
   dashboard: [
     { value: 'access', label: '访问后台' },
@@ -409,6 +410,14 @@ export const SYSTEM_PERMISSIONS = [
     isSystem: true,
     conditions: [],
   },
+  {
+    slug: 'system.bypass_rate_limit',
+    name: '豁免访问限速',
+    module: 'system',
+    action: 'bypass_rate_limit',
+    isSystem: true,
+    conditions: [],
+  },
 
   // ========== 管理后台权限 ==========
   {
@@ -696,7 +705,11 @@ export const ALLOWED_ROLES_PERMISSIONS = {
     'system.stats',
   ],
   user: SYSTEM_PERMISSIONS
-    .filter(p => !p.slug.startsWith('dashboard.') && !['user.update', 'user.delete'].includes(p.slug))
+    .filter(
+      p =>
+        !p.slug.startsWith('dashboard.') &&
+        !['user.update', 'user.delete', 'system.bypass_rate_limit'].includes(p.slug)
+    )
     .map(p => p.slug),
 };
 

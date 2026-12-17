@@ -138,6 +138,7 @@ async function staticPlugin(fastify, options) {
     fastify.get(
       `${UPLOADS_PREFIX}/:modifiers/:type(${types})/*`,
       {
+        config: { rateLimit: false },
         schema: {
           hide: true,
         },
@@ -173,44 +174,53 @@ async function staticPlugin(fastify, options) {
     );
   }
 
-  // 原始静态文件服务（Fail-Closed 白名单：仅放行公开分类子目录下的文件，禁止根目录裸文件与私有目录）
-  fastify.register(fastifyStatic, {
-    root: uploadsDir,
-    prefix: `${UPLOADS_PREFIX}/`,
-    allowedPath: (pathName) => {
-      if (!pathName || pathName.includes('\\') || pathName.includes('\0')) {
-        return false;
-      }
-      const normalized = path.posix.normalize(pathName).replace(/^\/+/, '');
-      const segments = normalized.split('/').filter(Boolean);
-      if (segments.length < 2 || segments.some((s) => s === '.' || s === '..')) {
-        return false;
-      }
-      const firstLower = segments[0].toLowerCase();
-      if (isPrivateDir(firstLower)) {
-        return false;
-      }
-      if (publicStaticDirs.has(firstLower)) {
-        return true;
-      }
-      // 兼容运行期通过 fastify.storage.registerCategory 动态注册的公开分类
-      const dynamicCat = fastify.storage?.getCategory(firstLower);
-      return Boolean(dynamicCat && dynamicCat.visibility === 'public');
-    },
-    setHeaders: (res, filePath) => {
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      const ext = path.extname(filePath).toLowerCase();
-      // 活跃文档（SVG/HTML/XML/JS）直接打开 URL 时通过 sandbox 阻断同源脚本执行，同时不影响 SVG 的 <img> 渲染
-      if (SANDBOX_CSP_EXTS.has(ext)) {
-        res.setHeader(
-          'Content-Security-Policy',
-          "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-        );
-      }
-      if (FORCE_ATTACHMENT_EXTS.has(ext)) {
-        res.setHeader('Content-Disposition', 'attachment');
-      }
-    },
+  // 原始静态文件服务（Fail-Closed 白名单：仅放行公开分类子目录下的文件，禁止根目录裸文件与私有目录；显式豁免访问限速）
+  fastify.register(async function staticUploadsScope(instance) {
+    instance.addHook('onRoute', (routeOptions) => {
+      routeOptions.config = {
+        ...routeOptions.config,
+        rateLimit: false,
+      };
+    });
+
+    instance.register(fastifyStatic, {
+      root: uploadsDir,
+      prefix: `${UPLOADS_PREFIX}/`,
+      allowedPath: (pathName) => {
+        if (!pathName || pathName.includes('\\') || pathName.includes('\0')) {
+          return false;
+        }
+        const normalized = path.posix.normalize(pathName).replace(/^\/+/, '');
+        const segments = normalized.split('/').filter(Boolean);
+        if (segments.length < 2 || segments.some((s) => s === '.' || s === '..')) {
+          return false;
+        }
+        const firstLower = segments[0].toLowerCase();
+        if (isPrivateDir(firstLower)) {
+          return false;
+        }
+        if (publicStaticDirs.has(firstLower)) {
+          return true;
+        }
+        // 兼容运行期通过 fastify.storage.registerCategory 动态注册的公开分类
+        const dynamicCat = fastify.storage?.getCategory(firstLower);
+        return Boolean(dynamicCat && dynamicCat.visibility === 'public');
+      },
+      setHeaders: (res, filePath) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        const ext = path.extname(filePath).toLowerCase();
+        // 活跃文档（SVG/HTML/XML/JS）直接打开 URL 时通过 sandbox 阻断同源脚本执行，同时不影响 SVG 的 <img> 渲染
+        if (SANDBOX_CSP_EXTS.has(ext)) {
+          res.setHeader(
+            'Content-Security-Policy',
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+          );
+        }
+        if (FORCE_ATTACHMENT_EXTS.has(ext)) {
+          res.setHeader('Content-Disposition', 'attachment');
+        }
+      },
+    });
   });
 }
 

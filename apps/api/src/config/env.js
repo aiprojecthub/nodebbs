@@ -41,6 +41,27 @@ const getOptionalBooleanEnv = (key) => {
   return Boolean(value);
 };
 
+const getTrustProxyEnv = (key, defaultValue = true) => {
+  const raw = getEnv(key);
+  if (raw === undefined || raw.trim() === '') return defaultValue;
+  const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'true') return true;
+  if (lower === 'false') return false;
+  // 纯整数表示信任的反向代理跳数（Fastify 原生支持）
+  if (/^\d+$/.test(trimmed)) {
+    return parseInt(trimmed, 10);
+  }
+  // 逗号分隔的代理 IP / CIDR 白名单列表（Fastify 原生支持）
+  if (trimmed.includes(',')) {
+    return trimmed
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return trimmed;
+};
+
 const env = {
   // 环境信息
   nodeEnv: getEnv('NODE_ENV', 'production'),
@@ -85,6 +106,8 @@ const env = {
     cookieDomain: getEnv('COOKIE_DOMAIN'), // undefined 表示当前域
 
     corsOrigin: getEnv('CORS_ORIGIN'),
+    // 反向代理信任策略：支持 true / false / 代理跳数(如 1) / 可信代理 IP 或 CIDR 列表
+    trustProxy: getTrustProxyEnv('TRUST_PROXY', true),
   },
 
   // 缓存配置

@@ -9,6 +9,7 @@ export default async function loginRoute(fastify, options) {
     '/login',
     {
       preHandler: [fastify.verifyCaptcha('login')],
+      config: { rateLimitTier: 'auth' },
       schema: {
         tags: ['auth'],
         description: '用户登录（支持用户名、邮箱或手机号）',

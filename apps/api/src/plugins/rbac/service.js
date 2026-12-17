@@ -119,6 +119,9 @@ function mergePermissionConditions(cond1, cond2) {
 class PermissionService {
   constructor(fastify) {
     this.fastify = fastify;
+    // Redis 不可用时的进程内降级频控计数器（Map<key, { count, expiresAt }>，严格限容）
+    this._localRateLimitCounters = new Map();
+    this._lastLocalRateLimitSweepAt = 0;
   }
 
   /**
@@ -512,30 +515,52 @@ class PermissionService {
       }
     }
 
-    // 降级：使用内存缓存（非原子操作，但总比没有好）
-    if (this.fastify?.cache) {
-      const currentCount = (await this.fastify.cache.get(cacheKey)) || 0;
-
-      if (currentCount >= maxCount) {
+    // 降级：进程内内存计数（单实例非跨节点，防止 Redis 故障时抛 TypeError 或彻底失防）
+    const now = Date.now();
+    const existing = this._localRateLimitCounters.get(cacheKey);
+    if (existing && existing.expiresAt > now) {
+      if (existing.count >= maxCount) {
         return {
           allowed: false,
           remaining: 0,
-          resetAt: new Date(Date.now() + periodSeconds * 1000),
+          resetAt: new Date(existing.expiresAt),
         };
       }
-
-      // 增加计数
-      await this.fastify.cache.set(cacheKey, currentCount + 1, periodSeconds);
-
+      existing.count += 1;
       return {
         allowed: true,
-        remaining: maxCount - currentCount - 1,
+        remaining: maxCount - existing.count,
       };
     }
 
-    // 最终降级：记录警告并允许（避免功能完全不可用）
-    this.fastify?.log.warn('[RBAC] 频率限制缓存不可用，已降级允许操作');
-    return { allowed: true };
+    // 超过容量上限时：带 10 秒冷却批量清理过期条目，仍满则 O(1) 淘汰最旧条目，严格封顶 5000
+    const MAX_LOCAL_COUNTERS = 5000;
+    if (this._localRateLimitCounters.size >= MAX_LOCAL_COUNTERS) {
+      if (now - this._lastLocalRateLimitSweepAt >= 10000) {
+        this._lastLocalRateLimitSweepAt = now;
+        for (const [k, v] of this._localRateLimitCounters) {
+          if (v.expiresAt <= now) {
+            this._localRateLimitCounters.delete(k);
+          }
+        }
+      }
+      if (this._localRateLimitCounters.size >= MAX_LOCAL_COUNTERS) {
+        const oldestKey = this._localRateLimitCounters.keys().next().value;
+        if (oldestKey !== undefined) {
+          this._localRateLimitCounters.delete(oldestKey);
+        }
+      }
+    }
+
+    this._localRateLimitCounters.set(cacheKey, {
+      count: 1,
+      expiresAt: now + periodSeconds * 1000,
+    });
+
+    return {
+      allowed: true,
+      remaining: Math.max(0, maxCount - 1),
+    };
   }
 
   /**

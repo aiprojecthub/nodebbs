@@ -80,7 +80,7 @@ export default function RateLimitView({ resetTime }) {
   const showManualRefresh = !hasValidReset || autoReloadStopped;
 
   // 限速是全局状态：用 fixed 蒙层盖住整页，阻断对导航的点击——
-  // 被限速时每次点击都会再发请求、再触发 429，既无意义又会延长限制。
+  // 被限速时每次点击都会再发请求、再次命中 429，既无意义又会增加服务端无效负载。
   const dialogRef = useRef(null);
   useEffect(() => {
     dialogRef.current?.focus();

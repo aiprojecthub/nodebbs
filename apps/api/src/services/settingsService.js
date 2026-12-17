@@ -1,6 +1,10 @@
 import db from '../db/index.js';
 import { systemSettings } from '../db/schema.js';
 import { SETTING_KEYS } from '../config/systemSettings.js';
+import {
+  LEGACY_RATE_LIMIT_KEYS,
+  buildCompatRateLimitConfigFromMap,
+} from '../utils/rateLimitConfig.js';
 
 // 全量缓存 - 一次查询加载所有设置，避免逐 key 查询或路由层重复查库
 let allCache = null; // { [key]: value }
@@ -101,6 +105,21 @@ async function loadSettingsSnapshot() {
       };
     }
 
+    // 兼容存量站点：若数据库尚未保存过 rate_limit_config，但存在旧版 4 个 rate_limit_* 键，
+    // 自动映射构建一份分级限速配置，确保升级后存量站点的限速开关与阈值平滑过渡；
+    // 一旦管理员在新后台保存过 rate_limit_config，则完全以数据库值为准。
+    if (
+      !dbKeys.has('rate_limit_config') &&
+      LEGACY_RATE_LIMIT_KEYS.some((legacyKey) => dbKeys.has(legacyKey))
+    ) {
+      const compatRateLimit = buildCompatRateLimitConfigFromMap(nextAll);
+      nextAll.rate_limit_config = compatRateLimit;
+      nextDetailed.rate_limit_config = {
+        ...nextDetailed.rate_limit_config,
+        value: compatRateLimit,
+      };
+    }
+
     // 仅在加载期间未发生 clearSettingsCache 时回写缓存，防止旧配置覆盖新值
     if (cacheEpoch === startEpoch) {
       allCache = nextAll;
@@ -141,15 +160,40 @@ export async function getSetting(key, defaultValue = null) {
   }
 }
 
+// 多实例缓存失效通知回调（由 plugins/settings.js 接入 Redis Pub/Sub 注册）
+let cacheInvalidateBroadcaster = null;
+
 /**
- * 清除配置缓存
+ * 注册跨实例缓存失效广播器（由插件启动时注入）
+ * @param {() => void} fn
  */
-export function clearSettingsCache() {
+export function setSettingsCacheBroadcaster(fn) {
+  cacheInvalidateBroadcaster = typeof fn === 'function' ? fn : null;
+}
+
+/**
+ * 仅清理本进程配置缓存（供收到跨实例广播时调用，避免回环）
+ */
+export function clearLocalSettingsCache() {
   cacheEpoch += 1;
   allCache = null;
   detailedCache = null;
   loadingPromise = null;
   cacheTimestamp = 0;
+}
+
+/**
+ * 清除配置缓存（并通知其他多实例节点同步失效）
+ */
+export function clearSettingsCache() {
+  clearLocalSettingsCache();
+  if (cacheInvalidateBroadcaster) {
+    try {
+      cacheInvalidateBroadcaster();
+    } catch {
+      // 广播失败不影响本地清理，其他节点最迟 60s 自动过期
+    }
+  }
 }
 
 /**

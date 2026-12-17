@@ -68,7 +68,7 @@ const navigationGroups = [
       { id: 'security', label: '邮箱验证', icon: Shield, description: '要求验证邮箱后才能发帖、回复、私信' },
       { id: 'content-moderation', label: '内容审核', icon: ShieldCheck, description: '全站审核开关与分类型策略' },
       { id: 'spam-protection', label: '垃圾拦截', icon: ShieldAlert, description: '防垃圾注册(StopForumSpam)' },
-      { id: 'rate-limit', label: '访问限速', icon: Gauge, description: 'API 调用频率限制' },
+      { id: 'rate-limit', label: '访问限速', icon: Gauge, description: '分级频率控制、防爆破守护与 IP 白名单' },
       { id: 'captcha', label: '人机验证', icon: Bot, description: 'Cloudflare Turnstile 验证配置' },
     ]
   },
@@ -188,7 +188,7 @@ function SystemSettingsContent() {
       case 'spam-protection':
         return <SpamProtectionSettings settings={settings} handleChange={handleChange} handleInputBlur={handleInputBlur} saving={saving} />;
       case 'rate-limit':
-        return <RateLimitSettings settings={settings} handleChange={handleChange} handleInputBlur={handleInputBlur} saving={saving} />;
+        return <RateLimitSettings />;
       case 'captcha':
         return <CaptchaSettings />;
       case 'authentication':

@@ -3,12 +3,16 @@
  */
 
 import { systemSettings } from '../../db/schema.js';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { 
   SETTING_KEYS, 
   SETTINGS_BY_CATEGORY, 
   CATEGORY_NAMES 
 } from '../../config/systemSettings.js';
+import {
+  LEGACY_RATE_LIMIT_KEYS,
+  buildCompatRateLimitConfigFromMap,
+} from '../../utils/rateLimitConfig.js';
 import { BaseSeeder } from './base.js';
 import chalk from 'chalk';
 
@@ -87,6 +91,15 @@ export class SettingsSeeder extends BaseSeeder {
             } catch {
               // 忽略解析异常，回退默认值
             }
+          }
+        } else if (!reset && key === 'rate_limit_config') {
+          const legacyRows = await db
+            .select({ key: systemSettings.key, value: systemSettings.value })
+            .from(systemSettings)
+            .where(inArray(systemSettings.key, LEGACY_RATE_LIMIT_KEYS));
+          if (legacyRows.length > 0) {
+            const legacyMap = Object.fromEntries(legacyRows.map((r) => [r.key, r.value]));
+            insertValue = JSON.stringify(buildCompatRateLimitConfigFromMap(legacyMap));
           }
         }
 

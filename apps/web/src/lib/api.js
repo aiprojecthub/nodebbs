@@ -32,7 +32,16 @@ class ApiClient {
         }
       }
 
-      const data = await response.json();
+      // 兼容反代（如 Nginx / Cloudflare）返回非 JSON 429/502 页面时避免 JSON.parse 吞掉状态码
+      let data = {};
+      const rawText = await response.text();
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = {};
+        }
+      }
 
       // 被封禁：广播给 AuthContext 刷新用户态（覆盖「会话中途被封禁」，让顶部横幅立刻出现）。
       // 这里**不弹 toast**：各处的 catch 块普遍是 toast.error(err.message)，
@@ -44,14 +53,71 @@ class ApiClient {
       }
 
       if (!response.ok) {
-        const error = new Error(
-          isBanned
-            ? '账号已被封禁，无法进行此操作'
-            : data.message || data.error || 'API 请求失败'
-        );
+        // 统一提取 429 限速元数据（优先使用后端 JSON，回退读取标准 Retry-After 响应头）
+        let resetTime = data?.resetTime;
+        const rawRetryAfter = data?.retryAfter;
+        const parsedRetryAfter =
+          rawRetryAfter !== null && rawRetryAfter !== undefined && rawRetryAfter !== ''
+            ? Number(rawRetryAfter)
+            : NaN;
+        let retryAfter =
+          Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0
+            ? Math.ceil(parsedRetryAfter)
+            : undefined;
+
+        if (response.status === 429) {
+          if (!retryAfter) {
+            const retryHeader = response.headers.get('retry-after');
+            const parsedHeader = Number(retryHeader);
+            if (Number.isFinite(parsedHeader) && parsedHeader > 0) {
+              retryAfter = Math.ceil(parsedHeader);
+            } else if (resetTime) {
+              const diffSec = Math.ceil((new Date(resetTime).getTime() - Date.now()) / 1000);
+              if (Number.isFinite(diffSec) && diffSec > 0) {
+                retryAfter = diffSec;
+              }
+            }
+          }
+          if (!resetTime && retryAfter) {
+            resetTime = new Date(Date.now() + retryAfter * 1000).toISOString();
+          }
+
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('rate-limited', {
+                detail: {
+                  resetTime,
+                  retryAfter,
+                  tier: data?.tier || null,
+                  endpoint,
+                },
+              })
+            );
+          }
+        }
+
+        let errorMessage;
+        if (isBanned) {
+          errorMessage = '账号已被封禁，无法进行此操作';
+        } else if (response.status === 429) {
+          const rawMsg = data?.message || data?.error;
+          if (rawMsg && /\d+\s*秒/.test(rawMsg)) {
+            errorMessage = rawMsg;
+          } else if (retryAfter) {
+            errorMessage = `${rawMsg || '请求过于频繁'}（约 ${retryAfter} 秒后重试）`;
+          } else {
+            errorMessage = rawMsg || '请求过于频繁，请稍后再试';
+          }
+        } else {
+          errorMessage = data?.message || data?.error || 'API 请求失败';
+        }
+
+        const error = new Error(errorMessage);
         error.status = response.status;
-        error.code = data.code;
-        error.resetTime = data.resetTime;
+        error.code = data?.code;
+        error.resetTime = resetTime;
+        error.retryAfter = retryAfter;
+        error.tier = data?.tier;
         throw error;
       }
 
@@ -680,6 +746,11 @@ export const settingsApi = {
   // 更新配置（仅管理员）
   async update(key, value) {
     return apiClient.patch(`/settings/${key}`, { value });
+  },
+
+  // 应急重置访问限速计数（仅管理员）
+  async resetRateLimit({ scope, target = '', tier = 'all' }) {
+    return apiClient.post('/settings/rate-limit/reset', { scope, target, tier });
   },
 };
 
