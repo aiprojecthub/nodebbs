@@ -1,11 +1,6 @@
 /**
  * 从入站请求头提取真实客户端 IP（供 SSR 与 Sitemap 服务端请求向后端 API 透传）
- *
- * 安全策略（防伪造头绕过）：
- * 1. 若通过 TRUST_CLIENT_IP_HEADER 显式指定了入口反代覆写的单 IP 头（如 Cloudflare 部署设置
- *    TRUST_CLIENT_IP_HEADER=cf-connecting-ip，或 Nginx 覆写模式设置 x-real-ip），优先读取该头；
- * 2. 默认按通用标准读取 X-Forwarded-For（配合 TRUST_PROXY_HOPS 从右侧按跳数提取，可抵御客户端
- *    前置伪造链），缺失时回退 X-Real-IP；未显式开启前绝不盲信 CF-Connecting-IP，避免非 CF 场景伪造绕过。
+ * 优先级：X-Forwarded-For（由入口反代覆写，取首个合法 IP）→ X-Real-IP
  *
  * @param {Headers | Record<string, string> | null | undefined} headers
  * @returns {string}
@@ -56,23 +51,13 @@ function cleanIpCandidate(raw) {
   return '';
 }
 
-function pickFromForwardedFor(rawHeader) {
+function pickFirstValidIp(rawHeader) {
   if (!rawHeader) return '';
-  const parts = String(rawHeader)
-    .split(',')
-    .map(cleanIpCandidate)
-    .filter(Boolean);
-
-  if (parts.length === 0) return '';
-
-  const hops = Number.parseInt(process.env.TRUST_PROXY_HOPS || '', 10);
-  if (Number.isInteger(hops) && hops > 0) {
-    // 从右侧倒数第 hops 个为可信入口反代记录的真实客户端 IP，抵御客户端前置伪造
-    const idx = Math.max(0, parts.length - hops);
-    return parts[idx];
+  for (const part of String(rawHeader).split(',')) {
+    const cleaned = cleanIpCandidate(part);
+    if (cleaned) return cleaned;
   }
-
-  return parts[0];
+  return '';
 }
 
 export function extractClientIp(headers) {
@@ -80,19 +65,8 @@ export function extractClientIp(headers) {
   const get = (name) =>
     typeof headers.get === 'function' ? headers.get(name) : headers[name];
 
-  const explicitHeader = (process.env.TRUST_CLIENT_IP_HEADER || '').trim().toLowerCase();
-  if (explicitHeader) {
-    const explicitIp =
-      explicitHeader === 'x-forwarded-for'
-        ? pickFromForwardedFor(get('x-forwarded-for'))
-        : cleanIpCandidate(get(explicitHeader));
-    if (explicitIp) {
-      return explicitIp;
-    }
-  }
-
   return (
-    pickFromForwardedFor(get('x-forwarded-for')) ||
+    pickFirstValidIp(get('x-forwarded-for')) ||
     cleanIpCandidate(get('x-real-ip')) ||
     ''
   );
