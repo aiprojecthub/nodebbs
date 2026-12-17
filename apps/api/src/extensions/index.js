@@ -34,8 +34,8 @@ const ALL_EXTENSIONS = new Map(
       dependencies: ['ledger'],
       staticDirs: ['items', 'frames'],
       uploadCategories: [
-        { name: 'items', label: '商品', visibility: 'public', ipxEnabled: true, badgeColor: 'purple' },
-        { name: 'frames', label: '头像框', visibility: 'public', ipxEnabled: true, badgeColor: 'pink' },
+        { name: 'items', label: '商品', visibility: 'public', ipxEnabled: true, badgeColor: 'purple', legacyDirs: ['item'] },
+        { name: 'frames', label: '头像框', visibility: 'public', ipxEnabled: true, badgeColor: 'pink', legacyDirs: ['frame'] },
       ],
       plugin: shopPlugin,
     }),
@@ -44,7 +44,7 @@ const ALL_EXTENSIONS = new Map(
       name: '勋章系统',
       staticDirs: ['badges'],
       uploadCategories: [
-        { name: 'badges', label: '勋章', visibility: 'public', ipxEnabled: true, badgeColor: 'yellow' },
+        { name: 'badges', label: '勋章', visibility: 'public', ipxEnabled: true, badgeColor: 'yellow', legacyDirs: ['badge'] },
       ],
       plugin: badgesPlugin,
     }),

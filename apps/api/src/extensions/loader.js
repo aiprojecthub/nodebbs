@@ -15,6 +15,7 @@
  *     ipxEnabled?: boolean,
  *     defaultExtensions?: string[],
  *     badgeColor?: string,
+ *     legacyDirs?: string[],     // 历史只读公开目录名（仅用于静态文件与 IPX 兼容放行，不开放新上传）
  *   }>,                          // 扩展/模块声明的上传分类（统一驱动上传校验、静态路由与后台筛选）
  *   dbSetupStatements?: Array<{ name: string, sql: string }>, // db-setup 初始化脚本执行的扩展/自定义索引 SQL
  *   permissions?: Array,         // 扩展自有权限点（Phase 2 接入）
@@ -104,6 +105,13 @@ export function collectStaticDirs(items = []) {
     for (const cat of categories) {
       if (cat?.name && cat.visibility !== 'private' && cat.ipxEnabled !== false) {
         dirs.add(cat.name);
+        if (Array.isArray(cat.legacyDirs)) {
+          for (const legacyDir of cat.legacyDirs) {
+            if (legacyDir && legacyDir !== 'attachments') {
+              dirs.add(legacyDir);
+            }
+          }
+        }
       }
     }
     const list = item?.staticDirs || [];
@@ -119,7 +127,7 @@ export function collectStaticDirs(items = []) {
 /**
  * 从扩展与模块清单中汇总上传分类定义（按 name 去重，后者可覆写前者）
  * @param {Array<object>} items
- * @returns {Array<{ name: string, label: string, visibility: 'public' | 'private', ipxEnabled: boolean, defaultExtensions?: string[], badgeColor?: string }>}
+ * @returns {Array<{ name: string, label: string, visibility: 'public' | 'private', ipxEnabled: boolean, defaultExtensions?: string[], badgeColor?: string, legacyDirs?: string[] }>}
  */
 export function collectUploadCategories(items = []) {
   const byName = new Map();
@@ -135,6 +143,9 @@ export function collectUploadCategories(items = []) {
         ipxEnabled: visibility === 'public' && cat.ipxEnabled !== false,
         ...(Array.isArray(cat.defaultExtensions) ? { defaultExtensions: cat.defaultExtensions } : {}),
         ...(cat.badgeColor ? { badgeColor: cat.badgeColor } : {}),
+        ...(Array.isArray(cat.legacyDirs) && cat.legacyDirs.length > 0
+          ? { legacyDirs: cat.legacyDirs }
+          : {}),
       });
     }
     // 兼容仅声明 staticDirs 的历史扩展

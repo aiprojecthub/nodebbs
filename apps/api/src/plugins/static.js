@@ -28,12 +28,35 @@ const ipx = createIPX({
 });
 
 const CORE_STATIC_TYPES = ['assets', 'avatars'];
+// 早期版本（v2 目录统一改为复数前）底座公开目录名，仅用于静态文件与 IPX 只读兼容，不开放新上传
+const CORE_LEGACY_STATIC_TYPES = ['common', 'site', 'avatar'];
 const ALWAYS_BLOCKED_DIRS = new Set(['.tmp', 'attachments']);
 const SANDBOX_CSP_EXTS = new Set(['.svg', '.html', '.htm', '.xhtml', '.xml', '.js', '.mjs']);
 const FORCE_ATTACHMENT_EXTS = new Set(['.html', '.htm', '.xhtml', '.xml']);
 
 function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 归一化并校验单个一级静态目录名（拒绝路径分隔符、空字节与 `.`/`..`）
+ * @param {unknown} dir
+ * @returns {string}
+ */
+function normalizeStaticDirName(dir) {
+  if (typeof dir !== 'string') return '';
+  const lower = dir.trim().toLowerCase();
+  if (
+    !lower
+    || lower === '.'
+    || lower === '..'
+    || lower.includes('/')
+    || lower.includes('\\')
+    || lower.includes('\0')
+  ) {
+    return '';
+  }
+  return lower;
 }
 
 /**
@@ -81,33 +104,53 @@ async function staticPlugin(fastify, options) {
   const uploadCategories = Array.isArray(options?.uploadCategories) ? options.uploadCategories : [];
   const extraTypes = Array.isArray(options?.staticTypes) ? options.staticTypes : [];
 
-  // 私有目录集合（全小写比较，防止大小写不敏感文件系统绕过）：永久拦截 .tmp、attachments 及所有 visibility === 'private' 分类
+  // 私有目录集合（全小写比较，防止大小写不敏感文件系统绕过）：永久拦截 .tmp、attachments 及所有 visibility === 'private' 分类（含其历史目录）
   const blockedDirs = new Set(ALWAYS_BLOCKED_DIRS);
   for (const cat of uploadCategories) {
     if (cat?.name && cat.visibility === 'private') {
-      blockedDirs.add(cat.name.toLowerCase());
-    }
-  }
-
-  // 公开静态目录白名单（Fail-Closed）：仅放行核心目录 + 已注册公开分类 + 非私有额外静态目录
-  const publicStaticDirs = new Set(CORE_STATIC_TYPES.map((t) => t.toLowerCase()));
-  // IPX 公开图片处理白名单：底座核心目录 + 已注册的公开且启用 IPX 的分类
-  const allowedSet = new Set(CORE_STATIC_TYPES.map((t) => t.toLowerCase()));
-  for (const cat of uploadCategories) {
-    if (cat?.name && cat.visibility !== 'private') {
-      const lower = cat.name.toLowerCase();
-      publicStaticDirs.add(lower);
-      if (cat.ipxEnabled !== false) {
-        allowedSet.add(lower);
+      const privateDirs = [
+        cat.name,
+        ...(Array.isArray(cat.legacyDirs) ? cat.legacyDirs : []),
+      ];
+      for (const dir of privateDirs) {
+        const lower = normalizeStaticDirName(dir);
+        if (lower) {
+          blockedDirs.add(lower);
+        }
       }
     }
   }
-  for (const t of extraTypes) {
-    const lower = typeof t === 'string' ? t.toLowerCase() : '';
-    if (lower && !blockedDirs.has(lower)) {
-      publicStaticDirs.add(lower);
+
+  // 公开静态目录白名单（Fail-Closed）：仅放行核心目录 + 历史只读兼容目录 + 已注册公开分类 + 非私有额外静态目录
+  const publicStaticDirs = new Set();
+  // IPX 公开图片处理白名单：底座核心目录 + 历史只读兼容目录 + 已注册的公开且启用 IPX 的分类
+  const allowedSet = new Set();
+
+  const allowPublicDir = (dir, ipxEnabled = true) => {
+    const lower = normalizeStaticDirName(dir);
+    if (!lower || blockedDirs.has(lower)) return;
+    publicStaticDirs.add(lower);
+    if (ipxEnabled) {
       allowedSet.add(lower);
     }
+  };
+
+  for (const dir of [...CORE_STATIC_TYPES, ...CORE_LEGACY_STATIC_TYPES]) {
+    allowPublicDir(dir, true);
+  }
+  for (const cat of uploadCategories) {
+    if (cat?.name && cat.visibility !== 'private') {
+      const ipxEnabled = cat.ipxEnabled !== false;
+      allowPublicDir(cat.name, ipxEnabled);
+      if (Array.isArray(cat.legacyDirs)) {
+        for (const legacyDir of cat.legacyDirs) {
+          allowPublicDir(legacyDir, ipxEnabled);
+        }
+      }
+    }
+  }
+  for (const dir of extraTypes) {
+    allowPublicDir(dir, true);
   }
   // 兜底确保私有目录永远不会出现在公开或 IPX 白名单中
   for (const dir of blockedDirs) {

@@ -137,6 +137,7 @@ wrappedForumModule.uploadCategories = [
     visibility: 'public',
     ipxEnabled: true,
     badgeColor: 'green',
+    legacyDirs: ['topic'],
   },
   {
     name: 'attachments',
