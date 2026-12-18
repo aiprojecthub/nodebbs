@@ -293,6 +293,10 @@ export async function getPostRewards(postId, options = {}) {
  */
 export async function getCreditRanking(options = {}) {
   const { limit = 50, type = 'balance' } = options;
+  const parsedLimit = Number.parseInt(limit, 10);
+  const safeLimit = Number.isFinite(parsedLimit) && parsedLimit > 0
+    ? Math.min(parsedLimit, 100)
+    : 50;
 
   try {
     const orderField = type === 'totalEarned' ? sysAccounts.totalEarned : sysAccounts.balance;
@@ -315,7 +319,7 @@ export async function getCreditRanking(options = {}) {
         ne(users.role, 'admin')
       ))
       .orderBy(desc(orderField))
-      .limit(limit);
+      .limit(safeLimit);
 
     return ranking;
   } catch (error) {

@@ -301,6 +301,13 @@ export default async function rewardsRoutes(fastify) {
     schema: {
       tags: ['rewards'],
       description: '获取积分排行榜',
+      querystring: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+          type: { type: 'string', enum: ['balance', 'totalEarned'], default: 'balance' },
+        },
+      },
     },
   }, async (request) => {
     const { limit = 50, type = 'balance' } = request.query;
