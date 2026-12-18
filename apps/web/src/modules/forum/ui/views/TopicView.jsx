@@ -2,6 +2,11 @@
 
 import { TopicProvider } from '@/modules/forum/contexts/TopicContext';
 import { AdSlot } from '@/extensions/ads/components';
+import { cn } from '@/lib/utils';
+import {
+  BIDIRECTIONAL_STICKY_CLASS,
+  useBidirectionalSticky,
+} from '@/hooks/useBidirectionalSticky';
 import TopicContent from '@/modules/forum/ui/components/topic/TopicContent';
 import ReplySection from '@/modules/forum/ui/components/topic/ReplySection';
 import TopicSidebar from '@/modules/forum/ui/components/topic/TopicSidebar';
@@ -25,6 +30,8 @@ export default function TopicView({
   initialRewardStats = {},
   initialIsRewardEnabled = false,
 }) {
+  const topicSidebarRef = useBidirectionalSticky();
+
   return (
     <TopicProvider
       initialTopic={initialTopic}
@@ -56,8 +63,15 @@ export default function TopicView({
           <AdSlot slotCode="topic_detail_bottom" className="mt-4 rounded-lg" />
         </div>
 
-        {/* 话题专属右侧栏（仅 xl+ 展示，与 TopicStickyBar 联动避让；预留 4px 负边距+内边距避免 overflow-y-auto 裁切 focus ring） */}
-        <aside data-nb="topic-sidebar" className="hidden xl:block w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-[calc(var(--header-offset)+var(--sticky-bar-offset,0px)-0.25rem)] max-h-[calc(100vh-var(--header-offset)-var(--sticky-bar-offset,0px)-1.25rem)] overflow-y-auto transition-[top] duration-200 space-y-4">
+        {/* 话题专属右侧栏（仅 xl+ 展示，双向粘性跟随并与 TopicStickyBar 联动避让） */}
+        <aside
+          ref={topicSidebarRef}
+          data-nb="topic-sidebar"
+          className={cn(
+            'hidden xl:block w-64 shrink-0 space-y-4',
+            BIDIRECTIONAL_STICKY_CLASS,
+          )}
+        >
           <AdSlot slotCode="topic_sidebar_top" />
           <TopicSidebar
             totalPosts={totalPosts}

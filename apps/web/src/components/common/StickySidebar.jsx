@@ -11,6 +11,10 @@ import {
   DrawerTitle,
 } from '@/components/ui/drawer';
 import { cn } from '@/lib/utils';
+import {
+  BIDIRECTIONAL_STICKY_CLASS,
+  useBidirectionalSticky,
+} from '@/hooks/useBidirectionalSticky';
 import { X } from 'lucide-react';
 
 /**
@@ -166,7 +170,7 @@ function useMediaQuery(query) {
 
 /**
  * 粘性侧边栏组件
- * 桌面端（≥1024px）渲染为可滚动的 sticky aside；
+ * 桌面端（≥1024px）渲染为双向粘性跟随的 sticky aside（无内部滚动条）；
  * 移动端（<1024px）自动注册到共享左侧 Drawer，由 Header 汉堡菜单统一触发。
  */
 export default function StickySidebar({
@@ -177,6 +181,7 @@ export default function StickySidebar({
 }) {
   const id = useId();
   const isDesktop = useMediaQuery('(min-width: 1024px)');
+  const desktopSidebarRef = useBidirectionalSticky({ enabled: isDesktop });
   const store = useSyncExternalStore(
     subscribeStore,
     getStoreSnapshot,
@@ -200,10 +205,8 @@ export default function StickySidebar({
   if (isDesktop) {
     return (
       <aside
-        className={cn(
-          'sticky top-[calc(var(--header-offset)+var(--sticky-bar-offset,0px))] max-h-[calc(100vh-var(--header-offset)-var(--sticky-bar-offset,0px)-1.5rem)] overflow-y-auto transition-[top] duration-200',
-          className
-        )}
+        ref={desktopSidebarRef}
+        className={cn(BIDIRECTIONAL_STICKY_CLASS, className)}
       >
         {children}
       </aside>

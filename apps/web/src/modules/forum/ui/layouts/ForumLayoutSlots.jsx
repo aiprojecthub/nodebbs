@@ -1,6 +1,10 @@
 'use client';
 
 import { useForumTheme } from '@/contexts/ThemeContext';
+import {
+  BIDIRECTIONAL_STICKY_CLASS,
+  useBidirectionalSticky,
+} from '@/hooks/useBidirectionalSticky';
 import { cn } from '@/lib/utils';
 
 /**
@@ -27,16 +31,21 @@ export function ForumPageFrame({ sidebar, children }) {
  */
 export function ForumRightSidebarSlot({ children, className }) {
   const { layout } = useForumTheme();
-  if (layout?.showRightSidebar === false) {
+  const visible = layout?.showRightSidebar !== false;
+  const sidebarRef = useBidirectionalSticky({ enabled: visible });
+
+  if (!visible) {
     return null;
   }
 
   return (
     <aside
+      ref={sidebarRef}
       data-nb="right-sidebar"
       className={cn(
-        'hidden xl:flex flex-col w-[calc(16rem+0.5rem)] -mx-1 px-1 -mt-1 pt-1 pb-1 shrink-0 sticky top-[calc(var(--header-offset)-0.25rem)] max-h-[calc(100vh-var(--header-offset)-1.25rem)] overflow-y-auto gap-4',
-        className
+        'hidden xl:flex flex-col w-64 shrink-0 gap-4',
+        BIDIRECTIONAL_STICKY_CLASS,
+        className,
       )}
     >
       {children}
