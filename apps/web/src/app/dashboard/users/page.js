@@ -11,7 +11,7 @@ import Time from '@/components/common/Time';
 import { UserRoleBadges } from './components/UserRoleBadges';
 import { UserFormDialog } from './components/UserFormDialog';
 import { RoleEditDialog } from './components/RoleEditDialog';
-import { BanUserDialog } from './components/BanUserDialog';
+import { BanUserDialog } from '@/components/user/BanUserDialog';
 import { usePermission } from '@/hooks/usePermission';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useUserManagement } from '@/hooks/dashboard/useUserManagement';

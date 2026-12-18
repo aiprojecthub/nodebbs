@@ -2,20 +2,24 @@
 
 import { useMemo, useEffect, useState } from 'react';
 import Link from '@/components/common/Link';
-import { MapPin, Settings } from 'lucide-react';
+import { Ban, MapPin, Settings, ShieldCheck } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import Time from '@/components/common/Time';
 import UserAvatar from '@/components/user/UserAvatar';
 import { UserRoleBadge, UserBadgesList } from '@/components/user/UserIdentityBadges';
 import SendMessageButton from '@/components/user/SendMessageButton';
 import UserMoreMenu from '@/components/user/UserMoreMenu';
+import { BanUserDialog, UnbanUserDialog } from '@/components/user/BanUserDialog';
 import { useAuth } from '@/contexts/AuthContext';
+import { useUserProfileModeration } from '@/hooks/user/useUserProfileModeration';
 import { blockedUsersApi } from '@/lib/api';
 
 /**
  * 用户主页身份头部（整宽 hero）
  * - 查看本人主页时展示「编辑资料」快捷入口
  * - 查看他人主页时合并一次 blockedUsersApi.check，避免 SendMessageButton 与 UserMoreMenu 重复请求
+ * - 所有访客可见「已封禁」徽章；拥有 dashboard.users 权限的管理员可见封禁详情与快捷解封/封禁操作
  */
 export default function UserProfileHeader({ user }) {
   const { user: currentUser, isAuthenticated } = useAuth();
@@ -26,6 +30,19 @@ export default function UserProfileHeader({ user }) {
     isBlocked: false,
     blockedByMe: false,
   });
+
+  const {
+    banState,
+    canManageTarget,
+    showBanDetails,
+    isCurrentUserBanned,
+    banDialogOpen,
+    setBanDialogOpen,
+    unbanDialogOpen,
+    setUnbanDialogOpen,
+    handleBanned,
+    handleUnbanned,
+  } = useUserProfileModeration({ user, isSelf });
 
   useEffect(() => {
     if (!isAuthenticated || !currentUser || isSelf || !user?.id) {
@@ -85,6 +102,12 @@ export default function UserProfileHeader({ user }) {
                   {user.name || user.username}
                 </h1>
                 <UserRoleBadge user={user} max={Infinity} />
+                {banState.isBanned && (
+                  <Badge variant="destructive">
+                    <Ban className="h-3 w-3" />
+                    已封禁
+                  </Badge>
+                )}
               </div>
               <p className="text-sm text-muted-foreground">@{user.username}</p>
             </div>
@@ -116,6 +139,10 @@ export default function UserProfileHeader({ user }) {
                     username={user.name || user.username}
                     className="shrink-0 text-muted-foreground hover:text-foreground"
                     externalBlockStatus={blockStatus}
+                    isTargetBanned={banState.isBanned}
+                    canManage={canManageTarget}
+                    onBanClick={() => setBanDialogOpen(true)}
+                    onUnbanClick={() => setUnbanDialogOpen(true)}
                     onBlockChange={(blockedByMe) =>
                       setBlockStatus((prev) => ({
                         ...prev,
@@ -128,6 +155,37 @@ export default function UserProfileHeader({ user }) {
               )}
             </div>
           </div>
+
+          {/* 管理员可见的封禁详情条（带快捷解封入口） */}
+          {showBanDetails && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-left text-xs text-destructive">
+              <div className="flex items-start gap-2 min-w-0">
+                <Ban className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span className="wrap-break-word">
+                  {banState.bannedUntil ? (
+                    <>
+                      封禁至 <Time date={banState.bannedUntil} format="YYYY-MM-DD HH:mm" />
+                    </>
+                  ) : (
+                    '永久封禁'
+                  )}
+                  {banState.bannedReason ? ` · 原因：${banState.bannedReason}` : null}
+                </span>
+              </div>
+              {canManageTarget && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={isCurrentUserBanned}
+                  onClick={() => setUnbanDialogOpen(true)}
+                  className="shrink-0 border-destructive/30 bg-background text-destructive hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  解除封禁
+                </Button>
+              )}
+            </div>
+          )}
 
           {/* 勋章 */}
           {badges.length > 0 && (
@@ -167,6 +225,23 @@ export default function UserProfileHeader({ user }) {
           )}
         </div>
       </div>
+
+      {canManageTarget && (
+        <>
+          <BanUserDialog
+            open={banDialogOpen}
+            onOpenChange={setBanDialogOpen}
+            user={user}
+            onBanned={handleBanned}
+          />
+          <UnbanUserDialog
+            open={unbanDialogOpen}
+            onOpenChange={setUnbanDialogOpen}
+            user={user}
+            onUnbanned={handleUnbanned}
+          />
+        </>
+      )}
     </header>
   );
 }

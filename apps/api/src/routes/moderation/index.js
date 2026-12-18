@@ -2,6 +2,33 @@ import db from '../../db/index.js';
 import { reports, users, systemSettings } from '../../db/schema.js';
 import { eq, desc, and, like, count } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import {
+  USER_MANAGE_DENY_CODES,
+  isUserEffectivelyBanned,
+  checkCanManageUser,
+} from '../../services/user/index.js';
+
+const MANAGE_USER_ERRORS = {
+  ban: {
+    [USER_MANAGE_DENY_CODES.SELF]: '不能封禁自己',
+    [USER_MANAGE_DENY_CODES.FOUNDER]: '不能封禁第一个管理员（创始人）',
+    [USER_MANAGE_DENY_CODES.ADMIN_REQUIRES_FOUNDER]: '只有第一个管理员可以封禁其他管理员',
+  },
+  unban: {
+    [USER_MANAGE_DENY_CODES.SELF]: '不能解封自己',
+    [USER_MANAGE_DENY_CODES.FOUNDER]: '不能操作第一个管理员（创始人）',
+    [USER_MANAGE_DENY_CODES.ADMIN_REQUIRES_FOUNDER]: '只有第一个管理员可以解封其他管理员',
+  },
+  change_role: {
+    [USER_MANAGE_DENY_CODES.SELF]: '不能修改自己的角色',
+    [USER_MANAGE_DENY_CODES.FOUNDER]: '不能修改第一个管理员（创始人）的角色',
+    [USER_MANAGE_DENY_CODES.ADMIN_REQUIRES_FOUNDER]: '只有第一个管理员可以修改其他管理员的角色',
+  },
+};
+
+function getManageUserError(action, code) {
+  return MANAGE_USER_ERRORS[action]?.[code] || '无权执行此操作';
+}
 
 // 生成举报通知消息
 function getReportNotificationMessage(label, action) {
@@ -23,7 +50,9 @@ export default async function moderationRoutes(fastify, options) {
       label: '用户',
       async exists(targetId) {
         const [user] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
-        return user && !user.isBanned ? { exists: true, name: user.username } : { exists: false };
+        return user && !isUserEffectivelyBanned(user)
+          ? { exists: true, name: user.username }
+          : { exists: false };
       },
       async getDetail(targetId) {
         const [user] = await db
@@ -350,23 +379,9 @@ export default async function moderationRoutes(fastify, options) {
       return reply.code(404).send({ error: '用户不存在' });
     }
 
-    if (user.role === 'admin') {
-      // 检查是否是第一个管理员
-      const [firstAdmin] = await db
-        .select()
-        .from(users)
-        .where(eq(users.role, 'admin'))
-        .orderBy(users.createdAt)
-        .limit(1);
-
-      if (firstAdmin && firstAdmin.id === user.id) {
-        return reply.code(403).send({ error: '不能封禁第一个管理员（创始人）' });
-      }
-
-      // 非第一个管理员，检查当前用户是否是第一个管理员
-      if (request.user.id !== firstAdmin.id) {
-        return reply.code(403).send({ error: '只有第一个管理员可以封禁其他管理员' });
-      }
+    const manageCheck = await checkCanManageUser(request.user.id, user);
+    if (!manageCheck.allowed) {
+      return reply.code(403).send({ error: getManageUserError('ban', manageCheck.code) });
     }
 
     // 计算封禁到期时间
@@ -438,6 +453,11 @@ export default async function moderationRoutes(fastify, options) {
 
     if (!user) {
       return reply.code(404).send({ error: '用户不存在' });
+    }
+
+    const manageCheck = await checkCanManageUser(request.user.id, user);
+    if (!manageCheck.allowed) {
+      return reply.code(403).send({ error: getManageUserError('unban', manageCheck.code) });
     }
 
     const [updated] = await db
@@ -566,22 +586,9 @@ export default async function moderationRoutes(fastify, options) {
       return reply.code(404).send({ error: '用户不存在' });
     }
 
-    // 获取第一个管理员（创始人）
-    const [firstAdmin] = await db
-      .select()
-      .from(users)
-      .where(eq(users.role, 'admin'))
-      .orderBy(users.createdAt)
-      .limit(1);
-
-    // 如果要修改的用户是第一个管理员
-    if (user.role === 'admin' && firstAdmin && firstAdmin.id === user.id) {
-      return reply.code(403).send({ error: '不能修改第一个管理员（创始人）的角色' });
-    }
-
-    // 如果要修改其他管理员的角色，检查当前用户是否是第一个管理员
-    if (user.role === 'admin' && request.user.id !== firstAdmin?.id) {
-      return reply.code(403).send({ error: '只有第一个管理员可以修改其他管理员的角色' });
+    const manageCheck = await checkCanManageUser(request.user.id, user);
+    if (!manageCheck.allowed) {
+      return reply.code(403).send({ error: getManageUserError('change_role', manageCheck.code) });
     }
 
     const [updated] = await db

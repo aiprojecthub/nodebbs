@@ -10,3 +10,11 @@ export {
 } from './username.js';
 export { userEnricher } from './enricher.js';
 export { REGISTRATION_MODES, checkAutoRegistrationAllowed } from './registration.js';
+export {
+  USER_MANAGE_DENY_CODES,
+  isUserEffectivelyBanned,
+  hasActiveAdminRole,
+  getFounderId,
+  evaluateCanManageUser,
+  checkCanManageUser,
+} from './moderation.js';

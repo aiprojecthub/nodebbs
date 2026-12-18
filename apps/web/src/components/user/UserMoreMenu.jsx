@@ -11,13 +11,13 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { FormDialog } from '@/components/common/FormDialog';
 import ReportDialog from '@/components/common/ReportDialog';
-import { MoreHorizontal, Shield, ShieldOff, Flag } from 'lucide-react';
+import { MoreHorizontal, Shield, ShieldOff, Flag, Ban, ShieldCheck } from 'lucide-react';
 import { blockedUsersApi } from '@/lib/api';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 
 /**
- * 用户主页次要操作菜单 — 拉黑 / 举报
+ * 用户主页次要操作菜单 — 拉黑 / 举报 / 管理员封禁与解封
  * 以 ... 图标触发下拉菜单, 相比平铺按钮更节省空间
  */
 export default function UserMoreMenu({
@@ -26,6 +26,10 @@ export default function UserMoreMenu({
   className,
   externalBlockStatus = null,
   onBlockChange,
+  isTargetBanned = false,
+  canManage = false,
+  onBanClick,
+  onUnbanClick,
 }) {
   const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
   const [isBlocked, setIsBlocked] = useState(false);
@@ -33,6 +37,10 @@ export default function UserMoreMenu({
   const [showBlockDialog, setShowBlockDialog] = useState(false);
   const [showUnblockDialog, setShowUnblockDialog] = useState(false);
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
+
+  const showManageAction = Boolean(
+    canManage && (isTargetBanned ? onUnbanClick : onBanClick)
+  );
 
   useEffect(() => {
     if (externalBlockStatus) {
@@ -109,45 +117,65 @@ export default function UserMoreMenu({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            variant='ghost'
-            size='icon'
-            aria-label='更多操作'
+            variant="ghost"
+            size="icon"
+            aria-label="更多操作"
             className={className}
             disabled={isBanned}
             title={isBanned ? '账号已被封禁，无法进行此类操作' : undefined}
           >
-            <MoreHorizontal className='h-4 w-4' />
+            <MoreHorizontal className="h-4 w-4" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align='end' className='w-40'>
+        <DropdownMenuContent align="end" className="w-40">
           <DropdownMenuItem onClick={handleBlockClick}>
             {isBlocked ? (
               <>
-                <ShieldOff className='h-4 w-4' />
+                <ShieldOff className="h-4 w-4" />
                 取消拉黑
               </>
             ) : (
               <>
-                <Shield className='h-4 w-4' />
+                <Shield className="h-4 w-4" />
                 拉黑用户
               </>
             )}
           </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={handleReportClick}>
-            <Flag className='h-4 w-4' />
-            举报用户
-          </DropdownMenuItem>
+          {!isTargetBanned && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={handleReportClick}>
+                <Flag className="h-4 w-4" />
+                举报用户
+              </DropdownMenuItem>
+            </>
+          )}
+          {showManageAction && (
+            <>
+              <DropdownMenuSeparator />
+              {isTargetBanned ? (
+                <DropdownMenuItem onClick={onUnbanClick}>
+                  <ShieldCheck className="h-4 w-4" />
+                  解封用户
+                </DropdownMenuItem>
+              ) : (
+                <DropdownMenuItem variant="destructive" onClick={onBanClick}>
+                  <Ban className="h-4 w-4" />
+                  封禁用户
+                </DropdownMenuItem>
+              )}
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
       <FormDialog
         open={showBlockDialog}
         onOpenChange={setShowBlockDialog}
-        title='确认拉黑用户？'
+        title="确认拉黑用户？"
         description={`拉黑 ${username} 后，你们将无法互相发送站内信，对方将无法查看你的动态。你可以随时取消拉黑。`}
-        submitText='确认拉黑'
-        submitClassName='bg-destructive hover:bg-destructive/90'
+        submitText="确认拉黑"
+        submitClassName="bg-destructive text-white hover:bg-destructive/90"
         onSubmit={handleBlock}
         loading={loading}
       />
@@ -155,20 +183,22 @@ export default function UserMoreMenu({
       <FormDialog
         open={showUnblockDialog}
         onOpenChange={setShowUnblockDialog}
-        title='取消拉黑？'
+        title="取消拉黑？"
         description={`取消拉黑 ${username} 后，你们将可以正常互动。`}
-        submitText='确认取消'
+        submitText="确认取消"
         onSubmit={handleUnblock}
         loading={loading}
       />
 
-      <ReportDialog
-        open={reportDialogOpen}
-        onOpenChange={setReportDialogOpen}
-        reportType='user'
-        targetId={userId}
-        targetTitle={username}
-      />
+      {!isTargetBanned && (
+        <ReportDialog
+          open={reportDialogOpen}
+          onOpenChange={setReportDialogOpen}
+          reportType="user"
+          targetId={userId}
+          targetTitle={username}
+        />
+      )}
     </>
   );
 }

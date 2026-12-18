@@ -8,6 +8,11 @@ import {
   validateRegistrationUsername,
   finalizeRegistrationUsername,
   getUserUniqueConflictMessage,
+  USER_MANAGE_DENY_CODES,
+  isUserEffectivelyBanned,
+  getFounderId,
+  evaluateCanManageUser,
+  checkCanManageUser,
 } from '../../services/user/index.js';
 import { validateUsername, parseReservedUsernames } from '../../utils/validateUsername.js';
 import { normalizeEmail, normalizeUsername, normalizePhone, isPhoneNumber, isEmailAddress } from '../../utils/normalization.js';
@@ -15,6 +20,28 @@ import { VerificationCodeType } from '../../constants/verificationCode.js';
 import { verifyCode, deleteVerificationCode } from '../../services/verificationService.js';
 
 import { EVENTS } from '../../constants/events.js';
+
+const MANAGE_USER_ERRORS = {
+  update: {
+    [USER_MANAGE_DENY_CODES.SELF]: '不能通过管理接口修改自己的账号，请使用个人设置',
+    [USER_MANAGE_DENY_CODES.FOUNDER]: '不能修改创始人账号',
+    [USER_MANAGE_DENY_CODES.ADMIN_REQUIRES_FOUNDER]: '只有创始人可以修改其他管理员账号',
+  },
+  delete: {
+    [USER_MANAGE_DENY_CODES.SELF]: '不能通过管理接口删除自己的账号',
+    [USER_MANAGE_DENY_CODES.FOUNDER]: '不能删除创始人账号',
+    [USER_MANAGE_DENY_CODES.ADMIN_REQUIRES_FOUNDER]: '只有创始人可以删除其他管理员账号',
+  },
+  update_roles: {
+    [USER_MANAGE_DENY_CODES.SELF]: '不能修改自己的角色',
+    [USER_MANAGE_DENY_CODES.FOUNDER]: '不能修改创始人的角色',
+    [USER_MANAGE_DENY_CODES.ADMIN_REQUIRES_FOUNDER]: '只有创始人可以修改其他管理员的角色',
+  },
+};
+
+function getManageUserError(action, code) {
+  return MANAGE_USER_ERRORS[action]?.[code] || '无权执行此操作';
+}
 
 export default async function userRoutes(fastify, options) {
   const { permission } = fastify;
@@ -229,16 +256,8 @@ export default async function userRoutes(fastify, options) {
     const [{ count: total }] = await countQuery;
 
     // 获取创始人（第一个管理员）ID
-    const [firstAdmin] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.role, 'admin'))
-      .orderBy(users.id)
-      .limit(1);
-    
-    const founderId = firstAdmin?.id;
+    const founderId = await getFounderId();
     const currentUserId = request.user.id;
-    const isCurrentUserFounder = currentUserId === founderId;
 
     // 批量获取 OAuth 账号信息
     let accountsMap = {};
@@ -261,6 +280,7 @@ export default async function userRoutes(fastify, options) {
       });
 
       // 批量获取用户角色（从 user_roles 表）
+      const now = new Date();
       const allUserRoles = await db
         .select({
           userId: userRoles.userId,
@@ -270,12 +290,16 @@ export default async function userRoutes(fastify, options) {
           roleColor: roles.color,
           roleIcon: roles.icon,
           rolePriority: roles.priority,
+          expiresAt: userRoles.expiresAt,
         })
         .from(userRoles)
         .innerJoin(roles, eq(userRoles.roleId, roles.id))
         .where(inArray(userRoles.userId, userIds));
 
       allUserRoles.forEach(ur => {
+        if (ur.expiresAt && new Date(ur.expiresAt) <= now) {
+          return;
+        }
         if (!userRolesMap[ur.userId]) {
           userRolesMap[ur.userId] = [];
         }
@@ -297,26 +321,20 @@ export default async function userRoutes(fastify, options) {
 
     // 添加权限标识
     const enrichedItems = usersList.map(user => {
-      const isFounder = user.id === founderId;
-      
-      // 计算管理权限
-      let canManage = true;
-      
-      // 1. 任何人不能管理自己（通过列表操作），应使用个人设置
-      if (user.id === currentUserId) canManage = false;
-      
-      // 2. 只有创始人可以管理其他管理员
-      if (user.role === 'admin' && !isCurrentUserFounder) canManage = false;
-      
-      // 3. 任何人不能管理创始人
-      if (isFounder) canManage = false;
+      const rolesForUser = userRolesMap[user.id] || [];
+      const isFounder = Boolean(founderId && user.id === founderId);
+      const isTargetAdmin = rolesForUser.some(r => r.slug === 'admin');
+      const { allowed: canManage } = evaluateCanManageUser(currentUserId, user, {
+        founderId,
+        isTargetAdmin,
+      });
 
       return {
         ...user,
         isFounder,
         canManage,
         oauthProviders: accountsMap[user.id] || [],
-        userRoles: userRolesMap[user.id] || [],
+        userRoles: rolesForUser,
       };
     });
 
@@ -351,6 +369,10 @@ export default async function userRoutes(fastify, options) {
             bio: { type: 'string' },
             avatar: { type: 'string' },
             role: { type: 'string' },
+            isBanned: { type: 'boolean' },
+            bannedUntil: { type: ['string', 'null'] },
+            bannedReason: { type: ['string', 'null'] },
+            canManage: { type: 'boolean' },
             createdAt: { type: 'string' },
             messagePermission: { type: 'string' },
             contentVisibility: { type: 'string' },
@@ -423,13 +445,28 @@ export default async function userRoutes(fastify, options) {
     // 基础资料（身份/头像/统计）对所有人可见，便于前端统一展示「侧栏 + 友好提示」；
     // 话题/回复内容由 /topics、/posts 接口按 contentVisibility 各自拦截（私密/需登录时返回空）。
 
+    // 临时封禁到期视为未封禁（避免已过期但尚未触发登录自动解封时误展示封禁态）
+    const isEffectivelyBanned = isUserEffectivelyBanned(user);
+
     // 如果用户被封禁且访问者没有管理权限，隐藏头像
-    if (user.isBanned && !canManageUsers) {
+    if (isEffectivelyBanned && !canManageUsers) {
       user.avatar = null;
+    }
+
+    // 计算当前访问者是否可以管理该用户（与封禁接口的创始人/管理员层级规则一致）
+    let canManage;
+    if (canManageUsers && request.user) {
+      const manageCheck = await checkCanManageUser(request.user.id, user);
+      canManage = manageCheck.allowed;
     }
 
     const userView = {
       ...user,
+      isBanned: isEffectivelyBanned,
+      // 封禁到期时间与原因仅对有用户管理权限的访问者返回
+      bannedUntil: canManageUsers && isEffectivelyBanned ? user.bannedUntil : undefined,
+      bannedReason: canManageUsers && isEffectivelyBanned ? user.bannedReason : undefined,
+      canManage,
     };
 
     // 补充用户对象信息（勋章、头像框等）及主页聚合统计（如论坛 topicCount/postCount、社交 followerCount/followingCount/isFollowing）
@@ -1371,10 +1408,9 @@ export default async function userRoutes(fastify, options) {
       return reply.code(404).send({ error: '用户不存在' });
     }
 
-    // 禁止修改第一个管理员（创始人）
-    const [firstAdmin] = await db.select().from(users).where(eq(users.role, 'admin')).orderBy(users.id).limit(1);
-    if (targetUser.id === firstAdmin.id) {
-      return reply.code(403).send({ error: '不能修改创始人账号' });
+    const manageCheck = await checkCanManageUser(request.user.id, targetUser);
+    if (!manageCheck.allowed) {
+      return reply.code(403).send({ error: getManageUserError('update', manageCheck.code) });
     }
 
     const updates = {};
@@ -1473,10 +1509,9 @@ export default async function userRoutes(fastify, options) {
       return reply.code(404).send({ error: '用户不存在' });
     }
 
-    // 禁止删除第一个管理员（创始人）
-    const [firstAdmin] = await db.select().from(users).where(eq(users.role, 'admin')).orderBy(users.id).limit(1);
-    if (targetUser.id === firstAdmin.id) {
-      return reply.code(403).send({ error: '不能删除创始人账号' });
+    const manageCheck = await checkCanManageUser(request.user.id, targetUser);
+    if (!manageCheck.allowed) {
+      return reply.code(403).send({ error: getManageUserError('delete', manageCheck.code) });
     }
 
     if (permanent) {
@@ -1569,10 +1604,9 @@ export default async function userRoutes(fastify, options) {
       return reply.code(404).send({ error: '用户不存在' });
     }
 
-    // 禁止修改第一个管理员（创始人）
-    const [firstAdmin] = await db.select().from(users).where(eq(users.role, 'admin')).orderBy(users.id).limit(1);
-    if (targetUser.id === firstAdmin.id) {
-      return reply.code(403).send({ error: '不能修改创始人的角色' });
+    const manageCheck = await checkCanManageUser(request.user.id, targetUser);
+    if (!manageCheck.allowed) {
+      return reply.code(403).send({ error: getManageUserError('update_roles', manageCheck.code) });
     }
 
     // 校验所有 roleId 是否存在
@@ -1613,6 +1647,13 @@ export default async function userRoutes(fastify, options) {
       .innerJoin(roles, eq(userRoles.roleId, roles.id))
       .where(eq(userRoles.userId, userId))
       .orderBy(desc(roles.priority));
+
+    // 同步更新 users.role 兼容字段，避免 RBAC 管理员与旧字段失步
+    const hasAdminRole = updatedRoles.some((r) => r.slug === 'admin');
+    await db
+      .update(users)
+      .set({ role: hasAdminRole ? 'admin' : 'user' })
+      .where(eq(users.id, userId));
 
     // 清除用户缓存
     await fastify.clearUserCache(userId);
