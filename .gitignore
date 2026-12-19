@@ -40,6 +40,10 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# Backups
+backups/
+backup_*
+
 # Misc
 .DS_Store
 *.pem
