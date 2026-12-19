@@ -1,6 +1,6 @@
 {
   "name": "nodebbs-api",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "description": "This project was bootstrapped with Fastify-CLI.",
   "type": "module",
   "main": "app.js",
