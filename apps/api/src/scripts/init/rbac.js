@@ -5,7 +5,7 @@
  * 所有配置从 config/rbac.js 导入，确保单一数据源
  */
 
-import { eq, and, notInArray } from 'drizzle-orm';
+import { eq, and, inArray, notInArray } from 'drizzle-orm';
 import {
   roles,
   permissions,
@@ -18,6 +18,7 @@ import {
   SYSTEM_PERMISSIONS,
   ROLE_PERMISSION_MAP,
   ROLE_PERMISSION_CONDITIONS,
+  ALLOWED_ROLES_PERMISSIONS,
   validateRbacConfig,
 } from '../../config/rbac.js';
 import { BaseSeeder } from './base.js';
@@ -161,18 +162,38 @@ export class RBACSeeder extends BaseSeeder {
         if (pid) targetPermissionIds.add(pid);
       }
 
-      // 2. 获取现有权限关联
+      // 2. 获取现有权限关联（含权限 slug，便于识别违反白名单的历史绑定）
       const existingRolePermissions = await db
-        .select()
+        .select({
+          id: rolePermissions.id,
+          permissionId: rolePermissions.permissionId,
+          slug: permissions.slug,
+        })
         .from(rolePermissions)
+        .innerJoin(permissions, eq(rolePermissions.permissionId, permissions.id))
         .where(eq(rolePermissions.roleId, roleId));
 
-      // 3. 找出废弃的关联 ID
+      // 2.5 按白名单与默认配置一次遍历分区：清理非白名单残留绑定，保留白名单内的运行时配置
+      const allowedSlugs = ALLOWED_ROLES_PERMISSIONS[roleSlug];
+      const allowedSet = Array.isArray(allowedSlugs) ? new Set(allowedSlugs) : null;
+      const disallowedRows = [];
       const toDeleteIds = [];
+
       for (const rp of existingRolePermissions) {
-        if (!targetPermissionIds.has(rp.permissionId)) {
+        if (allowedSet && !allowedSet.has(rp.slug)) {
+          disallowedRows.push(rp);
+        } else if (!targetPermissionIds.has(rp.permissionId)) {
           toDeleteIds.push(rp.id);
         }
+      }
+
+      if (disallowedRows.length > 0) {
+        await db
+          .delete(rolePermissions)
+          .where(inArray(rolePermissions.id, disallowedRows.map((rp) => rp.id)));
+        this.logger.info(
+          `  - [${roleSlug}] 已清理 ${disallowedRows.length} 个非白名单权限绑定: ${disallowedRows.map((rp) => rp.slug).join(', ')}`,
+        );
       }
 
       // 4. 执行删除 (修改为：仅记录日志，不执行删除，以保留运行时更改)

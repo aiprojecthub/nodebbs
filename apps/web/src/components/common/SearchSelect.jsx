@@ -45,6 +45,9 @@ export function SearchSelect({
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const listRef = useRef(null);
+  const anchorRef = useRef(null);
+  const inputRef = useRef(null);
+  const searchingRef = useRef(false);
 
   // 执行搜索
   const executeSearch = useCallback(async (query) => {
@@ -55,6 +58,7 @@ export function SearchSelect({
       return;
     }
 
+    searchingRef.current = true;
     setSearching(true);
     try {
       const results = await searchFn(query);
@@ -66,6 +70,7 @@ export function SearchSelect({
       console.error('搜索失败:', error);
       setSearchResults([]);
     } finally {
+      searchingRef.current = false;
       setSearching(false);
     }
   }, [searchFn]);
@@ -93,7 +98,19 @@ export function SearchSelect({
 
   // 手动搜索
   const handleManualSearch = () => {
-    executeSearch(searchQuery);
+    if (searchingRef.current) return;
+    // 读取最新输入值（兼容中文 IME 失焦刚上屏的文本），并将焦点归位到输入框，
+    // 避免外层 Dialog 的 FocusScope 在 DOM 变更时把焦点拉回容器导致 Popover 立刻关闭
+    const latestQuery = inputRef.current?.value ?? searchQuery;
+    inputRef.current?.focus();
+    executeSearch(latestQuery);
+  };
+
+  // 点击或聚焦输入框/搜索按钮区域时不关闭 Popover
+  const handlePopoverOutside = (e) => {
+    if (anchorRef.current?.contains(e.target)) {
+      e.preventDefault();
+    }
   };
 
   // 选中项
@@ -112,9 +129,13 @@ export function SearchSelect({
 
   // 键盘事件处理
   const handleKeyDown = (e) => {
+    // 忽略中文等输入法组合期间的按键（如回车确认候选词）
+    if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+
     if (!open || searchResults.length === 0) {
-      // 手动模式：Ente r触发搜索
+      // 手动模式：Enter 触发搜索
       if (!autoSearch && e.key === 'Enter') {
+        e.preventDefault();
         handleManualSearch();
       }
       return;
@@ -150,6 +171,7 @@ export function SearchSelect({
   // 默认渲染搜索结果项
   const defaultRenderItem = (item, transformed, onSelect, isHighlighted) => (
     <button
+      type="button"
       key={transformed.id}
       className={cn(
         "w-full p-3 text-left transition-colors cursor-pointer",
@@ -170,6 +192,7 @@ export function SearchSelect({
     <div className="flex items-center justify-between h-9 px-3 border rounded-md bg-muted">
       <span className="text-sm font-medium truncate">{transformed.label}</span>
       <Button
+        type="button"
         variant="ghost"
         size="sm"
         className="h-6 px-2 text-xs shrink-0"
@@ -193,7 +216,7 @@ export function SearchSelect({
         // 搜索输入状态
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverAnchor asChild>
-            <div className="flex gap-2">
+            <div ref={anchorRef} className="flex gap-2">
               {autoSearch ? (
                 // 自动搜索模式：带图标的输入框
                 <div className="relative flex-1">
@@ -213,12 +236,18 @@ export function SearchSelect({
                 // 手动搜索模式：输入框 + 搜索按钮
                 <>
                   <Input
+                    ref={inputRef}
                     placeholder={placeholder}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     onKeyDown={handleKeyDown}
                   />
-                  <Button onClick={handleManualSearch} disabled={searching}>
+                  <Button
+                    type="button"
+                    onClick={handleManualSearch}
+                    aria-disabled={searching}
+                    className={cn(searching && 'pointer-events-none opacity-50')}
+                  >
                     {searching ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
@@ -234,6 +263,8 @@ export function SearchSelect({
             className="p-0 w-72 max-w-[calc(100vw-2rem)]" 
             align="start"
             onOpenAutoFocus={(e) => e.preventDefault()}
+            onPointerDownOutside={handlePopoverOutside}
+            onFocusOutside={handlePopoverOutside}
             onWheel={(e) => e.stopPropagation()}
           >
             {searchResults.length > 0 ? (

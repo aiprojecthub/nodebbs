@@ -71,6 +71,7 @@ export function RolesTab() {
   });
 
   const [rolePermissions, setRolePermissions] = useState([]); // [{ permissionId, conditions }]
+  const [legacyDisallowedPerms, setLegacyDisallowedPerms] = useState([]); // 打开弹窗时检测到的已下线或不允许授予的历史权限
 
   useEffect(() => {
     fetchData();
@@ -144,14 +145,42 @@ export function RolesTab() {
     setShowRoleDialog(true);
   };
 
+  // 判定某条权限在当前配置下是否可分配给目标角色（弹窗渲染、加载与保存共用同一规则）
+  const isPermissionAssignable = (perm, role) => {
+    if (!perm) return false;
+    if (moduleOptions.length > 0 && !moduleOptions.some((m) => m.value === perm.module)) {
+      return false;
+    }
+    const allowed = role?.slug ? allowedRolePermissions[role.slug] : null;
+    if (Array.isArray(allowed) && !allowed.includes(perm.slug)) {
+      return false;
+    }
+    return true;
+  };
+
   const openPermissionDialog = async (role) => {
     setSelectedRole(role);
+    setLegacyDisallowedPerms([]);
     try {
       const perms = await rbacApi.admin.getRolePermissions(role.id);
+      const validPerms = [];
+      const hiddenLegacyPerms = [];
 
-      // 转换为 { permissionId, conditions } 格式
-      setRolePermissions(perms.map(p => ({
+      for (const p of perms) {
+        if (isPermissionAssignable(p, role)) {
+          validPerms.push(p);
+        } else {
+          hiddenLegacyPerms.push(p);
+        }
+      }
+
+      setLegacyDisallowedPerms(hiddenLegacyPerms);
+
+      // 转换为 { permissionId, module, slug, conditions } 格式，避免保存时依赖可能陈旧的权限目录
+      setRolePermissions(validPerms.map((p) => ({
         permissionId: p.id,
+        module: p.module,
+        slug: p.slug,
         conditions: typeof p.conditions === 'string' ? JSON.parse(p.conditions) : (p.conditions || null),
       })));
     } catch (err) {
@@ -214,14 +243,16 @@ export function RolesTab() {
   const handleSavePermissions = async () => {
     setSubmitting(true);
     try {
-      await rbacApi.admin.setRolePermissions(
-        selectedRole.id,
-        rolePermissions.map(rp => ({
+      const payload = rolePermissions
+        .filter((rp) => isPermissionAssignable(rp, selectedRole))
+        .map((rp) => ({
           permissionId: rp.permissionId,
           conditions: rp.conditions,
-        }))
-      );
+        }));
+
+      await rbacApi.admin.setRolePermissions(selectedRole.id, payload);
       toast.success('权限已更新');
+      setLegacyDisallowedPerms([]);
       setShowPermissionDialog(false);
     } catch (err) {
       console.error('保存权限失败:', err);
@@ -231,13 +262,13 @@ export function RolesTab() {
     }
   };
 
-  const togglePermission = (permId) => {
-    setRolePermissions(prev => {
-      const existing = prev.find(rp => rp.permissionId === permId);
+  const togglePermission = (perm) => {
+    setRolePermissions((prev) => {
+      const existing = prev.find((rp) => rp.permissionId === perm.id);
       if (existing) {
-        return prev.filter(rp => rp.permissionId !== permId);
+        return prev.filter((rp) => rp.permissionId !== perm.id);
       }
-      return [...prev, { permissionId: permId, conditions: null }];
+      return [...prev, { permissionId: perm.id, module: perm.module, slug: perm.slug, conditions: null }];
     });
   };
 
@@ -533,14 +564,16 @@ export function RolesTab() {
         maxWidth="sm:max-w-3xl"
       >
         <div className="space-y-4 py-4">
+          {legacyDisallowedPerms.length > 0 && (
+            <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-400">
+              检测到该角色存在 {legacyDisallowedPerms.length} 项已下线或不允许授予的历史权限（
+              {legacyDisallowedPerms.map((p) => p.slug).join(', ')}
+              ），点击保存后将自动清理。
+            </div>
+          )}
           {moduleOptions.map(({ value: moduleKey, label: moduleLabel }) => {
-            let perms = sortPermissions(groupedPermissions[moduleKey], moduleKey);
-
-            // 根据后端配置过滤允许显示的权限
-            if (selectedRole?.slug && allowedRolePermissions[selectedRole.slug]) {
-              const allowed = allowedRolePermissions[selectedRole.slug];
-              perms = perms.filter(p => allowed.includes(p.slug));
-            }
+            const perms = sortPermissions(groupedPermissions[moduleKey], moduleKey)
+              .filter((p) => isPermissionAssignable(p, selectedRole));
 
             if (!perms || perms.length === 0) return null;
 
@@ -569,7 +602,7 @@ export function RolesTab() {
                       <Checkbox
                         id={`perm-${perm.id}`}
                         checked={selected}
-                        onCheckedChange={() => togglePermission(perm.id)}
+                        onCheckedChange={() => togglePermission(perm)}
                         disabled={submitting}
                       />
                       <Label
