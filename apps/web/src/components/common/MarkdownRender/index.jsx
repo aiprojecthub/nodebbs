@@ -3,6 +3,7 @@ import Link from '@/components/common/Link';
 
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkBreaks from 'remark-breaks';
 import remarkDirective from 'remark-directive';
 import remarkMedia from './plugins/remark-media';
 import remarkSticker from './plugins/remark-sticker';
@@ -51,6 +52,12 @@ const REMARK_PLUGINS = [
   remarkProtected,
   remarkRestoreDirectives,
   remarkMention,
+];
+
+// 社区讨论场景默认开启单回车换行；置于管线末尾，确保 directive 还原与 @mention 合并先完成
+const REMARK_PLUGINS_WITH_BREAKS = [
+  ...REMARK_PLUGINS,
+  remarkBreaks,
 ];
 
 // 自定义组件映射（模块级常量，所有组件函数均为纯函数，不捕获外部变量）
@@ -170,13 +177,13 @@ const COMPONENTS = {
   },
 };
 
-function MarkdownRender({ content }) {
+function MarkdownRender({ content, breaks = true }) {
   return (
     <MarkdownErrorBoundary fallbackContent={content}>
       <ImagePreviewProvider>
         <Markdown
           urlTransform={customUrlTransform}
-          remarkPlugins={REMARK_PLUGINS}
+          remarkPlugins={breaks ? REMARK_PLUGINS_WITH_BREAKS : REMARK_PLUGINS}
           components={COMPONENTS}
         >
           {content}
