@@ -1,11 +1,14 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import { ChevronDown, SlidersHorizontal, Info } from 'lucide-react';
 import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
 import {
   Select,
   SelectContent,
@@ -13,7 +16,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ITEM_TYPES, getItemTypeLabel } from '@/extensions/shop/utils/itemTypes';
+import {
+  ITEM_TYPES,
+  ITEM_CATEGORIES,
+  FULFILLMENT_MODES,
+  STOCK_MODES,
+  CHECKOUT_FORM_PRESETS,
+  getRegisteredShopItemTypes,
+  getShopItemTypeConfig,
+  resolveItemFiatPriceFen,
+} from '@/extensions/shop/utils/itemTypes';
+import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
 import { badgesApi } from '@/extensions/badges/api';
 import { ledgerApi } from '@/extensions/ledger/api';
 import { DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/constants';
@@ -25,7 +38,6 @@ import { ImageUpload } from '@/components/common/ImageUpload';
 import CopyButton from '@/components/common/CopyButton';
 import { JsonFormatActions, getJsonStatus } from '@/components/common/JsonFormatActions';
 
-// 头像框元数据示例
 const CSS_FRAME_EXAMPLE = JSON.stringify(
   {
     border: '2px solid gold',
@@ -51,15 +63,49 @@ const IMAGE_FRAME_EXAMPLE = JSON.stringify(
   2
 );
 
+const PAY_MODES = [
+  { value: 'ledger', label: '站内货币' },
+  { value: 'fiat', label: '人民币直购' },
+  { value: 'both', label: '两者皆可' },
+];
+
+function toDateTimeLocalValue(isoStr) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function toIsoOrNull(localValue) {
+  if (!localValue) return null;
+  const d = new Date(localValue);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function detectCheckoutPreset(checkoutSchema) {
+  if (!checkoutSchema) return 'none';
+  if (typeof checkoutSchema === 'string') {
+    return CHECKOUT_FORM_PRESETS[checkoutSchema] ? checkoutSchema : 'none';
+  }
+  if (checkoutSchema.preset && CHECKOUT_FORM_PRESETS[checkoutSchema.preset]) {
+    return checkoutSchema.preset;
+  }
+  return 'none';
+}
+
+function detectPayMode(allowLedgerPay, fiatFen) {
+  const allowLedger = allowLedgerPay !== false;
+  const hasFiat = Number(fiatFen) > 0;
+  if (allowLedger && hasFiat) return 'both';
+  if (!allowLedger) return 'fiat';
+  return 'ledger';
+}
+
 /**
- * 创建/编辑商品的表单对话框
- * @param {Object} props
- * @param {boolean} props.open - 对话框打开状态
- * @param {Function} props.onOpenChange - 打开状态改变时的回调
- * @param {'create'|'edit'} props.mode - 表单模式
- * @param {Object} props.initialData - 编辑模式下的初始表单数据
- * @param {Function} props.onSubmit - 表单提交时的回调
- * @param {boolean} props.submitting - 提交进行中
+ * 创建/编辑商品的表单对话框（渐进式披露设计）
+ * - 主区域只保留当前商品形态必填/高频信息：类型模板 -> 名称/专属项 -> 支付方式与价格 -> 图片与上架
+ * - 低频进阶配置（限购、赠送、定时售卖、排序、表单微调、原始元数据）统一收纳在折叠区
  */
 export function ShopItemFormDialog({
   open,
@@ -71,17 +117,27 @@ export function ShopItemFormDialog({
 }) {
   const [formData, setFormData] = useState({
     type: ITEM_TYPES.AVATAR_FRAME,
+    category: ITEM_CATEGORIES.DECORATION,
+    fulfillmentMode: FULFILLMENT_MODES.INSTANT_INVENTORY,
+    stockMode: STOCK_MODES.COUNTER,
     consumeType: 'non_consumable',
     name: '',
     description: '',
-    price: 0,
+    payMode: 'ledger', // 'ledger' | 'fiat' | 'both'
+    price: '0',
+    currencyCode: DEFAULT_CURRENCY_CODE,
     imageUrl: '',
     stock: null,
     maxOwn: null,
+    maxPurchasePerUser: null,
+    isGiftable: true,
+    saleStartAt: '',
+    saleEndAt: '',
+    checkoutPreset: 'none',
+    usageGuide: '',
     displayOrder: 0,
     isActive: true,
     metadata: '',
-    currencyCode: DEFAULT_CURRENCY_CODE,
   });
 
   const { user } = useAuth();
@@ -89,10 +145,12 @@ export function ShopItemFormDialog({
   const [badges, setBadges] = useState([]);
   const [loadingBadges, setLoadingBadges] = useState(false);
   const [fiatPriceInput, setFiatPriceInput] = useState('');
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
-  // 当类型为勋章时获取勋章列表
+  const registeredTypes = useMemo(() => getRegisteredShopItemTypes(), []);
+
   useEffect(() => {
-    if (open && formData.type === 'badge') {
+    if (open && formData.type === ITEM_TYPES.BADGE) {
       fetchBadges();
     }
   }, [open, formData.type]);
@@ -122,7 +180,6 @@ export function ShopItemFormDialog({
     }
   };
 
-  // 获取可用货币列表
   useEffect(() => {
     if (open) {
       ledgerApi
@@ -140,44 +197,67 @@ export function ShopItemFormDialog({
   }, [currencies, formData.currencyCode]);
 
   useEffect(() => {
+    if (!open) return;
+    setShowAdvanced(false);
+
     if (mode === 'edit' && initialData) {
       const currCode = initialData.currencyCode || DEFAULT_CURRENCY_CODE;
       const currPrecision = currencies.find((c) => c.code === currCode)?.precision ?? 0;
+      const initialFiatFen = resolveItemFiatPriceFen(initialData);
+      let parsedUsageGuide = '';
+      try {
+        const metaObj = initialData.metadata ? JSON.parse(initialData.metadata) : {};
+        parsedUsageGuide = metaObj?.usageGuide || '';
+      } catch {
+        parsedUsageGuide = '';
+      }
       setFormData({
         type: initialData.type,
+        category: initialData.category || ITEM_CATEGORIES.GENERAL,
+        fulfillmentMode: initialData.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY,
+        stockMode: initialData.stockMode || STOCK_MODES.COUNTER,
         consumeType: initialData.consumeType || 'non_consumable',
         name: initialData.name,
         description: initialData.description || '',
+        payMode: detectPayMode(initialData.allowLedgerPay, initialFiatFen),
         price: toEditableCurrencyValue(initialData.price, currPrecision),
         currencyCode: currCode,
         imageUrl: initialData.imageUrl || '',
         stock: initialData.stock,
         maxOwn: initialData.maxOwn,
+        maxPurchasePerUser: initialData.maxPurchasePerUser ?? null,
+        isGiftable: initialData.isGiftable !== false,
+        saleStartAt: toDateTimeLocalValue(initialData.saleStartAt),
+        saleEndAt: toDateTimeLocalValue(initialData.saleEndAt),
+        checkoutPreset: detectCheckoutPreset(initialData.checkoutSchema),
+        usageGuide: parsedUsageGuide,
         displayOrder: initialData.displayOrder || 0,
         isActive: initialData.isActive,
         metadata: initialData.metadata || '',
       });
-      let initialFiatYuan = '';
-      try {
-        const parsed = initialData.metadata ? JSON.parse(initialData.metadata) : {};
-        if (parsed?.fiatPriceFen > 0) {
-          initialFiatYuan = toEditableCurrencyValue(parsed.fiatPriceFen, 2);
-        }
-      } catch {
-        initialFiatYuan = '';
-      }
-      setFiatPriceInput(initialFiatYuan);
+      setFiatPriceInput(initialFiatFen > 0 ? toEditableCurrencyValue(initialFiatFen, 2) : '');
     } else if (mode === 'create') {
+      const def = getShopItemTypeConfig(ITEM_TYPES.AVATAR_FRAME);
       setFormData({
         type: ITEM_TYPES.AVATAR_FRAME,
-        consumeType: 'non_consumable',
+        category: def?.defaultCategory || ITEM_CATEGORIES.DECORATION,
+        fulfillmentMode: def?.defaultFulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY,
+        stockMode: def?.defaultStockMode || STOCK_MODES.COUNTER,
+        consumeType: def?.defaultConsumeType || 'non_consumable',
         name: '',
         description: '',
+        payMode: 'ledger',
         price: '0',
         currencyCode: DEFAULT_CURRENCY_CODE,
         imageUrl: '',
         stock: null,
         maxOwn: null,
+        maxPurchasePerUser: null,
+        isGiftable: def?.defaultGiftable !== false,
+        saleStartAt: '',
+        saleEndAt: '',
+        checkoutPreset: def?.defaultCheckoutPreset || 'none',
+        usageGuide: '',
         displayOrder: 0,
         isActive: true,
         metadata: '',
@@ -187,7 +267,6 @@ export function ShopItemFormDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, initialData, open]);
 
-  // 编辑模式下，待货币列表异步加载完成后按币种精度同步回填价格展示
   useEffect(() => {
     if (open && mode === 'edit' && initialData && currencies.length > 0) {
       const currCode = initialData.currencyCode || DEFAULT_CURRENCY_CODE;
@@ -201,7 +280,26 @@ export function ShopItemFormDialog({
     }
   }, [open, mode, initialData, currencies]);
 
-  // 解析已关联的勋章 ID
+  // 切换商品类型时自动应用该形态的合理默认配置（新建模式下全部联动，编辑模式下保留用户自定义值）
+  const handleTypeSelect = (nextType) => {
+    const config = getShopItemTypeConfig(nextType);
+    setFormData((prev) => {
+      if (mode === 'create' && config) {
+        return {
+          ...prev,
+          type: nextType,
+          category: config.defaultCategory,
+          fulfillmentMode: config.defaultFulfillmentMode,
+          stockMode: config.defaultStockMode || STOCK_MODES.COUNTER,
+          consumeType: config.defaultConsumeType,
+          isGiftable: config.defaultGiftable,
+          checkoutPreset: config.defaultCheckoutPreset,
+        };
+      }
+      return { ...prev, type: nextType };
+    });
+  };
+
   const selectedBadgeId = useMemo(() => {
     try {
       const meta = formData.metadata ? JSON.parse(formData.metadata) : {};
@@ -211,47 +309,119 @@ export function ShopItemFormDialog({
     }
   }, [formData.metadata]);
 
-  // 元数据 JSON 实时校验状态（编辑期避免将非法 JSON 透传给头像框预览）
   const metadataJsonStatus = useMemo(
     () => getJsonStatus(formData.metadata),
     [formData.metadata]
   );
   const previewMetadata = metadataJsonStatus === 'valid' ? formData.metadata : null;
 
-  // 人民币直购价（元，写入 metadata.fiatPriceFen 供支付宝/微信直购）
-  const handleFiatPriceChange = (rawYuan) => {
-    setFiatPriceInput(rawYuan);
-    try {
-      const meta = formData.metadata ? JSON.parse(formData.metadata) : {};
-      const nextMeta = typeof meta === 'object' && meta !== null ? { ...meta } : {};
-      const parsedFen = rawYuan === '' ? 0 : parseCurrencyInput(rawYuan, 2);
-      if (rawYuan === '' || !Number.isFinite(parsedFen) || parsedFen <= 0) {
-        delete nextMeta.fiatPriceFen;
-      } else {
-        nextMeta.fiatPriceFen = parsedFen;
-      }
-      setFormData((prev) => ({
-        ...prev,
-        metadata: Object.keys(nextMeta).length > 0 ? JSON.stringify(nextMeta, null, 2) : '',
-      }));
-    } catch {
-      // 元数据非合法 JSON 时不强制覆盖，交由下方 JSON 校验提示
+  const isAvatarFrame = formData.type === ITEM_TYPES.AVATAR_FRAME;
+  const isBadge = formData.type === ITEM_TYPES.BADGE;
+  const isCodeDelivery = formData.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
+  const isAsyncManual = formData.fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL;
+  const isCustomProp = formData.type === ITEM_TYPES.CUSTOM;
+
+  const allowLedgerPay = formData.payMode === 'ledger' || formData.payMode === 'both';
+  const showFiatInput = formData.payMode === 'fiat' || formData.payMode === 'both';
+
+  // 折叠栏摘要标签，让管理员不展开也能一眼看出是否配了特殊规则
+  const advancedSummaryTags = useMemo(() => {
+    const tags = [];
+    if (formData.maxPurchasePerUser) tags.push(`限购 ${formData.maxPurchasePerUser} 件`);
+    if (formData.saleStartAt || formData.saleEndAt) tags.push('定时售卖');
+    if (formData.displayOrder && Number(formData.displayOrder) !== 0) {
+      tags.push(`排序 ${formData.displayOrder}`);
     }
-  };
+    return tags;
+  }, [
+    formData.maxPurchasePerUser,
+    formData.saleStartAt,
+    formData.saleEndAt,
+    formData.displayOrder,
+  ]);
 
   const handleSubmit = () => {
-    if (!formData.name.trim()) {
-      return;
-    }
+    if (!formData.name.trim()) return;
     if (metadataJsonStatus === 'invalid') {
       toast.error('元数据 JSON 格式有误，请修正后再保存');
       return;
     }
-    const minorUnitPrice = parseCurrencyInput(formData.price, selectedCurrencyPrecision);
+
+    const fiatPriceFen =
+      showFiatInput && fiatPriceInput !== '' ? parseCurrencyInput(fiatPriceInput, 2) : null;
+    const validFiatFen = fiatPriceFen && fiatPriceFen > 0 ? fiatPriceFen : null;
+
+    if (showFiatInput && !validFiatFen) {
+      toast.error('请填写大于 0 的人民币售价');
+      return;
+    }
+
+    const saleStartIso = toIsoOrNull(formData.saleStartAt);
+    const saleEndIso = toIsoOrNull(formData.saleEndAt);
+    if (saleStartIso && saleEndIso && new Date(saleEndIso) <= new Date(saleStartIso)) {
+      toast.error('停售时间必须晚于开售时间');
+      return;
+    }
+
+    const minorUnitPrice = allowLedgerPay
+      ? Math.max(0, parseCurrencyInput(formData.price, selectedCurrencyPrecision))
+      : 0;
+
+    const checkoutSchema =
+      formData.checkoutPreset && formData.checkoutPreset !== 'none'
+        ? CHECKOUT_FORM_PRESETS[formData.checkoutPreset] || null
+        : null;
+
+    let finalMetadata = formData.metadata;
+    if (isCodeDelivery || formData.usageGuide.trim()) {
+      try {
+        const metaObj = finalMetadata ? JSON.parse(finalMetadata) : {};
+        if (formData.usageGuide.trim()) {
+          metaObj.usageGuide = formData.usageGuide.trim();
+        } else {
+          delete metaObj.usageGuide;
+        }
+        finalMetadata = Object.keys(metaObj).length > 0 ? JSON.stringify(metaObj, null, 2) : '';
+      } catch {
+        // 已校验
+      }
+    }
+
+    const effectiveStockMode = isCodeDelivery ? STOCK_MODES.CODE_POOL : STOCK_MODES.COUNTER;
+    const isInventoryMode = formData.fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY;
+
     onSubmit({
-      ...formData,
-      price: Math.max(0, minorUnitPrice),
-      maxOwn: formData.consumeType === 'consumable' ? formData.maxOwn : null,
+      type: formData.type,
+      category: formData.category,
+      fulfillmentMode: formData.fulfillmentMode,
+      stockMode: effectiveStockMode,
+      consumeType: isInventoryMode ? formData.consumeType : 'consumable',
+      name: formData.name.trim(),
+      description: formData.description,
+      allowLedgerPay,
+      price: minorUnitPrice,
+      currencyCode: formData.currencyCode,
+      fiatPriceFen: validFiatFen,
+      imageUrl: formData.imageUrl,
+      stock:
+        effectiveStockMode === STOCK_MODES.CODE_POOL
+          ? null
+          : (formData.stock === null || formData.stock === '' ? null : Number(formData.stock)),
+      maxOwn:
+        isInventoryMode && formData.consumeType === 'consumable'
+          ? (formData.maxOwn === null || formData.maxOwn === '' ? null : Number(formData.maxOwn))
+          : null,
+      maxPurchasePerUser:
+        formData.maxPurchasePerUser === null || formData.maxPurchasePerUser === ''
+          ? null
+          : Number(formData.maxPurchasePerUser),
+      isGiftable: formData.isGiftable,
+      saleStartAt: saleStartIso,
+      saleEndAt: saleEndIso,
+      checkoutSchema,
+      displayOrder: Number(formData.displayOrder) || 0,
+      isActive: formData.isActive,
+      metadata: finalMetadata,
     });
   };
 
@@ -260,392 +430,542 @@ export function ShopItemFormDialog({
       open={open}
       onOpenChange={onOpenChange}
       title={mode === 'create' ? '新建商品' : '编辑商品'}
-      description={mode === 'create' ? '创建一个新的商城商品' : '修改商品信息'}
-      maxWidth="sm:max-w-2xl"
-      submitText={mode === 'create' ? '创建' : '更新'}
+      description={mode === 'create' ? '选择商品形态后填写名称与售价即可上架' : '修改商品信息与规则'}
+      maxWidth="sm:max-w-xl"
+      submitText={mode === 'create' ? '创建商品' : '保存修改'}
       loading={submitting}
       onSubmit={handleSubmit}
       disabled={!formData.name.trim()}
     >
-      <div className="space-y-6 py-2">
-        {/* 区块一：基本信息 */}
-        <div className="space-y-4">
-          <h4 className="text-sm font-medium text-muted-foreground border-b border-border/60 pb-1.5">
-            基本信息
-          </h4>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="shopItemType">商品类型 *</Label>
-              <Select
-                value={formData.type}
-                onValueChange={(value) =>
-                  setFormData((prev) => ({ ...prev, type: value }))
-                }
-              >
-                <SelectTrigger id="shopItemType" className="w-full">
-                  <SelectValue placeholder="选择商品类型" />
-                </SelectTrigger>
-                <SelectContent>
-                  {Object.values(ITEM_TYPES).map((type) => (
-                    <SelectItem key={type} value={type}>
-                      {getItemTypeLabel(type)}
-                    </SelectItem>
-                  ))}
-                  {!Object.values(ITEM_TYPES).includes('badge') && (
-                    <SelectItem value="badge">勋章</SelectItem>
+      <div className="space-y-5 py-1">
+        {/* 1. 选择商品类型（直观卡片，自动预设履约方式与表单） */}
+        <div className="space-y-2">
+          <Label className="text-xs font-medium text-muted-foreground">商品类型</Label>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {registeredTypes.map((entry) => {
+              const selected =
+                formData.type === entry.type ||
+                (entry.type === ITEM_TYPES.PHYSICAL && formData.type === ITEM_TYPES.PRIZE);
+              return (
+                <button
+                  key={entry.type}
+                  type="button"
+                  onClick={() => handleTypeSelect(entry.type)}
+                  className={cn(
+                    'flex flex-col items-start gap-1 rounded-lg border p-2.5 text-left transition-colors cursor-pointer',
+                    selected
+                      ? 'border-primary bg-primary/5 text-foreground'
+                      : 'border-border bg-background hover:bg-muted/50 text-muted-foreground'
                   )}
-                </SelectContent>
-              </Select>
-            </div>
+                >
+                  <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                    <ItemTypeIcon
+                      type={entry.type}
+                      className={cn('h-4 w-4 shrink-0', selected ? 'text-primary' : 'text-muted-foreground')}
+                    />
+                    <span className="truncate">{entry.label}</span>
+                  </div>
+                  {entry.description && (
+                    <span className="text-[11px] leading-snug text-muted-foreground line-clamp-1">
+                      {entry.description}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="shopItemName">商品名称 *</Label>
-              <Input
-                id="shopItemName"
-                value={formData.name}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, name: e.target.value }))
-                }
-                placeholder="输入商品名称"
-              />
-            </div>
+        {/* 2. 类型专属快捷配置（仅在对应类型下出现） */}
+        {isBadge && (
+          <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
+            <Label htmlFor="shopItemBadge">关联勋章 *</Label>
+            <Select value={selectedBadgeId} onValueChange={handleBadgeSelect}>
+              <SelectTrigger id="shopItemBadge" className="w-full bg-background">
+                <SelectValue placeholder="选择一个现有勋章（将自动填充名称与图标）" />
+              </SelectTrigger>
+              <SelectContent>
+                {loadingBadges ? (
+                  <div className="p-2 text-center text-sm text-muted-foreground">加载中...</div>
+                ) : badges.length > 0 ? (
+                  badges.map((badge) => (
+                    <SelectItem key={badge.id} value={badge.id.toString()}>
+                      <div className="flex items-center gap-2">
+                        <img src={badge.iconUrl} className="w-4 h-4 object-contain" alt="" />
+                        <span>{badge.name}</span>
+                      </div>
+                    </SelectItem>
+                  ))
+                ) : (
+                  <div className="p-2 text-center text-sm text-muted-foreground">暂无可用勋章</div>
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+
+        {/* 3. 基本信息：名称 + 描述 */}
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="shopItemName">商品名称 *</Label>
+            <Input
+              id="shopItemName"
+              value={formData.name}
+              onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
+              placeholder={
+                isCodeDelivery
+                  ? '例如：外站邀请码 / 软件 VIP 兑换码'
+                  : isAsyncManual
+                    ? '例如：社区定制 T 恤 / 季度周边礼盒'
+                    : '输入商品名称'
+              }
+            />
           </div>
 
-          {/* 勋章选择器（仅限勋章类型） */}
-          {formData.type === 'badge' && (
-            <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3.5">
-              <Label htmlFor="shopItemBadge">关联勋章</Label>
-              <Select value={selectedBadgeId} onValueChange={handleBadgeSelect}>
-                <SelectTrigger id="shopItemBadge" className="w-full bg-background">
-                  <SelectValue placeholder="选择一个现有勋章..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {loadingBadges ? (
-                    <div className="p-2 text-center text-sm text-muted-foreground">
-                      加载中...
-                    </div>
-                  ) : badges.length > 0 ? (
-                    badges.map((badge) => (
-                      <SelectItem key={badge.id} value={badge.id.toString()}>
-                        <div className="flex items-center gap-2">
-                          <img
-                            src={badge.iconUrl}
-                            className="w-4 h-4 object-contain"
-                            alt=""
-                          />
-                          <span>{badge.name}</span>
-                        </div>
-                      </SelectItem>
-                    ))
-                  ) : (
-                    <div className="p-2 text-center text-sm text-muted-foreground">
-                      暂无可用勋章
-                    </div>
-                  )}
-                </SelectContent>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                选择勋章会自动填充名称、描述、图片与关联元数据
-              </p>
-            </div>
-          )}
-
-          {/* 描述 */}
-          <div className="space-y-2">
-            <Label htmlFor="shopItemDescription">商品描述</Label>
+          <div className="space-y-1.5">
+            <Label htmlFor="shopItemDescription">商品简介</Label>
             <Textarea
               id="shopItemDescription"
               value={formData.description}
-              onChange={(e) =>
-                setFormData((prev) => ({
-                  ...prev,
-                  description: e.target.value,
-                }))
-              }
-              placeholder="输入商品描述"
+              onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
+              placeholder="简短介绍商品用途或权益（选填）"
               rows={2}
               className="resize-none"
             />
           </div>
         </div>
 
-        {/* 区块二：售价与库存 */}
-        <div className="space-y-4">
-          <h4 className="text-sm font-medium text-muted-foreground border-b border-border/60 pb-1.5">
-            售价与库存
-          </h4>
+        {/* 卡密使用说明 / 实物收货默认提示 */}
+        {isCodeDelivery && (
+          <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3">
+            <Label htmlFor="shopItemUsageGuide">使用说明（买家查看卡密时可见，选填）</Label>
+            <Textarea
+              id="shopItemUsageGuide"
+              value={formData.usageGuide}
+              onChange={(e) => setFormData((prev) => ({ ...prev, usageGuide: e.target.value }))}
+              placeholder="例如：前往 xxx.com 注册页面粘贴邀请码即可使用"
+              rows={2}
+              className="resize-none bg-background text-sm"
+            />
+            <p className="text-xs text-muted-foreground flex items-center gap-1">
+              <Info className="h-3.5 w-3.5 shrink-0" />
+              保存商品后，在列表点击「卡密池」导入单次或多次码，库存将自动计算。
+            </p>
+          </div>
+        )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="shopItemPrice">
-                价格{selectedCurrencyPrecision > 0 ? ` (${selectedCurrencyPrecision}位小数)` : ''}
-              </Label>
-              <Input
-                id="shopItemPrice"
-                type="number"
-                min="0"
-                step={selectedCurrencyPrecision > 0 ? (1 / 10 ** selectedCurrencyPrecision).toFixed(selectedCurrencyPrecision) : '1'}
-                value={formData.price}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, price: e.target.value }))
-                }
-                placeholder="0"
-                className="tabular-nums"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="shopItemCurrency">货币</Label>
-              <Select
-                value={formData.currencyCode}
-                onValueChange={(value) =>
-                  setFormData((prev) => ({ ...prev, currencyCode: value }))
-                }
+        {isAsyncManual && (
+          <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
+            <Label className="text-xs font-medium">买家下单需要填写什么？</Label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setFormData((prev) => ({ ...prev, checkoutPreset: 'shipping' }))}
+                className={cn(
+                  'rounded-lg border p-2.5 text-left transition-colors cursor-pointer bg-background',
+                  formData.checkoutPreset === 'shipping'
+                    ? 'border-primary bg-primary/5'
+                    : 'border-border hover:bg-muted/50'
+                )}
               >
-                <SelectTrigger id="shopItemCurrency" className="w-full">
-                  <SelectValue placeholder="选择货币" />
-                </SelectTrigger>
-                <SelectContent>
-                  {currencies.map((currency) => (
-                    <SelectItem key={currency.code} value={currency.code}>
-                      {currency.symbol} {currency.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                <div className="text-xs font-medium text-foreground">快递收货地址</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  寄实物用：收集姓名、电话、地址、备注
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFormData((prev) => ({ ...prev, checkoutPreset: 'contact' }))}
+                className={cn(
+                  'rounded-lg border p-2.5 text-left transition-colors cursor-pointer bg-background',
+                  formData.checkoutPreset === 'contact'
+                    ? 'border-primary bg-primary/5'
+                    : 'border-border hover:bg-muted/50'
+                )}
+              >
+                <div className="text-xs font-medium text-foreground">联系方式 / 外部账号</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  人工发奖/服务用：收集微信/邮箱/账号，不问住址
+                </div>
+              </button>
             </div>
+          </div>
+        )}
 
-            <div className="space-y-2">
-              <Label htmlFor="shopItemStock">库存</Label>
-              <Input
-                id="shopItemStock"
-                type="number"
-                min="0"
-                value={formData.stock === null ? '' : formData.stock}
-                onChange={(e) =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    stock: e.target.value === '' ? null : e.target.value,
-                  }))
-                }
-                placeholder="不限"
-                className="tabular-nums"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="shopItemDisplayOrder">显示排序</Label>
-              <Input
-                id="shopItemDisplayOrder"
-                type="number"
-                value={formData.displayOrder}
-                onChange={(e) =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    displayOrder: e.target.value,
-                  }))
-                }
-                placeholder="0"
-                className="tabular-nums"
-              />
+        {/* 4. 定价与库存（三选一支付方式，零术语） */}
+        <div className="space-y-3 rounded-lg border border-border p-3.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <Label className="text-sm font-medium">定价与库存</Label>
+            <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+              {PAY_MODES.map((m) => (
+                <button
+                  key={m.value}
+                  type="button"
+                  onClick={() => setFormData((prev) => ({ ...prev, payMode: m.value }))}
+                  className={cn(
+                    'px-2.5 py-1 text-xs font-medium rounded-sm transition-colors cursor-pointer',
+                    formData.payMode === m.value
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="shopItemConsumeType">消耗属性</Label>
-              <Select
-                value={formData.consumeType}
-                onValueChange={(value) =>
-                  setFormData((prev) => ({
-                    ...prev,
-                    consumeType: value,
-                    ...(value === 'non_consumable' ? { maxOwn: null } : {}),
-                  }))
-                }
-              >
-                <SelectTrigger id="shopItemConsumeType" className="w-full">
-                  <SelectValue placeholder="选择消耗属性" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="non_consumable">非消耗品（不可重复购买，如头像框/勋章）</SelectItem>
-                  <SelectItem value="consumable">消耗品（可重复购买与使用，如改名卡/置顶卡）</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {allowLedgerPay && (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="shopItemPrice" className="text-xs">
+                    站内价格{selectedCurrencyPrecision > 0 ? ` (${selectedCurrencyPrecision}位小数)` : ''}
+                  </Label>
+                  <Input
+                    id="shopItemPrice"
+                    type="number"
+                    min="0"
+                    step={selectedCurrencyPrecision > 0 ? (1 / 10 ** selectedCurrencyPrecision).toFixed(selectedCurrencyPrecision) : '1'}
+                    value={formData.price}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, price: e.target.value }))}
+                    placeholder="0"
+                    className="tabular-nums"
+                  />
+                </div>
 
-            {formData.consumeType === 'consumable' && (
-              <div className="space-y-2">
-                <Label htmlFor="shopItemMaxOwn">单用户持有上限</Label>
+                <div className="space-y-1.5">
+                  <Label htmlFor="shopItemCurrency" className="text-xs">货币</Label>
+                  <Select
+                    value={formData.currencyCode}
+                    onValueChange={(value) => setFormData((prev) => ({ ...prev, currencyCode: value }))}
+                  >
+                    <SelectTrigger id="shopItemCurrency" className="w-full">
+                      <SelectValue placeholder="选择货币" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {currencies.map((currency) => (
+                        <SelectItem key={currency.code} value={currency.code}>
+                          {currency.symbol} {currency.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </>
+            )}
+
+            {showFiatInput && (
+              <div className="space-y-1.5">
+                <Label htmlFor="shopItemFiatPrice" className="text-xs">人民币售价（元）*</Label>
                 <Input
-                  id="shopItemMaxOwn"
+                  id="shopItemFiatPrice"
                   type="number"
-                  min="1"
-                  value={formData.maxOwn === null ? '' : formData.maxOwn}
-                  onChange={(e) =>
-                    setFormData((prev) => ({
-                      ...prev,
-                      maxOwn: e.target.value === '' ? null : e.target.value,
-                    }))
-                  }
-                  placeholder="留空表示不限"
+                  min="0.01"
+                  step="0.01"
+                  value={fiatPriceInput}
+                  onChange={(e) => setFiatPriceInput(e.target.value)}
+                  placeholder="例如 9.90"
                   className="tabular-nums"
                 />
               </div>
             )}
 
-            <div className="space-y-2">
-              <Label htmlFor="shopItemFiatPrice">人民币直购价（元，可选）</Label>
-              <Input
-                id="shopItemFiatPrice"
-                type="number"
-                min="0"
-                step="0.01"
-                value={fiatPriceInput}
-                onChange={(e) => handleFiatPriceChange(e.target.value)}
-                placeholder="留空则仅支持站内货币购买"
-                className="tabular-nums"
-              />
-              <p className="text-xs text-muted-foreground">
-                填写后用户可直接通过支付宝/微信支付购买该商品
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* 区块三：素材与扩展配置 */}
-        <div className="space-y-4">
-          <h4 className="text-sm font-medium text-muted-foreground border-b border-border/60 pb-1.5">
-            素材与扩展配置
-          </h4>
-
-          {/* 图片上传 */}
-          <div className="space-y-2">
-            <Label htmlFor="shopItemImageUrl">商品图片</Label>
-            <ImageUpload
-              value={formData.imageUrl}
-              onChange={(url) =>
-                setFormData((prev) => ({ ...prev, imageUrl: url }))
-              }
-              category={
-                formData.type === ITEM_TYPES.AVATAR_FRAME ? 'frames' : 'items'
-              }
-              placeholder="点击或拖拽上传商品图片"
-            />
-            <Input
-              id="shopItemImageUrl"
-              value={formData.imageUrl}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, imageUrl: e.target.value }))
-              }
-              placeholder="或手动输入图片 URL"
-              className="text-xs h-8"
-              spellCheck={false}
-            />
-          </div>
-
-          {/* 头像框实时预览（紧邻下方元数据配置，便于边改边看） */}
-          {formData.type === ITEM_TYPES.AVATAR_FRAME && (
-            <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-muted/20 px-4 py-3">
-              <div className="space-y-0.5">
-                <span className="text-sm font-medium text-foreground">
-                  头像框实时预览
-                </span>
-                <p className="text-xs text-muted-foreground">
-                  根据下方「元数据」JSON 实时渲染效果
-                </p>
-              </div>
-              <div className="flex items-center gap-4 shrink-0">
-                <div className="flex flex-col items-center gap-1">
-                  <UserAvatar
-                    name={user?.name || user?.username || 'Preview'}
-                    size="lg"
-                    url={user?.avatar}
-                    frameMetadata={previewMetadata}
-                  />
-                  <span className="text-xs text-muted-foreground">大图</span>
-                </div>
-                <div className="flex flex-col items-center gap-1">
-                  <UserAvatar
-                    name={user?.name || user?.username || 'Preview'}
-                    size="md"
-                    url={user?.avatar}
-                    frameMetadata={previewMetadata}
-                  />
-                  <span className="text-xs text-muted-foreground">中图</span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 元数据 */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <Label htmlFor="shopItemMetadata">元数据（JSON 格式）</Label>
-              <JsonFormatActions
-                value={formData.metadata}
-                onFormat={(formatted) =>
-                  setFormData((prev) => ({ ...prev, metadata: formatted }))
-                }
-              />
-            </div>
-
-            <Textarea
-              id="shopItemMetadata"
-              value={formData.metadata}
-              onChange={(e) =>
-                setFormData((prev) => ({ ...prev, metadata: e.target.value }))
-              }
-              placeholder="输入 JSON 格式的元数据..."
-              rows={4}
-              spellCheck={false}
-              className="font-mono text-xs resize-y"
-            />
-
-            {formData.type === ITEM_TYPES.AVATAR_FRAME && (
-              <div className="flex items-center gap-2 flex-wrap">
-                <CopyButton
-                  value={CSS_FRAME_EXAMPLE}
-                  variant="outline"
-                  size="sm"
-                  className="h-7 text-xs gap-1.5"
-                >
-                  {({ copied }) => (copied ? '已复制' : '复制 CSS 样式示例')}
-                </CopyButton>
-                <CopyButton
-                  value={IMAGE_FRAME_EXAMPLE}
-                  variant="outline"
-                  size="sm"
-                  className="h-7 text-xs gap-1.5"
-                >
-                  {({ copied }) => (copied ? '已复制' : '复制图片头像框示例')}
-                </CopyButton>
+            {!isCodeDelivery && (
+              <div className="space-y-1.5">
+                <Label htmlFor="shopItemStock" className="text-xs">库存（留空不限）</Label>
+                <Input
+                  id="shopItemStock"
+                  type="number"
+                  min="0"
+                  value={formData.stock === null ? '' : formData.stock}
+                  onChange={(e) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      stock: e.target.value === '' ? null : e.target.value,
+                    }))
+                  }
+                  placeholder="不限"
+                  className="tabular-nums"
+                />
               </div>
             )}
           </div>
+        </div>
 
-          {/* 是否上架 */}
-          <div className="flex items-center justify-between gap-4 rounded-lg border border-border px-3.5 py-3">
-            <div className="space-y-0.5">
-              <Label
-                htmlFor="shopItemIsActive"
-                className="text-sm font-medium cursor-pointer"
-              >
-                是否上架
-              </Label>
-              <p className="text-xs text-muted-foreground">
-                下架后用户将无法在商城看到或购买此商品
-              </p>
+        {/* 5. 商品图片 */}
+        <div className="space-y-2">
+          <Label htmlFor="shopItemImageUrl">商品图片（选填）</Label>
+          <ImageUpload
+            value={formData.imageUrl}
+            onChange={(url) => setFormData((prev) => ({ ...prev, imageUrl: url }))}
+            category={isAvatarFrame ? 'frames' : 'items'}
+            placeholder="点击或拖拽上传商品图片"
+          />
+          <Input
+            id="shopItemImageUrl"
+            value={formData.imageUrl}
+            onChange={(e) => setFormData((prev) => ({ ...prev, imageUrl: e.target.value }))}
+            placeholder="或直接粘贴图片 URL"
+            className="text-xs h-8"
+            spellCheck={false}
+          />
+        </div>
+
+        {/* 头像框专属：样式 JSON + 实时预览（仅头像框在主区域显示） */}
+        {isAvatarFrame && (
+          <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-sm font-medium">头像框样式与实时预览</div>
+                <p className="text-xs text-muted-foreground">填写 CSS 或图片框 JSON 配置即可实时查看</p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <UserAvatar
+                  name={user?.name || user?.username || 'Preview'}
+                  size="lg"
+                  url={user?.avatar}
+                  frameMetadata={previewMetadata}
+                />
+                <UserAvatar
+                  name={user?.name || user?.username || 'Preview'}
+                  size="md"
+                  url={user?.avatar}
+                  frameMetadata={previewMetadata}
+                />
+              </div>
             </div>
-            <Switch
-              id="shopItemIsActive"
-              checked={formData.isActive}
-              onCheckedChange={(checked) =>
-                setFormData((prev) => ({ ...prev, isActive: checked }))
-              }
-            />
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <CopyButton value={CSS_FRAME_EXAMPLE} variant="outline" size="sm" className="h-7 text-xs">
+                    {({ copied }) => (copied ? '已复制' : 'CSS 示例')}
+                  </CopyButton>
+                  <CopyButton value={IMAGE_FRAME_EXAMPLE} variant="outline" size="sm" className="h-7 text-xs">
+                    {({ copied }) => (copied ? '已复制' : '图片框示例')}
+                  </CopyButton>
+                </div>
+                <JsonFormatActions
+                  value={formData.metadata}
+                  onFormat={(formatted) => setFormData((prev) => ({ ...prev, metadata: formatted }))}
+                />
+              </div>
+              <Textarea
+                id="shopItemMetadata"
+                value={formData.metadata}
+                onChange={(e) => setFormData((prev) => ({ ...prev, metadata: e.target.value }))}
+                placeholder="输入头像框样式 JSON..."
+                rows={4}
+                spellCheck={false}
+                className="font-mono text-xs resize-y bg-background"
+              />
+            </div>
           </div>
+        )}
+
+        {/* 6. 立即上架开关 */}
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-border px-3.5 py-2.5">
+          <div className="space-y-0.5">
+            <Label htmlFor="shopItemIsActive" className="text-sm font-medium cursor-pointer">
+              立即上架
+            </Label>
+            <p className="text-xs text-muted-foreground">关闭后仅管理员可见，用户无法在商城看到</p>
+          </div>
+          <Switch
+            id="shopItemIsActive"
+            checked={formData.isActive}
+            onCheckedChange={(checked) => setFormData((prev) => ({ ...prev, isActive: checked }))}
+          />
+        </div>
+
+        {/* 7. 折叠区：更多设置（限购、赠送、定时售卖、排序、表单与高级元数据） */}
+        <div className="rounded-lg border border-border">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <SlidersHorizontal className="h-4 w-4" />
+              更多设置（限购、定时售卖、赠送、排序）
+            </span>
+            <span className="flex items-center gap-1.5">
+              {!showAdvanced &&
+                advancedSummaryTags.map((tag) => (
+                  <Badge key={tag} variant="secondary" className="text-[10px] font-normal">
+                    {tag}
+                  </Badge>
+                ))}
+              <ChevronDown
+                className={cn('h-4 w-4 transition-transform duration-200', showAdvanced && 'rotate-180')}
+              />
+            </span>
+          </button>
+
+          {showAdvanced && (
+            <div className="border-t border-border px-3.5 py-3.5 space-y-4">
+              {/* 限购、排序、允许赠送 */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="shopItemMaxPurchase" className="text-xs">每人累计限购</Label>
+                  <Input
+                    id="shopItemMaxPurchase"
+                    type="number"
+                    min="1"
+                    value={formData.maxPurchasePerUser === null ? '' : formData.maxPurchasePerUser}
+                    onChange={(e) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        maxPurchasePerUser: e.target.value === '' ? null : e.target.value,
+                      }))
+                    }
+                    placeholder="不限"
+                    className="tabular-nums h-9"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="shopItemDisplayOrder" className="text-xs">展示排序（越小越前）</Label>
+                  <Input
+                    id="shopItemDisplayOrder"
+                    type="number"
+                    value={formData.displayOrder}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, displayOrder: e.target.value }))}
+                    placeholder="0"
+                    className="tabular-nums h-9"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-md border border-border px-3 h-9 self-end">
+                  <Label htmlFor="shopItemIsGiftable" className="text-xs font-medium cursor-pointer">
+                    允许赠送好友
+                  </Label>
+                  <Switch
+                    id="shopItemIsGiftable"
+                    checked={formData.isGiftable}
+                    onCheckedChange={(checked) => setFormData((prev) => ({ ...prev, isGiftable: checked }))}
+                  />
+                </div>
+              </div>
+
+              {/* 仅自定义道具需要调整消耗属性与背包持有上限 */}
+              {isCustomProp && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="shopItemConsumeType" className="text-xs">背包消耗属性</Label>
+                    <Select
+                      value={formData.consumeType}
+                      onValueChange={(value) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          consumeType: value,
+                          ...(value === 'non_consumable' ? { maxOwn: null } : {}),
+                        }))
+                      }
+                    >
+                      <SelectTrigger id="shopItemConsumeType" className="w-full h-9">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="consumable">消耗品（可叠加、使用即消耗）</SelectItem>
+                        <SelectItem value="non_consumable">非消耗品（单用户仅持有 1 个）</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {formData.consumeType === 'consumable' && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="shopItemMaxOwn" className="text-xs">背包最大持有量</Label>
+                      <Input
+                        id="shopItemMaxOwn"
+                        type="number"
+                        min="1"
+                        value={formData.maxOwn === null ? '' : formData.maxOwn}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            maxOwn: e.target.value === '' ? null : e.target.value,
+                          }))
+                        }
+                        placeholder="不限"
+                        className="tabular-nums h-9"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 下单收集信息表单模板（自定义道具可按需开启） */}
+              {isCustomProp && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="shopItemCheckoutPreset" className="text-xs">买家下单收集信息</Label>
+                  <Select
+                    value={formData.checkoutPreset}
+                    onValueChange={(value) => setFormData((prev) => ({ ...prev, checkoutPreset: value }))}
+                  >
+                    <SelectTrigger id="shopItemCheckoutPreset" className="w-full h-9">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(CHECKOUT_FORM_PRESETS).map(([key, tpl]) => (
+                        <SelectItem key={key} value={key}>
+                          {tpl.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              {/* 定时开售/停售 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="shopItemSaleStartAt" className="text-xs">开售时间（选填）</Label>
+                  <Input
+                    id="shopItemSaleStartAt"
+                    type="datetime-local"
+                    value={formData.saleStartAt}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, saleStartAt: e.target.value }))}
+                    className="h-9"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="shopItemSaleEndAt" className="text-xs">停售时间（选填）</Label>
+                  <Input
+                    id="shopItemSaleEndAt"
+                    type="datetime-local"
+                    value={formData.saleEndAt}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, saleEndAt: e.target.value }))}
+                    className="h-9"
+                  />
+                </div>
+              </div>
+
+              {/* 扩展元数据 JSON（非头像框收纳在此处） */}
+              {!isAvatarFrame && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="shopItemMetadata" className="text-xs">扩展元数据（JSON，选填）</Label>
+                    <JsonFormatActions
+                      value={formData.metadata}
+                      onFormat={(formatted) => setFormData((prev) => ({ ...prev, metadata: formatted }))}
+                    />
+                  </div>
+                  <Textarea
+                    id="shopItemMetadata"
+                    value={formData.metadata}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, metadata: e.target.value }))}
+                    placeholder='例如消耗品动作配置：{"action": "rename"}'
+                    rows={3}
+                    spellCheck={false}
+                    className="font-mono text-xs resize-y"
+                  />
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </FormDialog>

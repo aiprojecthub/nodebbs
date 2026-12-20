@@ -14,6 +14,7 @@ import { ItemTypeSelector } from '@/extensions/shop/components/shared/ItemTypeSe
 import { PurchaseDialog } from '@/extensions/shop/components/user/PurchaseDialog';
 import { ItemPurchaseSuccessDialog } from '@/extensions/shop/components/user/ItemPurchaseSuccessDialog';
 import { BadgeUnlockDialog } from '@/extensions/shop/components/user/BadgeUnlockDialog';
+import { FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
 import { ShopItemGrid } from '@/extensions/shop/components/user/ShopItemGrid';
 
 export default function UserShopPage() {
@@ -75,7 +76,7 @@ export default function UserShopPage() {
 
   const handleBuy = async (data = {}) => {
     if (!selectedItem) return;
-    const { isGift, receiverId, message, quantity = 1, paymentProvider } = data;
+    const { isGift, receiverId, message, quantity = 1, paymentProvider, buyerFormData } = data;
 
     setIsBuying(true);
     try {
@@ -90,6 +91,7 @@ export default function UserShopPage() {
           itemId: selectedItem.id,
           quantity,
           ...(isGift ? { receiverId, giftMessage: message } : {}),
+          ...(buyerFormData ? { buyerFormData } : {}),
           provider: paymentProvider,
           scene,
           returnUrl: typeof window !== 'undefined' ? window.location.href : undefined,
@@ -104,11 +106,15 @@ export default function UserShopPage() {
       }
 
       if (isGift) {
-        await shopApi.giftItem(selectedItem.id, receiverId, message, quantity);
+        await shopApi.giftItem(selectedItem.id, receiverId, message, quantity, {
+          buyerFormData,
+        });
         toast.success('赠送成功！');
       } else {
-        await shopApi.buyItem(selectedItem.id, quantity);
-        
+        await shopApi.buyItem(selectedItem.id, quantity, {
+          buyerFormData,
+        });
+
         // 显示成功反馈
         if (selectedItem.type === 'badge') {
           setUnlockedBadge(selectedItem);
@@ -118,28 +124,40 @@ export default function UserShopPage() {
           setShowViewItemsDialog(true);
         }
       }
-      
+
       // 关闭购买对话框
       setBuyDialogOpen(false);
-      
+
       // 刷新余额
       fetchAccounts();
 
-      // 乐观更新：手动更新本地商品状态
-      if (!isGift && selectedItem) {
-          setItems(prevItems => prevItems.map(item => {
-              if (item.id === selectedItem.id) {
-                  const newStock = item.stock !== null ? Math.max(0, item.stock - quantity) : null;
-                  const consumeType = item.consumeType || 'non_consumable';
-                  return {
-                      ...item,
-                      stock: newStock,
+      // 乐观更新：同步更新本地库存、持有量与累计购买量
+      if (selectedItem) {
+        setItems((prevItems) =>
+          prevItems.map((item) => {
+            if (item.id === selectedItem.id) {
+              const newStock = item.stock !== null ? Math.max(0, item.stock - quantity) : null;
+              const isInventory =
+                (item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY) ===
+                FULFILLMENT_MODES.INSTANT_INVENTORY;
+              const consumeType = item.consumeType || 'non_consumable';
+              return {
+                ...item,
+                stock: newStock,
+                purchasedCount: (item.purchasedCount || 0) + quantity,
+                ...(!isGift && isInventory
+                  ? {
                       owned: true,
-                      ownedCount: (item.ownedCount || 0) + (consumeType !== 'non_consumable' ? quantity : 1),
-                  };
-              }
-              return item;
-          }));
+                      ownedCount:
+                        (item.ownedCount || 0) +
+                        (consumeType !== 'non_consumable' ? quantity : 1),
+                    }
+                  : {}),
+              };
+            }
+            return item;
+          })
+        );
       }
 
       setSelectedItem(null);
@@ -194,6 +212,7 @@ export default function UserShopPage() {
         <ShopItemGrid
           items={items}
           accounts={accounts}
+          paymentProviders={paymentProviders}
           onPurchase={handleBuyClick}
           isAuthenticated={isAuthenticated}
           loading={loading}
@@ -249,7 +268,12 @@ export default function UserShopPage() {
         open={showViewItemsDialog}
         onOpenChange={setShowViewItemsDialog}
         item={purchasedItem}
-        onView={() => router.push('/profile/items')}
+        onView={() => {
+          const mode = purchasedItem?.fulfillmentMode;
+          const goOrders =
+            mode === FULFILLMENT_MODES.ASYNC_MANUAL || mode === FULFILLMENT_MODES.CODE_DELIVERY;
+          router.push(goOrders ? '/profile/items?tab=orders' : '/profile/items');
+        }}
         onStay={() => setShowViewItemsDialog(false)}
       />
 

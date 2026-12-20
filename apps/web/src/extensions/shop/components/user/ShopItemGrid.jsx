@@ -1,22 +1,23 @@
 import { Card, CardContent } from '@/components/ui/card';
 import { ShoppingCart } from 'lucide-react';
-import { Loading } from '@/components/common/Loading';
 import { ShopItemCard } from './ShopItemCard';
 
 /**
  * Grid layout of shop items
- * @param {Object} props
- * @param {Array} props.items - Array of shop items
- * @param {Array} props.items - Array of shop items
- * @param {Array} props.accounts - User's accounts list
- * @param {Function} props.onPurchase - Callback when purchase button clicked
- * @param {boolean} props.isAuthenticated - Whether user is authenticated
- * @param {boolean} props.loading - Loading state
  */
-export function ShopItemGrid({ items, accounts = [], onPurchase, isAuthenticated, loading }) {
+export function ShopItemGrid({
+  items,
+  accounts = [],
+  paymentProviders = [],
+  onPurchase,
+  isAuthenticated,
+  loading,
+}) {
+  const hasExternalPayment = Array.isArray(paymentProviders) && paymentProviders.length > 0;
+
   if (loading) {
     return (
-      <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-4 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
         {Array.from({ length: 8 }).map((_, i) => (
           <div key={i} className="aspect-[3/4] rounded-2xl bg-muted/20 animate-pulse border border-border/50" />
         ))}
@@ -42,12 +43,15 @@ export function ShopItemGrid({ items, accounts = [], onPurchase, isAuthenticated
   return (
     <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
       {items.map((item) => {
-        const balance = accounts.find(a => a.currency.code === item.currencyCode)?.balance || 0;
+        const account = accounts.find((a) => a.currency.code === item.currencyCode) || null;
+        const balance = account?.balance ?? 0;
         return (
           <ShopItemCard
             key={item.id}
             item={item}
             userBalance={balance}
+            account={account}
+            hasExternalPayment={hasExternalPayment}
             onPurchase={onPurchase}
             isAuthenticated={isAuthenticated}
           />

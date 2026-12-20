@@ -15,6 +15,7 @@ import adsPlugin from './ads/index.js';
 import emojisPlugin from './emojis/index.js';
 import invitationsPlugin from './invitations/index.js';
 import socialPlugin from './social/index.js';
+import membershipPlugin from './membership/index.js';
 
 const ALL_EXTENSIONS = new Map(
   [
@@ -77,6 +78,11 @@ const ALL_EXTENSIONS = new Map(
       id: 'social',
       name: '社交系统',
       plugin: socialPlugin,
+    }),
+    defineExtension({
+      id: 'membership',
+      name: '会员系统',
+      plugin: membershipPlugin,
     }),
   ].map((ext) => [ext.id, ext])
 );

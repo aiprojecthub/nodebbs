@@ -1,16 +1,64 @@
 import { randomBytes } from 'node:crypto';
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
-import { shopItems, shopOrders, userItems, userItemLogs } from '../schema.js';
+import { shopItems, shopOrders, userItems, userItemLogs, shopOrderDeliverables } from '../schema.js';
 import { sysCurrencies } from '../../ledger/schema.js';
-import { eq, ne, and, or, isNull, gt, gte, desc, sql, asc, count, inArray } from 'drizzle-orm';
+import {
+  eq,
+  ne,
+  and,
+  or,
+  isNull,
+  gt,
+  gte,
+  lt,
+  desc,
+  sql,
+  asc,
+  count,
+  inArray,
+  notInArray,
+} from 'drizzle-orm';
 import { notificationService } from '../../../services/notificationService.js';
+import {
+  FULFILLMENT_MODES,
+  VALID_FULFILLMENT_MODES,
+  STOCK_MODES,
+  VALID_STOCK_MODES,
+  SHOP_ORDER_STATUSES,
+  normalizeCheckoutSchema,
+  validateAndSanitizeBuyerForm,
+  getItemSaleStatus,
+} from '../constants.js';
+import {
+  getAvailablePoolStock,
+  getBatchAvailablePoolStock,
+  lockAndAssertCodePoolAvailable,
+  allocateCodesFromPool,
+  revokeOrderDeliverables,
+} from './codePoolService.js';
 
 /**
  * 生成业务订单号（SO + 时间戳 + 12位随机hex）
  */
 function generateOrderNo() {
   return `SO${Date.now()}${randomBytes(6).toString('hex').toUpperCase()}`;
+}
+
+/**
+ * 解析商品有效人民币直购价（分）：优先正式列 fiatPriceFen，向后兼容历史 metadata.fiatPriceFen
+ */
+export function getEffectiveFiatPriceFen(item) {
+  if (!item) return null;
+  const colVal = Number(item.fiatPriceFen);
+  if (Number.isSafeInteger(colVal) && colVal > 0) {
+    return colVal;
+  }
+  const metaVal = Number(parseMetadata(item.metadata)?.fiatPriceFen);
+  if (Number.isSafeInteger(metaVal) && metaVal > 0) {
+    return metaVal;
+  }
+  return null;
 }
 
 /**
@@ -21,10 +69,17 @@ function buildItemSnapshot(item) {
     id: item.id,
     name: item.name,
     type: item.type,
+    category: item.category || 'general',
+    fulfillmentMode: item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY,
+    stockMode: item.stockMode || STOCK_MODES.COUNTER,
     consumeType: item.consumeType || 'non_consumable',
-    unitPrice: Number(item.price),
+    allowLedgerPay: item.allowLedgerPay !== false,
+    unitPrice: Number(item.price || 0),
     currencyCode: item.currencyCode,
+    fiatPriceFen: getEffectiveFiatPriceFen(item),
+    isGiftable: item.isGiftable !== false,
     imageUrl: item.imageUrl || null,
+    checkoutSchema: item.checkoutSchema || null,
     metadata: item.metadata || null,
   });
 }
@@ -106,12 +161,51 @@ async function rethrowLedgerError(error, { ledger, currencyCode, totalPrice }) {
 }
 
 /**
- * 在事务内加咨询锁并统计目标用户该商品的待支付订单数量（防止并发/待支付突破持有上限）
+ * 在事务内按确定顺序加咨询锁（避免买家与受赠人不同时发生死锁）并统计待支付/累计购买量
  */
-async function lockAndCountPendingOrders(trx, recipientUserId, itemId) {
-  const lockKey = `shop_own:${recipientUserId}:${itemId}`;
-  await trx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
-  const [{ pendingQty }] = await trx
+async function lockAndCheckPurchaseQuota(trx, { buyerUserId, recipientUserId, item, quantity, orderType, now }) {
+  const lockKeys = [
+    `shop_buyer:${buyerUserId}:${item.id}`,
+    `shop_own:${recipientUserId}:${item.id}`,
+  ].sort();
+  for (const key of lockKeys) {
+    await trx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+  }
+
+  // 1. 历史累计限购检查（基于买家，统计所有非取消/非退款订单，含待支付）
+  if (item.maxPurchasePerUser !== null && item.maxPurchasePerUser !== undefined) {
+    const [{ purchasedQty }] = await trx
+      .select({
+        purchasedQty: sql`COALESCE(SUM(${shopOrders.quantity}), 0)::int`,
+      })
+      .from(shopOrders)
+      .where(
+        and(
+          eq(shopOrders.buyerUserId, buyerUserId),
+          eq(shopOrders.itemId, item.id),
+          notInArray(shopOrders.status, [SHOP_ORDER_STATUSES.CANCELLED, SHOP_ORDER_STATUSES.REFUNDED])
+        )
+      );
+    const currentPurchased = Number(purchasedQty || 0);
+    if (currentPurchased + quantity > item.maxPurchasePerUser) {
+      const canBuy = Math.max(0, item.maxPurchasePerUser - currentPurchased);
+      throw shopErr(
+        canBuy > 0
+          ? `每人累计限购 ${item.maxPurchasePerUser} 件，您最多还能购买 ${canBuy} 件`
+          : `您已达到该商品的累计限购上限（${item.maxPurchasePerUser} 件）`,
+        400,
+        'PURCHASE_LIMIT_EXCEEDED'
+      );
+    }
+  }
+
+  const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+  if (fulfillmentMode !== FULFILLMENT_MODES.INSTANT_INVENTORY) {
+    return { existingItem: null, hasActiveExisting: false, pendingQty: 0 };
+  }
+
+  // 2. 背包型商品：统计受赠人待支付订单并锁定 user_items 校验持有上限
+  const [{ pendingQty: rawPending }] = await trx
     .select({
       pendingQty: sql`COALESCE(SUM(${shopOrders.quantity}), 0)::int`,
     })
@@ -119,11 +213,100 @@ async function lockAndCountPendingOrders(trx, recipientUserId, itemId) {
     .where(
       and(
         eq(shopOrders.recipientUserId, recipientUserId),
-        eq(shopOrders.itemId, itemId),
-        eq(shopOrders.status, 'pending')
+        eq(shopOrders.itemId, item.id),
+        eq(shopOrders.status, SHOP_ORDER_STATUSES.PENDING)
       )
     );
-  return Number(pendingQty || 0);
+  const pendingQty = Number(rawPending || 0);
+
+  const [existingItem] = await trx
+    .select()
+    .from(userItems)
+    .where(and(eq(userItems.userId, recipientUserId), eq(userItems.itemId, item.id)))
+    .for('update')
+    .limit(1);
+
+  const hasActiveExisting = isItemRecordActive(existingItem, now);
+  const consumeType = item.consumeType || 'non_consumable';
+
+  if (consumeType === 'non_consumable') {
+    if (quantity > 1) {
+      throw shopErr(orderType === 'gift' ? '非消耗品每次只能赠送 1 个' : '非消耗品每次只能购买 1 个', 400);
+    }
+    if (hasActiveExisting) {
+      throw shopErr(orderType === 'gift' ? '对方已经拥有该商品' : '您已经拥有该商品', 400);
+    }
+    if (pendingQty > 0) {
+      throw shopErr(
+        orderType === 'gift'
+          ? '对方已存在该商品的待支付订单，请勿重复赠送'
+          : '您已有该商品的待支付订单，请完成支付或取消后再下单',
+        400
+      );
+    }
+  } else if (item.maxOwn !== null && item.maxOwn !== undefined) {
+    const currentQuantity = hasActiveExisting ? existingItem.quantity : 0;
+    if (currentQuantity + pendingQty + quantity > item.maxOwn) {
+      const canBuy = Math.max(0, item.maxOwn - currentQuantity - pendingQty);
+      const subject = orderType === 'gift' ? '对方' : '您';
+      throw shopErr(
+        canBuy > 0
+          ? `${subject}最多还能${orderType === 'gift' ? '接收' : '购买'} ${canBuy} 个（持有上限 ${item.maxOwn}${pendingQty > 0 ? `，含 ${pendingQty} 个待支付` : ''}）`
+          : `${subject}已达到该商品的持有上限（${item.maxOwn}${pendingQty > 0 ? `，含 ${pendingQty} 个待支付` : ''}）`,
+        400
+      );
+    }
+  }
+
+  return { existingItem, hasActiveExisting, pendingQty };
+}
+
+/**
+ * 统一校验商品可售状态、时间窗、赠送开关、支付通道、库存与买家表单
+ */
+function validateItemPurchasable(item, { orderType = 'purchase', paymentChannel = 'ledger', quantity = 1, buyerFormData = null, now = new Date() }) {
+  if (!item) {
+    throw shopErr('商品不存在', 404, 'ITEM_NOT_FOUND');
+  }
+  if (!item.isActive) {
+    throw shopErr('商品已下架', 400, 'ITEM_INACTIVE');
+  }
+
+  const saleStatus = getItemSaleStatus(item, now);
+  if (saleStatus === 'upcoming') {
+    throw shopErr('该商品尚未开售', 400, 'ITEM_NOT_YET_ON_SALE');
+  }
+  if (saleStatus === 'ended') {
+    throw shopErr('该商品销售已结束', 400, 'ITEM_SALE_ENDED');
+  }
+
+  if (orderType === 'gift' && item.isGiftable === false) {
+    throw shopErr('该商品不支持赠送', 400, 'ITEM_NOT_GIFTABLE');
+  }
+
+  if (paymentChannel === 'ledger' && item.allowLedgerPay === false) {
+    throw shopErr('该商品仅支持人民币直接购买', 400, 'LEDGER_PAY_DISABLED');
+  }
+
+  const stockMode = item.stockMode || STOCK_MODES.COUNTER;
+  if (stockMode !== STOCK_MODES.CODE_POOL && item.stock !== null && item.stock < quantity) {
+    throw shopErr('商品库存不足', 400, 'OUT_OF_STOCK');
+  }
+
+  const sanitizedBuyerForm = validateAndSanitizeBuyerForm(item.checkoutSchema, buyerFormData);
+  return { sanitizedBuyerForm };
+}
+
+/**
+ * 规范化履约回执对象（确保可安全存入 jsonb）
+ */
+function normalizeFulfillmentReceipt(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  try {
+    return JSON.parse(JSON.stringify(raw));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -154,7 +337,15 @@ export function parseMetadata(raw) {
  * @returns {Promise<Object>}
  */
 export async function getShopItems(options = {}) {
-  const { page = 1, limit = 20, type = null, includeInactive = false, userId = null } = options;
+  const {
+    page = 1,
+    limit = 20,
+    type = null,
+    category = null,
+    fulfillmentMode = null,
+    includeInactive = false,
+    userId = null,
+  } = options;
   const offset = (page - 1) * limit;
 
   try {
@@ -166,6 +357,12 @@ export async function getShopItems(options = {}) {
     }
     if (type) {
       conditions.push(eq(shopItems.type, type));
+    }
+    if (category) {
+      conditions.push(eq(shopItems.category, category));
+    }
+    if (fulfillmentMode) {
+      conditions.push(eq(shopItems.fulfillmentMode, fulfillmentMode));
     }
 
     if (conditions.length > 0) {
@@ -188,33 +385,70 @@ export async function getShopItems(options = {}) {
 
     const [{ count: total }] = await countQuery;
 
-    // 查询当前用户的 ownership 状态
-    let enrichedItems = items;
+    // 查询当前用户的持有量、历史累计购买量以及卡密池实时库存
+    const now = new Date();
+    const codePoolItemIds = items
+      .filter((i) => i.stockMode === STOCK_MODES.CODE_POOL)
+      .map((i) => i.id);
+    const poolStockMap =
+      codePoolItemIds.length > 0 ? await getBatchAvailablePoolStock(codePoolItemIds) : new Map();
+
+    let ownedMap = new Map();
+    let purchasedMap = new Map();
+
     if (userId && items.length > 0) {
-      const itemIds = items.map(i => i.id);
-      const ownedRecords = await db
-        .select({
-          itemId: userItems.itemId,
-          quantity: userItems.quantity,
-        })
-        .from(userItems)
-        .where(
-          and(
-            eq(userItems.userId, userId),
-            inArray(userItems.itemId, itemIds),
-            eq(userItems.status, 'active'),
-            notExpiredCondition()
+      const itemIds = items.map((i) => i.id);
+      const [ownedRecords, purchasedRecords] = await Promise.all([
+        db
+          .select({
+            itemId: userItems.itemId,
+            quantity: userItems.quantity,
+          })
+          .from(userItems)
+          .where(
+            and(
+              eq(userItems.userId, userId),
+              inArray(userItems.itemId, itemIds),
+              eq(userItems.status, 'active'),
+              notExpiredCondition(now)
+            )
+          ),
+        db
+          .select({
+            itemId: shopOrders.itemId,
+            totalQty: sql`COALESCE(SUM(${shopOrders.quantity}), 0)::int`,
+          })
+          .from(shopOrders)
+          .where(
+            and(
+              eq(shopOrders.buyerUserId, userId),
+              inArray(shopOrders.itemId, itemIds),
+              notInArray(shopOrders.status, [SHOP_ORDER_STATUSES.CANCELLED, SHOP_ORDER_STATUSES.REFUNDED])
+            )
           )
-        );
+          .groupBy(shopOrders.itemId),
+      ]);
 
-      const ownedMap = new Map(ownedRecords.map(r => [r.itemId, r.quantity]));
-
-      enrichedItems = items.map(item => ({
-        ...item,
-        owned: ownedMap.has(item.id),
-        ownedCount: ownedMap.get(item.id) || 0,
-      }));
+      ownedMap = new Map(ownedRecords.map((r) => [r.itemId, r.quantity]));
+      purchasedMap = new Map(purchasedRecords.map((r) => [r.itemId, Number(r.totalQty || 0)]));
     }
+
+    const enrichedItems = items.map((item) => ({
+      ...item,
+      stock:
+        item.stockMode === STOCK_MODES.CODE_POOL
+          ? (poolStockMap.has(item.id) ? poolStockMap.get(item.id) : 0)
+          : item.stock,
+      fiatPriceFen: getEffectiveFiatPriceFen(item),
+      saleStatus: getItemSaleStatus(item, now),
+      ...(userId
+        ? {
+            owned: ownedMap.has(item.id),
+            ownedCount: ownedMap.get(item.id) || 0,
+            purchasedCount: purchasedMap.get(item.id) || 0,
+          }
+        : {}),
+    }));
 
     return {
       items: enrichedItems,
@@ -239,18 +473,28 @@ export async function getShopItemById(itemId) {
     .from(shopItems)
     .where(eq(shopItems.id, itemId))
     .limit(1);
-  return item;
+  if (!item) return null;
+  const liveStock =
+    item.stockMode === STOCK_MODES.CODE_POOL
+      ? await getAvailablePoolStock(item.id)
+      : item.stock;
+  return {
+    ...item,
+    stock: liveStock,
+    fiatPriceFen: getEffectiveFiatPriceFen(item),
+    saleStatus: getItemSaleStatus(item),
+  };
 }
 
 /**
- * 购买商品
+ * 购买商品（站内货币结算）
  * @param {number} userId - 用户ID
  * @param {number} itemId - 商品ID
  * @param {number} [quantity=1] - 购买数量
- * @param {{ ledger: object, shop?: object, idempotencyKey?: string }} [deps] - 依赖注入
+ * @param {{ ledger: object, shop?: object, idempotencyKey?: string, buyerFormData?: object }} [deps] - 依赖注入
  * @returns {Promise<Object>}
  */
-export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idempotencyKey } = {}) {
+export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idempotencyKey, buyerFormData = null } = {}) {
   if (!ledger) {
     throw shopErr('账本服务不可用', 503, 'LEDGER_UNAVAILABLE');
   }
@@ -291,60 +535,34 @@ export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idem
         }
       }
 
-      // 1. 获取商品信息
+      // 1. 获取商品并统一校验可售性、时间窗、站内支付开关、库存与表单
       const [item] = await tx
         .select()
         .from(shopItems)
         .where(eq(shopItems.id, itemId))
         .limit(1);
 
-      if (!item) {
-        throw shopErr('商品不存在', 404);
-      }
+      const { sanitizedBuyerForm } = validateItemPurchasable(item, {
+        orderType: 'purchase',
+        paymentChannel: 'ledger',
+        quantity,
+        buyerFormData,
+        now,
+      });
 
-      if (!item.isActive) {
-        throw shopErr('商品已下架', 400);
-      }
+      // 2. 加锁校验累计限购与背包持有上限
+      const { existingItem, hasActiveExisting } = await lockAndCheckPurchaseQuota(tx, {
+        buyerUserId: userId,
+        recipientUserId: userId,
+        item,
+        quantity,
+        orderType: 'purchase',
+        now,
+      });
 
-      if (item.stock !== null && item.stock < quantity) {
-        throw shopErr('商品库存不足', 400);
-      }
-
-      // 2. 锁定用户该商品的持有校验（含待支付订单），避免并发突破 maxOwn 或重复购买
+      const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+      const stockMode = item.stockMode || STOCK_MODES.COUNTER;
       const consumeType = item.consumeType || 'non_consumable';
-      const pendingQty = await lockAndCountPendingOrders(tx, userId, itemId);
-
-      const [existingItem] = await tx
-        .select()
-        .from(userItems)
-        .where(and(eq(userItems.userId, userId), eq(userItems.itemId, itemId)))
-        .for('update')
-        .limit(1);
-
-      const hasActiveExisting = isItemRecordActive(existingItem, now);
-
-      if (consumeType === 'non_consumable') {
-        if (quantity > 1) {
-          throw shopErr('非消耗品每次只能购买 1 个', 400);
-        }
-        if (hasActiveExisting) {
-          throw shopErr('您已经拥有该商品', 400);
-        }
-        if (pendingQty > 0) {
-          throw shopErr('您已有该商品的待支付订单，请勿重复购买', 400);
-        }
-      } else {
-        const currentQuantity = hasActiveExisting ? existingItem.quantity : 0;
-        if (item.maxOwn !== null && currentQuantity + pendingQty + quantity > item.maxOwn) {
-          const canBuy = Math.max(0, item.maxOwn - currentQuantity - pendingQty);
-          throw shopErr(
-            canBuy > 0
-              ? `最多还能购买 ${canBuy} 个（持有上限 ${item.maxOwn}${pendingQty > 0 ? `，含 ${pendingQty} 个待支付` : ''}）`
-              : `您已达到该商品的持有上限（${item.maxOwn}${pendingQty > 0 ? `，含 ${pendingQty} 个待支付` : ''}）`,
-            400
-          );
-        }
-      }
 
       // 2.5 调用商品类型履约前置校验（如勋章扩展注册的 'badge' 处理器）
       const itemMeta = parseMetadata(item.metadata);
@@ -357,14 +575,20 @@ export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idem
           item,
           itemMeta,
           quantity,
+          buyerFormData: sanitizedBuyerForm,
           source: 'shop_buy',
         });
       }
 
-      // 3. 创建订单快照记录并扣款
+      // 2.6 卡密池商品加锁校验实时可用余量（扣除进行中的外部支付 pending 订单，防止跨渠道超卖）
+      if (stockMode === STOCK_MODES.CODE_POOL) {
+        await lockAndAssertCodePoolAvailable(tx, item.id, quantity);
+      }
+
+      // 3. 创建订单号并扣款
       const orderNo = generateOrderNo();
       const currencyCode = item.currencyCode;
-      const unitPrice = Number(item.price);
+      const unitPrice = Number(item.price || 0);
       const totalPrice = unitPrice * quantity;
       let newBalance;
       let ledgerTransactionId = null;
@@ -385,6 +609,7 @@ export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idem
               itemId: item.id,
               itemName: item.name,
               itemType: item.type,
+              fulfillmentMode,
               quantity,
             },
             tx,
@@ -403,39 +628,42 @@ export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idem
         newBalance = Number(account?.balance || 0);
       }
 
-      // 4. 发放商品给用户
-      let userItem;
-      if (existingItem) {
-        const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
-          ? existingItem.quantity + quantity
-          : quantity;
-        const [updated] = await tx
-          .update(userItems)
-          .set({
-            quantity: nextQuantity,
-            status: 'active',
-            expiresAt: null,
-          })
-          .where(eq(userItems.id, existingItem.id))
-          .returning();
-        userItem = updated;
-      } else {
-        const [created] = await tx
-          .insert(userItems)
-          .values({
-            userId,
-            itemId,
-            isEquipped: false,
-            quantity,
-            status: 'active',
-          })
-          .returning();
-        userItem = created;
+      // 4. 仅背包型商品发放进 user_items
+      let userItem = null;
+      if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
+        if (existingItem) {
+          const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
+            ? existingItem.quantity + quantity
+            : quantity;
+          const [updated] = await tx
+            .update(userItems)
+            .set({
+              quantity: nextQuantity,
+              status: 'active',
+              expiresAt: null,
+            })
+            .where(eq(userItems.id, existingItem.id))
+            .returning();
+          userItem = updated;
+        } else {
+          const [created] = await tx
+            .insert(userItems)
+            .values({
+              userId,
+              itemId,
+              isEquipped: false,
+              quantity,
+              status: 'active',
+            })
+            .returning();
+          userItem = created;
+        }
       }
 
-      // 5. 执行商品类型履约动作（同一事务内，失败整体回滚）
+      // 5. 执行商品类型履约动作并保留回执（同一事务内，失败整体回滚）
+      let fulfillmentReceipt = null;
       if (fulfillmentHandler?.fulfill) {
-        await fulfillmentHandler.fulfill({
+        const rawReceipt = await fulfillmentHandler.fulfill({
           tx,
           userId,
           recipientUserId: userId,
@@ -443,12 +671,15 @@ export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idem
           itemMeta,
           userItem,
           quantity,
+          orderNo,
+          buyerFormData: sanitizedBuyerForm,
           source: 'shop_buy',
         });
+        fulfillmentReceipt = normalizeFulfillmentReceipt(rawReceipt);
       }
 
-      // 6. 原子扣减库存（WHERE stock >= quantity 防止并发超卖）
-      if (item.stock !== null) {
+      // 6. 原子扣减数字库存（卡密池商品在落单后原子分配卡密）
+      if (stockMode !== STOCK_MODES.CODE_POOL && item.stock !== null) {
         const [updatedItem] = await tx
           .update(shopItems)
           .set({
@@ -462,8 +693,13 @@ export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idem
         }
       }
 
-      // 7. 落库成交订单快照
-      const [order] = await tx
+      // 7. 落库成交订单快照（异步人工/实物商品进入 awaiting_fulfillment）
+      const isAsyncManual = fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL;
+      const orderStatus = isAsyncManual
+        ? SHOP_ORDER_STATUSES.AWAITING_FULFILLMENT
+        : SHOP_ORDER_STATUSES.FULFILLED;
+
+      let [order] = await tx
         .insert(shopOrders)
         .values({
           orderNo,
@@ -476,18 +712,49 @@ export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idem
           unitPrice,
           totalAmount: totalPrice,
           currencyCode,
+          fulfillmentMode,
           paymentChannel: 'ledger',
+          settledCurrency: currencyCode,
+          settledUnitAmount: unitPrice,
+          settledTotalAmount: totalPrice,
           ledgerTransactionId,
           idempotencyKey: scopedIdempotencyKey,
-          status: 'fulfilled',
-          fulfilledAt: now,
+          status: orderStatus,
+          buyerFormData: sanitizedBuyerForm,
+          fulfillmentReceipt,
+          fulfilledAt: isAsyncManual ? null : now,
+          completedAt: isAsyncManual ? null : now,
         })
         .returning();
 
+      // 8. 若为卡密池交付商品，在同一事务内原子分配卡密并写入订单交付物明细
+      let deliverables = [];
+      if (fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY && stockMode === STOCK_MODES.CODE_POOL) {
+        deliverables = await allocateCodesFromPool(tx, {
+          itemId: item.id,
+          quantity,
+          orderId: order.id,
+          ownerUserId: userId,
+          usageGuide: itemMeta.usageGuide || null,
+        });
+        const nextReceipt = {
+          ...(fulfillmentReceipt || {}),
+          deliverableCount: deliverables.length,
+          deliverableIds: deliverables.map((d) => d.id),
+        };
+        const [updatedOrder] = await tx
+          .update(shopOrders)
+          .set({ fulfillmentReceipt: nextReceipt })
+          .where(eq(shopOrders.id, order.id))
+          .returning();
+        order = updatedOrder;
+      }
+
       return {
-        message: '购买成功',
+        message: isAsyncManual ? '下单成功，请等待发货' : '购买成功',
         item: userItem,
         order,
+        deliverables,
         balance: newBalance,
       };
     });
@@ -741,23 +1008,132 @@ export async function getEquippedAvatarFrame(userId) {
 // ============= 管理员功能 =============
 
 /**
+ * 规范化管理员提交的商品字段，确保定价渠道、时间窗与表单定义合法
+ */
+function sanitizeShopItemPayload(data, existing = null) {
+  const payload = { ...data };
+
+  if (payload.metadata !== undefined) {
+    if (payload.metadata && typeof payload.metadata !== 'string') {
+      payload.metadata = JSON.stringify(payload.metadata);
+    }
+    if (payload.metadata === '') payload.metadata = null;
+  }
+
+  // 处理数值/可空整数字段
+  const parseNullableInt = (val) => {
+    if (val === '' || val === null) return null;
+    if (val === undefined) return undefined;
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.floor(n) : null;
+  };
+
+  if (payload.stock !== undefined) payload.stock = parseNullableInt(payload.stock);
+  if (payload.maxOwn !== undefined) payload.maxOwn = parseNullableInt(payload.maxOwn);
+  if (payload.maxPurchasePerUser !== undefined) {
+    payload.maxPurchasePerUser = parseNullableInt(payload.maxPurchasePerUser);
+  }
+  if (payload.fiatPriceFen !== undefined) {
+    const parsedFiat = parseNullableInt(payload.fiatPriceFen);
+    payload.fiatPriceFen = parsedFiat !== null && parsedFiat > 0 ? parsedFiat : null;
+  }
+
+  // 兼容旧前端仅通过 metadata.fiatPriceFen 传参的情况
+  if (payload.fiatPriceFen === undefined && payload.metadata !== undefined) {
+    const meta = parseMetadata(payload.metadata);
+    if (Number.isSafeInteger(Number(meta?.fiatPriceFen)) && Number(meta.fiatPriceFen) > 0) {
+      payload.fiatPriceFen = Number(meta.fiatPriceFen);
+    }
+  }
+
+  // 当正式列 fiatPriceFen 明确更新时，同步清理 metadata 中的冗余 fiatPriceFen 防止冲突
+  if (payload.fiatPriceFen !== undefined) {
+    const baseMetaRaw = payload.metadata !== undefined ? payload.metadata : existing?.metadata;
+    if (baseMetaRaw) {
+      const parsedMeta = parseMetadata(baseMetaRaw);
+      if (parsedMeta && Object.prototype.hasOwnProperty.call(parsedMeta, 'fiatPriceFen')) {
+        delete parsedMeta.fiatPriceFen;
+        payload.metadata = Object.keys(parsedMeta).length > 0 ? JSON.stringify(parsedMeta) : null;
+      }
+    }
+  }
+
+  // 处理履约模式与库存模式校验
+  if (payload.fulfillmentMode !== undefined) {
+    if (!VALID_FULFILLMENT_MODES.includes(payload.fulfillmentMode)) {
+      throw shopErr(`不支持的履约模式: ${payload.fulfillmentMode}`, 400, 'INVALID_FULFILLMENT_MODE');
+    }
+  }
+  if (payload.stockMode !== undefined) {
+    if (!VALID_STOCK_MODES.includes(payload.stockMode)) {
+      throw shopErr(`不支持的库存模式: ${payload.stockMode}`, 400, 'INVALID_STOCK_MODE');
+    }
+    if (payload.stockMode === STOCK_MODES.CODE_POOL || payload.stockMode === STOCK_MODES.UNLIMITED) {
+      payload.stock = null;
+    }
+  }
+
+  // 处理销售时间窗
+  const parseNullableDate = (val) => {
+    if (val === '' || val === null) return null;
+    if (val === undefined) return undefined;
+    const d = new Date(val);
+    if (Number.isNaN(d.getTime())) {
+      throw shopErr('销售时间格式无效', 400, 'INVALID_SALE_TIME');
+    }
+    return d;
+  };
+  if (payload.saleStartAt !== undefined) payload.saleStartAt = parseNullableDate(payload.saleStartAt);
+  if (payload.saleEndAt !== undefined) payload.saleEndAt = parseNullableDate(payload.saleEndAt);
+
+  // 处理买家表单定义
+  if (payload.checkoutSchema !== undefined) {
+    payload.checkoutSchema = normalizeCheckoutSchema(payload.checkoutSchema);
+  }
+
+  // 合并校验：至少开启一种结算通道；结束时间必须晚于开始时间
+  const effectiveAllowLedger =
+    payload.allowLedgerPay !== undefined
+      ? Boolean(payload.allowLedgerPay)
+      : (existing ? existing.allowLedgerPay !== false : true);
+  const effectiveFiatFen =
+    payload.fiatPriceFen !== undefined
+      ? payload.fiatPriceFen
+      : (existing ? getEffectiveFiatPriceFen(existing) : null);
+
+  if (!effectiveAllowLedger && (!effectiveFiatFen || effectiveFiatFen <= 0)) {
+    throw shopErr('关闭站内货币支付时，必须配置大于 0 的人民币直购价', 400, 'PAYMENT_CHANNEL_REQUIRED');
+  }
+
+  const effectiveStart = payload.saleStartAt !== undefined ? payload.saleStartAt : existing?.saleStartAt;
+  const effectiveEnd = payload.saleEndAt !== undefined ? payload.saleEndAt : existing?.saleEndAt;
+  if (effectiveStart && effectiveEnd && new Date(effectiveEnd) <= new Date(effectiveStart)) {
+    throw shopErr('停售时间必须晚于开售时间', 400, 'INVALID_SALE_WINDOW');
+  }
+
+  if (payload.price === undefined && !existing) {
+    payload.price = 0;
+  }
+
+  return payload;
+}
+
+/**
  * 创建商品
  * @param {Object} data
  * @returns
  */
 export async function createShopItem(data) {
-  let metadata = data.metadata;
-  if (metadata && typeof metadata !== 'string') {
-    metadata = JSON.stringify(metadata);
-  }
+  const sanitized = sanitizeShopItemPayload(data);
 
   const [item] = await db
     .insert(shopItems)
     .values({
-      ...data,
-      metadata,
-      stock: data.stock === '' || data.stock === null ? null : Number(data.stock),
-      maxOwn: data.maxOwn === '' || data.maxOwn === null ? null : (data.maxOwn !== undefined ? Number(data.maxOwn) : null),
+      ...sanitized,
+      stock: sanitized.stock === undefined ? null : sanitized.stock,
+      maxOwn: sanitized.maxOwn === undefined ? null : sanitized.maxOwn,
+      maxPurchasePerUser: sanitized.maxPurchasePerUser === undefined ? null : sanitized.maxPurchasePerUser,
+      fiatPriceFen: sanitized.fiatPriceFen === undefined ? null : sanitized.fiatPriceFen,
     })
     .returning();
   return item;
@@ -770,28 +1146,17 @@ export async function createShopItem(data) {
  * @returns
  */
 export async function updateShopItem(id, data) {
-  const updateData = { ...data };
-  
-  if (updateData.metadata !== undefined) {
-    if (updateData.metadata && typeof updateData.metadata !== 'string') {
-      updateData.metadata = JSON.stringify(updateData.metadata);
-    }
-    if (updateData.metadata === '') updateData.metadata = null;
+  const [existing] = await db
+    .select()
+    .from(shopItems)
+    .where(eq(shopItems.id, id))
+    .limit(1);
+
+  if (!existing) {
+    throw shopErr('商品不存在', 404, 'ITEM_NOT_FOUND');
   }
 
-  // 处理 stock
-  if (updateData.stock === '') {
-    updateData.stock = null;
-  } else if (updateData.stock !== undefined && updateData.stock !== null) {
-    updateData.stock = Number(updateData.stock);
-  }
-
-  // 处理 maxOwn
-  if (updateData.maxOwn === '') {
-    updateData.maxOwn = null;
-  } else if (updateData.maxOwn !== undefined && updateData.maxOwn !== null) {
-    updateData.maxOwn = Number(updateData.maxOwn);
-  }
+  const updateData = sanitizeShopItemPayload(data, existing);
 
   const [item] = await db
     .update(shopItems)
@@ -874,7 +1239,7 @@ export async function disableItemsByBadgeId(badgeId) {
  * @param {{ ledger: object, shop?: object }} [deps]
  * @returns {Promise<Object>}
  */
-export async function giftItem(senderId, receiverId, itemId, message, quantity = 1, { ledger, shop, idempotencyKey } = {}) {
+export async function giftItem(senderId, receiverId, itemId, message, quantity = 1, { ledger, shop, idempotencyKey, buyerFormData = null } = {}) {
   if (!ledger) {
     throw shopErr('账本服务不可用', 503, 'LEDGER_UNAVAILABLE');
   }
@@ -909,16 +1274,20 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
         }
       }
 
-      // 1. 获取商品信息
+      // 1. 获取商品并统一校验可售性、赠送开关、站内支付开关、库存与表单
       const [item] = await tx
         .select()
         .from(shopItems)
         .where(eq(shopItems.id, itemId))
         .limit(1);
 
-      if (!item) throw shopErr('商品不存在', 404);
-      if (!item.isActive) throw shopErr('商品已下架', 400);
-      if (item.stock !== null && item.stock < quantity) throw shopErr('商品库存不足', 400);
+      const { sanitizedBuyerForm } = validateItemPurchasable(item, {
+        orderType: 'gift',
+        paymentChannel: 'ledger',
+        quantity,
+        buyerFormData,
+        now,
+      });
 
       if (senderId === receiverId) {
         throw shopErr('不能赠送给自己，请直接购买', 400);
@@ -939,39 +1308,19 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
         .where(eq(users.id, senderId))
         .limit(1);
 
-      // 2. 锁定接收者该商品的持有校验（含待支付订单）
+      // 2. 加锁校验买家累计限购与接收者持有上限
+      const { existingItem, hasActiveExisting } = await lockAndCheckPurchaseQuota(tx, {
+        buyerUserId: senderId,
+        recipientUserId: receiverId,
+        item,
+        quantity,
+        orderType: 'gift',
+        now,
+      });
+
+      const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+      const stockMode = item.stockMode || STOCK_MODES.COUNTER;
       const consumeType = item.consumeType || 'non_consumable';
-      const pendingQty = await lockAndCountPendingOrders(tx, receiverId, itemId);
-
-      const [existingItem] = await tx
-        .select()
-        .from(userItems)
-        .where(and(eq(userItems.userId, receiverId), eq(userItems.itemId, itemId)))
-        .for('update')
-        .limit(1);
-
-      const hasActiveExisting = isItemRecordActive(existingItem, now);
-
-      if (consumeType === 'non_consumable') {
-        if (quantity > 1) throw shopErr('非消耗品每次只能赠送 1 个', 400);
-        if (hasActiveExisting) {
-          throw shopErr('对方已经拥有该商品', 400);
-        }
-        if (pendingQty > 0) {
-          throw shopErr('对方已存在该商品的待支付订单，请勿重复赠送', 400);
-        }
-      } else {
-        const currentQuantity = hasActiveExisting ? existingItem.quantity : 0;
-        if (item.maxOwn !== null && currentQuantity + pendingQty + quantity > item.maxOwn) {
-          const canGift = Math.max(0, item.maxOwn - currentQuantity - pendingQty);
-          throw shopErr(
-            canGift > 0
-              ? `对方最多还能接收 ${canGift} 个（持有上限 ${item.maxOwn}${pendingQty > 0 ? `，含 ${pendingQty} 个待支付` : ''}）`
-              : `对方已达到该商品的持有上限（${item.maxOwn}${pendingQty > 0 ? `，含 ${pendingQty} 个待支付` : ''}）`,
-            400
-          );
-        }
-      }
 
       // 2.5 商品类型履约前置校验（如受赠者是否已拥有该勋章）
       const itemMeta = parseMetadata(item.metadata);
@@ -984,14 +1333,20 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
           item,
           itemMeta,
           quantity,
+          buyerFormData: sanitizedBuyerForm,
           source: 'shop_gift',
         });
+      }
+
+      // 2.6 卡密池商品加锁校验实时可用余量（扣除进行中的外部支付 pending 订单，防止跨渠道超卖）
+      if (stockMode === STOCK_MODES.CODE_POOL) {
+        await lockAndAssertCodePoolAvailable(tx, item.id, quantity);
       }
 
       // 3. 通过 LedgerService 在同一事务内扣除发送者余额
       const orderNo = generateOrderNo();
       const currencyCode = item.currencyCode;
-      const unitPrice = Number(item.price);
+      const unitPrice = Number(item.price || 0);
       const totalPrice = unitPrice * quantity;
       let newBalance;
       let ledgerTransactionId = null;
@@ -1016,6 +1371,7 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
               receiverId,
               itemId,
               quantity,
+              fulfillmentMode,
               message,
               giftedAt: now.toISOString(),
             },
@@ -1035,7 +1391,7 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
         newBalance = Number(account?.balance || 0);
       }
 
-      // 4. 发放商品给接收者
+      // 4. 仅背包型商品发放进接收者 user_items
       const giftMeta = JSON.stringify({
         fromUserId: senderId,
         fromUsername: sender?.username,
@@ -1044,39 +1400,42 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
         giftedAt: now.toISOString(),
       });
 
-      let userItem;
-      if (existingItem) {
-        const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
-          ? existingItem.quantity + quantity
-          : quantity;
-        const [updated] = await tx
-          .update(userItems)
-          .set({
-            quantity: nextQuantity,
-            status: 'active',
-            expiresAt: null,
-            metadata: giftMeta,
-          })
-          .where(eq(userItems.id, existingItem.id))
-          .returning();
-        userItem = updated;
-      } else {
-        const [created] = await tx
-          .insert(userItems)
-          .values({
-            userId: receiverId,
-            itemId: item.id,
-            quantity,
-            status: 'active',
-            metadata: giftMeta,
-          })
-          .returning();
-        userItem = created;
+      let userItem = null;
+      if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
+        if (existingItem) {
+          const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
+            ? existingItem.quantity + quantity
+            : quantity;
+          const [updated] = await tx
+            .update(userItems)
+            .set({
+              quantity: nextQuantity,
+              status: 'active',
+              expiresAt: null,
+              metadata: giftMeta,
+            })
+            .where(eq(userItems.id, existingItem.id))
+            .returning();
+          userItem = updated;
+        } else {
+          const [created] = await tx
+            .insert(userItems)
+            .values({
+              userId: receiverId,
+              itemId: item.id,
+              quantity,
+              status: 'active',
+              metadata: giftMeta,
+            })
+            .returning();
+          userItem = created;
+        }
       }
 
-      // 5. 执行商品类型履约动作（同一事务内，失败则整体回滚）
+      // 5. 执行商品类型履约动作并保留回执（同一事务内，失败则整体回滚）
+      let fulfillmentReceipt = null;
       if (fulfillmentHandler?.fulfill) {
-        await fulfillmentHandler.fulfill({
+        const rawReceipt = await fulfillmentHandler.fulfill({
           tx,
           userId: senderId,
           recipientUserId: receiverId,
@@ -1084,12 +1443,15 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
           itemMeta,
           userItem,
           quantity,
+          orderNo,
+          buyerFormData: sanitizedBuyerForm,
           source: 'shop_gift',
         });
+        fulfillmentReceipt = normalizeFulfillmentReceipt(rawReceipt);
       }
 
-      // 6. 原子扣减库存（WHERE stock >= quantity 防止并发超卖）
-      if (item.stock !== null) {
+      // 6. 原子扣减数字库存（卡密池商品在落单后原子分配卡密）
+      if (stockMode !== STOCK_MODES.CODE_POOL && item.stock !== null) {
         const [updatedItem] = await tx
           .update(shopItems)
           .set({ stock: sql`${shopItems.stock} - ${quantity}` })
@@ -1102,7 +1464,12 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
       }
 
       // 7. 落库赠送订单快照
-      const [order] = await tx
+      const isAsyncManual = fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL;
+      const orderStatus = isAsyncManual
+        ? SHOP_ORDER_STATUSES.AWAITING_FULFILLMENT
+        : SHOP_ORDER_STATUSES.FULFILLED;
+
+      let [order] = await tx
         .insert(shopOrders)
         .values({
           orderNo,
@@ -1115,17 +1482,46 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
           unitPrice,
           totalAmount: totalPrice,
           currencyCode,
+          fulfillmentMode,
           paymentChannel: 'ledger',
+          settledCurrency: currencyCode,
+          settledUnitAmount: unitPrice,
+          settledTotalAmount: totalPrice,
           ledgerTransactionId,
           idempotencyKey: scopedIdempotencyKey,
-          status: 'fulfilled',
+          status: orderStatus,
           giftMessage: message || null,
-          fulfilledAt: now,
+          buyerFormData: sanitizedBuyerForm,
+          fulfillmentReceipt,
+          fulfilledAt: isAsyncManual ? null : now,
+          completedAt: isAsyncManual ? null : now,
         })
         .returning();
 
+      // 8. 若为卡密池交付商品，在同一事务内原子分配卡密给受赠人
+      if (fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY && stockMode === STOCK_MODES.CODE_POOL) {
+        const deliverables = await allocateCodesFromPool(tx, {
+          itemId: item.id,
+          quantity,
+          orderId: order.id,
+          ownerUserId: receiverId,
+          usageGuide: itemMeta.usageGuide || null,
+        });
+        const nextReceipt = {
+          ...(fulfillmentReceipt || {}),
+          deliverableCount: deliverables.length,
+          deliverableIds: deliverables.map((d) => d.id),
+        };
+        const [updatedOrder] = await tx
+          .update(shopOrders)
+          .set({ fulfillmentReceipt: nextReceipt })
+          .where(eq(shopOrders.id, order.id))
+          .returning();
+        order = updatedOrder;
+      }
+
       return {
-        message: '赠送成功',
+        message: isAsyncManual ? '赠送下单成功，请等待发货' : '赠送成功',
         order,
         balance: newBalance,
         // 返回通知所需数据
@@ -1300,7 +1696,14 @@ export async function useItem(userId, userItemId, useData = {}, { shop } = {}) {
 /**
  * 查询商城订单列表（附带买家/受赠者用户名、商品快照解析与币种展示信息）
  */
-export async function getShopOrders({ userId = null, status = null, page = 1, limit = 20, isAdmin = false } = {}) {
+export async function getShopOrders({
+  userId = null,
+  status = null,
+  fulfillmentMode = null,
+  page = 1,
+  limit = 20,
+  isAdmin = false,
+} = {}) {
   const offset = (page - 1) * limit;
   const conditions = [];
 
@@ -1311,6 +1714,9 @@ export async function getShopOrders({ userId = null, status = null, page = 1, li
   }
   if (status) {
     conditions.push(eq(shopOrders.status, status));
+  }
+  if (fulfillmentMode) {
+    conditions.push(eq(shopOrders.fulfillmentMode, fulfillmentMode));
   }
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
@@ -1336,9 +1742,16 @@ export async function getShopOrders({ userId = null, status = null, page = 1, li
         .filter((id) => id !== null && id !== undefined)
     ),
   ];
-  const currencyCodes = [...new Set(rows.map((r) => r.currencyCode).filter(Boolean))];
+  const currencyCodes = [
+    ...new Set(
+      rows
+        .flatMap((r) => [r.currencyCode, r.settledCurrency])
+        .filter((c) => Boolean(c) && c !== 'CNY')
+    ),
+  ];
 
-  const [userRows, currencyRows] = await Promise.all([
+  const orderIds = rows.map((r) => r.id);
+  const [userRows, currencyRows, deliverableCountRows] = await Promise.all([
     userIds.length > 0
       ? db
           .select({ id: users.id, username: users.username, name: users.name })
@@ -1356,21 +1769,47 @@ export async function getShopOrders({ userId = null, status = null, page = 1, li
           .from(sysCurrencies)
           .where(inArray(sysCurrencies.code, currencyCodes))
       : [],
+    orderIds.length > 0
+      ? db
+          .select({
+            orderId: shopOrderDeliverables.orderId,
+            count: count(),
+          })
+          .from(shopOrderDeliverables)
+          .where(inArray(shopOrderDeliverables.orderId, orderIds))
+          .groupBy(shopOrderDeliverables.orderId)
+      : [],
   ]);
 
   const userMap = new Map(userRows.map((u) => [u.id, u]));
   const currencyMap = new Map(currencyRows.map((c) => [c.code, c]));
+  const deliverableCountMap = new Map(deliverableCountRows.map((r) => [r.orderId, Number(r.count || 0)]));
 
   const items = rows.map((row) => {
     const snapshot = parseMetadata(row.itemSnapshot);
     const buyer = row.buyerUserId ? userMap.get(row.buyerUserId) : null;
     const recipient = row.recipientUserId ? userMap.get(row.recipientUserId) : null;
     const curr = currencyMap.get(row.currencyCode);
+    const effectiveSettledCurrency = row.settledCurrency || row.currencyCode;
+    const isFiatSettled = effectiveSettledCurrency === 'CNY';
+    const settledCurrMeta = isFiatSettled
+      ? { name: '人民币', symbol: '¥', precision: 2 }
+      : (currencyMap.get(effectiveSettledCurrency) || curr);
+
     return {
       ...row,
       itemName: snapshot.name || `商品 #${row.itemId}`,
       itemType: snapshot.type || 'custom',
+      itemCategory: snapshot.category || 'general',
       itemImageUrl: snapshot.imageUrl || null,
+      fulfillmentMode: row.fulfillmentMode || snapshot.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY,
+      deliverableCount: deliverableCountMap.get(row.id) || 0,
+      settledCurrency: effectiveSettledCurrency,
+      settledUnitAmount: row.settledUnitAmount ?? row.unitPrice,
+      settledTotalAmount: row.settledTotalAmount ?? row.totalAmount,
+      settledCurrencyName: settledCurrMeta?.name || effectiveSettledCurrency,
+      settledCurrencySymbol: settledCurrMeta?.symbol || '',
+      settledCurrencyPrecision: settledCurrMeta?.precision ?? 0,
       buyerUsername: buyer?.username || null,
       buyerName: buyer?.name || null,
       recipientUsername: recipient?.username || null,
@@ -1385,7 +1824,7 @@ export async function getShopOrders({ userId = null, status = null, page = 1, li
 }
 
 /**
- * 创建待支付商城订单（P2 外部支付直购预留：预扣库存 + 落 pending 订单快照）
+ * 创建待支付商城订单（外部支付直购：预扣库存 + 落 pending 订单快照，含实付法币金额与买家表单）
  */
 export async function createPendingOrder({
   buyerUserId,
@@ -1394,7 +1833,11 @@ export async function createPendingOrder({
   quantity = 1,
   paymentChannel = 'external_payment',
   paymentOrderNo = null,
+  settledCurrency = null,
+  settledUnitAmount = null,
+  settledTotalAmount = null,
   giftMessage = null,
+  buyerFormData = null,
   idempotencyKey = null,
   shop = null,
   tx = null,
@@ -1421,8 +1864,14 @@ export async function createPendingOrder({
     }
 
     const [item] = await trx.select().from(shopItems).where(eq(shopItems.id, itemId)).limit(1);
-    if (!item) throw shopErr('商品不存在', 404);
-    if (!item.isActive) throw shopErr('商品已下架', 400);
+
+    const { sanitizedBuyerForm } = validateItemPurchasable(item, {
+      orderType,
+      paymentChannel,
+      quantity,
+      buyerFormData,
+      now,
+    });
 
     if (orderType === 'gift') {
       const [receiver] = await trx
@@ -1433,37 +1882,14 @@ export async function createPendingOrder({
       if (!receiver) throw shopErr('接收用户不存在', 404);
     }
 
-    const consumeType = item.consumeType || 'non_consumable';
-    const pendingQty = await lockAndCountPendingOrders(trx, targetRecipientId, itemId);
-
-    const [existingItem] = await trx
-      .select()
-      .from(userItems)
-      .where(and(eq(userItems.userId, targetRecipientId), eq(userItems.itemId, itemId)))
-      .for('update')
-      .limit(1);
-
-    const hasActiveExisting = isItemRecordActive(existingItem, now);
-    if (consumeType === 'non_consumable') {
-      if (quantity > 1) throw shopErr('非消耗品每次只能购买 1 个', 400);
-      if (hasActiveExisting) throw shopErr(orderType === 'gift' ? '对方已经拥有该商品' : '您已经拥有该商品', 400);
-      if (pendingQty > 0) {
-        throw shopErr(
-          orderType === 'gift'
-            ? '对方已存在该商品的待支付订单，请勿重复下单'
-            : '您已存在该商品的待支付订单，请完成支付或取消后再下单',
-          400
-        );
-      }
-    } else if (item.maxOwn !== null) {
-      const currentQty = hasActiveExisting ? existingItem.quantity : 0;
-      if (currentQty + pendingQty + quantity > item.maxOwn) {
-        throw shopErr(
-          `已超出该商品的持有上限（${item.maxOwn}${pendingQty > 0 ? `，含 ${pendingQty} 个待支付` : ''}）`,
-          400
-        );
-      }
-    }
+    await lockAndCheckPurchaseQuota(trx, {
+      buyerUserId,
+      recipientUserId: targetRecipientId,
+      item,
+      quantity,
+      orderType,
+      now,
+    });
 
     const itemMeta = parseMetadata(item.metadata);
     const handler = shop?.getFulfillmentHandler?.(item.type);
@@ -1475,11 +1901,15 @@ export async function createPendingOrder({
         item,
         itemMeta,
         quantity,
+        buyerFormData: sanitizedBuyerForm,
         source: orderType === 'gift' ? 'shop_gift' : 'shop_buy',
       });
     }
 
-    if (item.stock !== null) {
+    const stockMode = item.stockMode || STOCK_MODES.COUNTER;
+    if (stockMode === STOCK_MODES.CODE_POOL) {
+      await lockAndAssertCodePoolAvailable(trx, item.id, quantity);
+    } else if (item.stock !== null) {
       const [reserved] = await trx
         .update(shopItems)
         .set({ stock: sql`${shopItems.stock} - ${quantity}` })
@@ -1488,7 +1918,13 @@ export async function createPendingOrder({
       if (!reserved) throw shopErr('商品库存不足', 400);
     }
 
-    const unitPrice = Number(item.price);
+    const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+    const unitPrice = Number(item.price || 0);
+    const totalAmount = unitPrice * quantity;
+    const effectiveSettledCurrency = settledCurrency || item.currencyCode;
+    const effectiveSettledUnit = settledUnitAmount !== null ? Number(settledUnitAmount) : unitPrice;
+    const effectiveSettledTotal = settledTotalAmount !== null ? Number(settledTotalAmount) : effectiveSettledUnit * quantity;
+
     const [order] = await trx
       .insert(shopOrders)
       .values({
@@ -1500,13 +1936,18 @@ export async function createPendingOrder({
         itemSnapshot: buildItemSnapshot(item),
         quantity,
         unitPrice,
-        totalAmount: unitPrice * quantity,
+        totalAmount,
         currencyCode: item.currencyCode,
+        fulfillmentMode,
         paymentChannel,
+        settledCurrency: effectiveSettledCurrency,
+        settledUnitAmount: effectiveSettledUnit,
+        settledTotalAmount: effectiveSettledTotal,
         paymentOrderNo,
         idempotencyKey: scopedIdempotencyKey,
-        status: 'pending',
+        status: SHOP_ORDER_STATUSES.PENDING,
         giftMessage: giftMessage || null,
+        buyerFormData: sanitizedBuyerForm,
       })
       .returning();
 
@@ -1517,7 +1958,7 @@ export async function createPendingOrder({
 }
 
 /**
- * 履约待支付商城订单（P2 支付成功 Webhook 在同一 tx 内调用，幂等安全）
+ * 履约待支付商城订单（外部支付成功 Webhook 在同一 tx 内调用，幂等安全）
  */
 export async function fulfillOrder(orderNo, { tx = null, paymentOrderNo = null, shop = null } = {}) {
   const run = async (trx) => {
@@ -1530,8 +1971,14 @@ export async function fulfillOrder(orderNo, { tx = null, paymentOrderNo = null, 
       .limit(1);
 
     if (!order) throw shopErr('订单不存在', 404);
-    if (order.status === 'fulfilled') return { order, deduplicated: true };
-    if (order.status !== 'pending' && order.status !== 'paid') {
+    if (
+      order.status === SHOP_ORDER_STATUSES.FULFILLED ||
+      order.status === SHOP_ORDER_STATUSES.AWAITING_FULFILLMENT ||
+      order.status === SHOP_ORDER_STATUSES.SHIPPED
+    ) {
+      return { order, deduplicated: true };
+    }
+    if (order.status !== SHOP_ORDER_STATUSES.PENDING && order.status !== SHOP_ORDER_STATUSES.PAID) {
       throw shopErr(`订单状态 '${order.status}' 不允许履约`, 400);
     }
 
@@ -1539,69 +1986,73 @@ export async function fulfillOrder(orderNo, { tx = null, paymentOrderNo = null, 
     if (!item) throw shopErr('商品定义不存在', 404);
 
     const recipientUserId = order.recipientUserId || order.buyerUserId;
+    const fulfillmentMode = order.fulfillmentMode || item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
     const consumeType = item.consumeType || 'non_consumable';
 
-    const [existingItem] = await trx
-      .select()
-      .from(userItems)
-      .where(and(eq(userItems.userId, recipientUserId), eq(userItems.itemId, order.itemId)))
-      .for('update')
-      .limit(1);
+    let userItem = null;
+    if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
+      const [existingItem] = await trx
+        .select()
+        .from(userItems)
+        .where(and(eq(userItems.userId, recipientUserId), eq(userItems.itemId, order.itemId)))
+        .for('update')
+        .limit(1);
 
-    const hasActiveExisting = isItemRecordActive(existingItem, now);
-    let giftMeta = null;
-    if (order.orderType === 'gift') {
-      const [sender] = order.buyerUserId
-        ? await trx
-            .select({ username: users.username, name: users.name })
-            .from(users)
-            .where(eq(users.id, order.buyerUserId))
-            .limit(1)
-        : [null];
-      giftMeta = JSON.stringify({
-        fromUserId: order.buyerUserId,
-        fromUsername: sender?.username || null,
-        fromName: sender?.name || null,
-        message: order.giftMessage || null,
-        giftedAt: now.toISOString(),
-      });
-    }
+      const hasActiveExisting = isItemRecordActive(existingItem, now);
+      let giftMeta = null;
+      if (order.orderType === 'gift') {
+        const [sender] = order.buyerUserId
+          ? await trx
+              .select({ username: users.username, name: users.name })
+              .from(users)
+              .where(eq(users.id, order.buyerUserId))
+              .limit(1)
+          : [null];
+        giftMeta = JSON.stringify({
+          fromUserId: order.buyerUserId,
+          fromUsername: sender?.username || null,
+          fromName: sender?.name || null,
+          message: order.giftMessage || null,
+          giftedAt: now.toISOString(),
+        });
+      }
 
-    let userItem;
-    if (existingItem) {
-      const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
-        ? existingItem.quantity + order.quantity
-        : order.quantity;
-      const [updated] = await trx
-        .update(userItems)
-        .set({
-          quantity: nextQuantity,
-          status: 'active',
-          expiresAt: null,
-          ...(giftMeta ? { metadata: giftMeta } : {}),
-        })
-        .where(eq(userItems.id, existingItem.id))
-        .returning();
-      userItem = updated;
-    } else {
-      const [created] = await trx
-        .insert(userItems)
-        .values({
-          userId: recipientUserId,
-          itemId: order.itemId,
-          isEquipped: false,
-          quantity: order.quantity,
-          status: 'active',
-          ...(giftMeta ? { metadata: giftMeta } : {}),
-        })
-        .returning();
-      userItem = created;
+      if (existingItem) {
+        const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
+          ? existingItem.quantity + order.quantity
+          : order.quantity;
+        const [updated] = await trx
+          .update(userItems)
+          .set({
+            quantity: nextQuantity,
+            status: 'active',
+            expiresAt: null,
+            ...(giftMeta ? { metadata: giftMeta } : {}),
+          })
+          .where(eq(userItems.id, existingItem.id))
+          .returning();
+        userItem = updated;
+      } else {
+        const [created] = await trx
+          .insert(userItems)
+          .values({
+            userId: recipientUserId,
+            itemId: order.itemId,
+            isEquipped: false,
+            quantity: order.quantity,
+            status: 'active',
+            ...(giftMeta ? { metadata: giftMeta } : {}),
+          })
+          .returning();
+        userItem = created;
+      }
     }
 
     const itemMeta = parseMetadata(item.metadata);
     const handler = shop?.getFulfillmentHandler?.(item.type);
+    let fulfillmentReceipt = null;
     if (handler?.fulfill) {
-      await handler.fulfill({
+      const rawReceipt = await handler.fulfill({
         tx: trx,
         userId: order.buyerUserId,
         recipientUserId,
@@ -1609,15 +2060,42 @@ export async function fulfillOrder(orderNo, { tx = null, paymentOrderNo = null, 
         itemMeta,
         userItem,
         quantity: order.quantity,
+        orderNo: order.orderNo,
+        buyerFormData: order.buyerFormData || null,
         source: order.orderType === 'gift' ? 'shop_gift' : 'shop_buy',
       });
+      fulfillmentReceipt = normalizeFulfillmentReceipt(rawReceipt);
     }
+
+    // 若为卡密池交付商品，在支付回调履约时原子分配卡密并落库交付物明细
+    let deliverables = [];
+    const stockMode = item.stockMode || STOCK_MODES.COUNTER;
+    if (fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY && stockMode === STOCK_MODES.CODE_POOL) {
+      deliverables = await allocateCodesFromPool(trx, {
+        itemId: item.id,
+        quantity: order.quantity,
+        orderId: order.id,
+        ownerUserId: recipientUserId,
+        usageGuide: itemMeta.usageGuide || null,
+      });
+      fulfillmentReceipt = {
+        ...(fulfillmentReceipt || {}),
+        deliverableCount: deliverables.length,
+        deliverableIds: deliverables.map((d) => d.id),
+      };
+    }
+
+    const isAsyncManual = fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL;
+    const nextStatus = isAsyncManual
+      ? SHOP_ORDER_STATUSES.AWAITING_FULFILLMENT
+      : SHOP_ORDER_STATUSES.FULFILLED;
 
     const [updatedOrder] = await trx
       .update(shopOrders)
       .set({
-        status: 'fulfilled',
-        fulfilledAt: now,
+        status: nextStatus,
+        ...(fulfillmentReceipt ? { fulfillmentReceipt } : {}),
+        ...(isAsyncManual ? {} : { fulfilledAt: now, completedAt: now }),
         ...(paymentOrderNo ? { paymentOrderNo } : {}),
       })
       .where(eq(shopOrders.id, order.id))
@@ -1693,11 +2171,17 @@ export async function cancelOrder(orderNo, { tx = null, reason = null } = {}) {
       throw shopErr(`订单状态 '${order.status}' 无法取消`, 400);
     }
 
-    // 若为限量商品，归还预扣库存
+    // 若为限量数字库存商品，归还预扣库存（卡密池商品未扣数字库存，无需归还）
     await trx
       .update(shopItems)
       .set({ stock: sql`${shopItems.stock} + ${order.quantity}` })
-      .where(and(eq(shopItems.id, order.itemId), sql`${shopItems.stock} IS NOT NULL`));
+      .where(
+        and(
+          eq(shopItems.id, order.itemId),
+          ne(shopItems.stockMode, STOCK_MODES.CODE_POOL),
+          sql`${shopItems.stock} IS NOT NULL`
+        )
+      );
 
     const meta = parseMetadata(order.metadata);
     const [updatedOrder] = await trx
@@ -1716,9 +2200,12 @@ export async function cancelOrder(orderNo, { tx = null, reason = null } = {}) {
 }
 
 /**
- * 退款已履约商城订单（收回商品/勋章、归还库存，若为站内账本结算则冲正原流水）
+ * 退款商城订单（支持即时单与异步发货单，按履约状态与商品类型处理器执行差异化收回与库存回滚）
  */
-export async function refundOrder(orderNo, { tx = null, reason = null, ledger = null, shop = null } = {}) {
+export async function refundOrder(
+  orderNo,
+  { tx = null, reason = null, ledger = null, shop = null, force = false, restock = null } = {}
+) {
   const run = async (trx) => {
     const now = new Date();
     const [order] = await trx
@@ -1729,22 +2216,57 @@ export async function refundOrder(orderNo, { tx = null, reason = null, ledger = 
       .limit(1);
 
     if (!order) throw shopErr('订单不存在', 404);
-    if (order.status === 'refunded') return { order, deduplicated: true };
-    if (order.status !== 'fulfilled' && order.status !== 'paid') {
+    if (order.status === SHOP_ORDER_STATUSES.REFUNDED) return { order, deduplicated: true };
+
+    const refundableStatuses = [
+      SHOP_ORDER_STATUSES.PAID,
+      SHOP_ORDER_STATUSES.AWAITING_FULFILLMENT,
+      SHOP_ORDER_STATUSES.SHIPPED,
+      SHOP_ORDER_STATUSES.FULFILLED,
+    ];
+    if (!refundableStatuses.includes(order.status)) {
       throw shopErr(`订单状态 '${order.status}' 不允许退款`, 400);
     }
 
     const [item] = await trx.select().from(shopItems).where(eq(shopItems.id, order.itemId)).limit(1);
     const recipientUserId = order.recipientUserId || order.buyerUserId;
+    const fulfillmentMode = order.fulfillmentMode || item?.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+    const itemMeta = item ? parseMetadata(item.metadata) : {};
+    const handler = item ? shop?.getFulfillmentHandler?.(item.type) : null;
 
-    // 1. 回收背包物品
-    if (recipientUserId) {
-      const [owned] = await trx
+    // 1. 仅背包型商品查询并校验/回收 user_items
+    let owned = null;
+    if (recipientUserId && fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
+      const [foundOwned] = await trx
         .select()
         .from(userItems)
         .where(and(eq(userItems.userId, recipientUserId), eq(userItems.itemId, order.itemId)))
         .for('update')
         .limit(1);
+      owned = foundOwned || null;
+    }
+
+    // 1.5 调用商品类型退款前置校验（如卡密已查看/特殊权益已消费等）
+    if (handler?.canRefund) {
+      await handler.canRefund({
+        tx: trx,
+        order,
+        item,
+        itemMeta,
+        owned,
+        force,
+      });
+    }
+
+    if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY && recipientUserId) {
+      const isConsumable = (item?.consumeType || 'non_consumable') === 'consumable';
+      if (isConsumable && !force && (!owned || owned.quantity < order.quantity)) {
+        throw shopErr(
+          '该订单包含的消耗品已被使用，无法自动回收；如需继续退款请勾选「强制退款」',
+          400,
+          'CONSUMABLE_ALREADY_USED'
+        );
+      }
 
       if (owned) {
         const nextQty = Math.max(0, owned.quantity - order.quantity);
@@ -1757,29 +2279,43 @@ export async function refundOrder(orderNo, { tx = null, reason = null, ledger = 
           })
           .where(eq(userItems.id, owned.id));
       }
-
-      // 2. 触发商品类型收回逻辑（如撤销勋章）
-      if (item) {
-        const handler = shop?.getFulfillmentHandler?.(item.type);
-        if (handler?.revoke) {
-          await handler.revoke({
-            tx: trx,
-            userId: order.buyerUserId,
-            recipientUserId,
-            item,
-            itemMeta: parseMetadata(item.metadata),
-            quantity: order.quantity,
-            order,
-          });
-        }
-      }
     }
 
-    // 3. 归还限量库存
-    await trx
-      .update(shopItems)
-      .set({ stock: sql`${shopItems.stock} + ${order.quantity}` })
-      .where(and(eq(shopItems.id, order.itemId), sql`${shopItems.stock} IS NOT NULL`));
+    // 2. 触发商品类型收回逻辑（如撤销勋章）
+    if (recipientUserId && item && handler?.revoke) {
+      await handler.revoke({
+        tx: trx,
+        userId: order.buyerUserId,
+        recipientUserId,
+        item,
+        itemMeta,
+        quantity: order.quantity,
+        order,
+        force,
+      });
+    }
+
+    // 2.5 若为卡密交付订单，校验是否已查看并撤销交付物（未查看时自动归还卡密池名额）
+    if (fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY) {
+      await revokeOrderDeliverables(trx, order.id, {
+        force,
+        restock: restock !== false,
+      });
+    }
+
+    // 3. 归还限量数字库存（卡密池已由 revokeOrderDeliverables 处理；已发货实物默认不自动补库存）
+    const isCodePool = item?.stockMode === STOCK_MODES.CODE_POOL;
+    const isShippedAsync =
+      fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL &&
+      (order.status === SHOP_ORDER_STATUSES.SHIPPED || order.status === SHOP_ORDER_STATUSES.FULFILLED);
+    const shouldRestock = !isCodePool && (typeof restock === 'boolean' ? restock : !isShippedAsync);
+
+    if (shouldRestock) {
+      await trx
+        .update(shopItems)
+        .set({ stock: sql`${shopItems.stock} + ${order.quantity}` })
+        .where(and(eq(shopItems.id, order.itemId), sql`${shopItems.stock} IS NOT NULL`));
+    }
 
     // 4. 若为站内账本扣款且传入 ledger，自动冲正原扣款流水
     let reversalTx = null;
@@ -1797,20 +2333,186 @@ export async function refundOrder(orderNo, { tx = null, reason = null, ledger = 
     const [updatedOrder] = await trx
       .update(shopOrders)
       .set({
-        status: 'refunded',
+        status: SHOP_ORDER_STATUSES.REFUNDED,
         refundedAt: now,
         metadata: JSON.stringify({
           ...meta,
           ...(reason ? { refundReason: reason } : {}),
           ...(reversalTx ? { reversalTransactionId: reversalTx.id } : {}),
+          restocked: shouldRestock,
+          ...(force ? { forcedRefund: true } : {}),
         }),
       })
       .where(eq(shopOrders.id, order.id))
       .returning();
 
-    return { order: updatedOrder, reversalTx };
+    return { order: updatedOrder, reversalTx, restocked: shouldRestock };
   };
 
   return tx ? await run(tx) : await db.transaction(run);
+}
+
+/**
+ * 管理员发货 / 人工履约（awaiting_fulfillment -> shipped，或更新已发货物流信息）
+ */
+export async function shipOrder(
+  orderNo,
+  { carrier = '', trackingNo = '', remark = '', operatorUserId = null } = {}
+) {
+  const cleanCarrier = String(carrier || '').trim().slice(0, 60);
+  const cleanTrackingNo = String(trackingNo || '').trim().slice(0, 100);
+  const cleanRemark = String(remark || '').trim().slice(0, 300);
+
+  if (!cleanCarrier && !cleanTrackingNo && !cleanRemark) {
+    throw shopErr('请至少填写快递/渠道信息、物流单号或发奖备注之一', 400, 'SHIPPING_INFO_REQUIRED');
+  }
+
+  const result = await db.transaction(async (tx) => {
+    const now = new Date();
+    const [order] = await tx
+      .select()
+      .from(shopOrders)
+      .where(eq(shopOrders.orderNo, orderNo))
+      .for('update')
+      .limit(1);
+
+    if (!order) {
+      throw shopErr('订单不存在', 404, 'ORDER_NOT_FOUND');
+    }
+
+    const isUpdateOnly = order.status === SHOP_ORDER_STATUSES.SHIPPED;
+    if (order.status !== SHOP_ORDER_STATUSES.AWAITING_FULFILLMENT && !isUpdateOnly) {
+      throw shopErr(`当前订单状态（${order.status}）不可执行发货操作`, 400, 'INVALID_ORDER_STATUS');
+    }
+
+    const shippingInfo = {
+      ...(order.shippingInfo || {}),
+      carrier: cleanCarrier || null,
+      trackingNo: cleanTrackingNo || null,
+      remark: cleanRemark || null,
+      shippedBy: operatorUserId,
+      updatedAt: now.toISOString(),
+    };
+
+    const [updatedOrder] = await tx
+      .update(shopOrders)
+      .set({
+        status: SHOP_ORDER_STATUSES.SHIPPED,
+        shippingInfo,
+        shippedAt: order.shippedAt || now,
+      })
+      .where(eq(shopOrders.id, order.id))
+      .returning();
+
+    const snapshot = parseMetadata(order.itemSnapshot);
+    return {
+      order: updatedOrder,
+      isUpdateOnly,
+      notifyTargetUserId: order.recipientUserId || order.buyerUserId,
+      itemName: snapshot.name || `商品 #${order.itemId}`,
+    };
+  });
+
+  // 首次发货后发送站内通知（失败不回滚发货事务）
+  if (!result.isUpdateOnly && result.notifyTargetUserId) {
+    try {
+      const trackHint = [result.order.shippingInfo?.carrier, result.order.shippingInfo?.trackingNo]
+        .filter(Boolean)
+        .join(' ');
+      await notificationService.send({
+        userId: result.notifyTargetUserId,
+        type: 'shop_order_shipped',
+        triggeredByUserId: operatorUserId || null,
+        targetType: 'shop_order',
+        targetId: result.order.id,
+        actionUrl: '/profile/items?tab=orders',
+        message: trackHint
+          ? `您兑换的商品「${result.itemName}」已发货（${trackHint}）`
+          : `您兑换的商品「${result.itemName}」已发货/发放，请前往订单查看详情`,
+        metadata: {
+          orderNo: result.order.orderNo,
+          itemName: result.itemName,
+          shippingInfo: result.order.shippingInfo,
+        },
+      });
+    } catch (notifyError) {
+      console.error('[商城] 发送发货通知失败:', notifyError);
+    }
+  }
+
+  return {
+    message: result.isUpdateOnly ? '物流/履约信息已更新' : '发货成功',
+    order: result.order,
+  };
+}
+
+/**
+ * 确认收货 / 完结异步履约订单（shipped -> fulfilled）
+ */
+export async function confirmOrderReceipt(orderNo, userId, { isAdmin = false } = {}) {
+  return await db.transaction(async (tx) => {
+    const now = new Date();
+    const [order] = await tx
+      .select()
+      .from(shopOrders)
+      .where(eq(shopOrders.orderNo, orderNo))
+      .for('update')
+      .limit(1);
+
+    if (!order) {
+      throw shopErr('订单不存在', 404, 'ORDER_NOT_FOUND');
+    }
+
+    if (!isAdmin && order.buyerUserId !== userId && order.recipientUserId !== userId) {
+      throw shopErr('无权操作此订单', 403, 'FORBIDDEN');
+    }
+
+    if (order.status === SHOP_ORDER_STATUSES.FULFILLED) {
+      return { message: '订单已完成', order, deduplicated: true };
+    }
+
+    if (order.status !== SHOP_ORDER_STATUSES.SHIPPED) {
+      throw shopErr('仅已发货订单可确认收货', 400, 'INVALID_ORDER_STATUS');
+    }
+
+    const [updatedOrder] = await tx
+      .update(shopOrders)
+      .set({
+        status: SHOP_ORDER_STATUSES.FULFILLED,
+        fulfilledAt: now,
+        completedAt: now,
+      })
+      .where(eq(shopOrders.id, order.id))
+      .returning();
+
+    return {
+      message: '已确认收货，订单完成',
+      order: updatedOrder,
+    };
+  });
+}
+
+/**
+ * 定时自动确认超过指定天数的已发货订单（供 fastify.cleanup 调用）
+ */
+export async function autoCompleteShippedOrders(days = 14) {
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+  const completed = await db
+    .update(shopOrders)
+    .set({
+      status: SHOP_ORDER_STATUSES.FULFILLED,
+      fulfilledAt: now,
+      completedAt: now,
+    })
+    .where(
+      and(
+        eq(shopOrders.status, SHOP_ORDER_STATUSES.SHIPPED),
+        lt(shopOrders.shippedAt, cutoff)
+      )
+    )
+    .returning({ id: shopOrders.id });
+
+  return completed.length;
 }
 

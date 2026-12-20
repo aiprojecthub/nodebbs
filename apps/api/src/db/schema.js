@@ -551,6 +551,9 @@ export * from '../extensions/invitations/schema.js';
 // ============ Social System (社交系统：关注/私信/拉黑) ============
 export * from '../extensions/social/schema.js';
 
+// ============ Membership System (会员计划：多等级/周期定价/高阶优先队列/RBAC联动) ============
+export * from '../extensions/membership/schema.js';
+
 // ============ 业务模块 schema（组合入口）============
 // 论坛模块表（categories/topics/posts/tags/polls/lotteries/...）由模块自有 schema 定义，
 // 在此 re-export，使 drizzle（db/index.js + drizzle.config.js）能看到全部表。

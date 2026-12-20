@@ -2,27 +2,25 @@ import { DataTable } from '@/components/common/DataTable';
 import { ActionMenu } from '@/components/common/ActionMenu';
 import { Badge } from '@/components/ui/badge';
 
-import { Edit, Trash2 } from 'lucide-react';
+import { Edit, Trash2, KeyRound } from 'lucide-react';
 import { ItemTypeIcon } from '../shared/ItemTypeIcon';
-import { getItemTypeLabel } from '../../utils/itemTypes';
+import {
+  getItemTypeLabel,
+  getFulfillmentModeLabel,
+  resolveItemFiatPriceFen,
+  FULFILLMENT_MODES,
+  STOCK_MODES,
+} from '../../utils/itemTypes';
 import { useLedger } from '../../../ledger/contexts/LedgerContext';
+import { formatCurrencyAmount } from '../../../ledger/utils/formatters';
 
 /**
  * 管理后台商品列表表格
- * @param {Object} props
- * @param {Array} props.items - 商品数组
- * @param {boolean} props.loading - 加载状态
- * @param {Object} props.pagination - { page, total, limit, onPageChange }
- * @param {Function} props.onEdit - 点击编辑时的回调
- * @param {Function} props.onDelete - 确认删除时的回调
  */
-export function ShopItemTable({ items, loading, pagination, onEdit, onDelete }) {
+export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, onManageCodes }) {
   const { currencies } = useLedger();
 
-  const getCurrencyName = (code) => {
-    const c = currencies.find(c => c.code === code);
-    return c?.name || code;
-  };
+  const getCurrency = (code) => currencies.find((c) => c.code === code);
 
   const columns = [
     {
@@ -31,14 +29,25 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete }) 
       render: (value) => <span className="text-muted-foreground">#{value}</span>,
     },
     {
-      label: '类型',
+      label: '类型 / 履约',
       key: 'type',
-      render: (value) => (
-        <div className="flex items-center gap-2">
-          <ItemTypeIcon type={value} className="h-4 w-4" />
-          <span>{getItemTypeLabel(value)}</span>
-        </div>
-      ),
+      render: (value, row) => {
+        const mode = row.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+        return (
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5">
+              <ItemTypeIcon type={value} className="h-4 w-4 shrink-0" />
+              <span className="text-sm">{getItemTypeLabel(value)}</span>
+            </div>
+            <Badge
+              variant={mode === FULFILLMENT_MODES.ASYNC_MANUAL ? 'outline' : 'secondary'}
+              className="text-[11px] font-normal"
+            >
+              {getFulfillmentModeLabel(mode)}
+            </Badge>
+          </div>
+        );
+      },
     },
     {
       label: '商品信息',
@@ -46,7 +55,7 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete }) 
       render: (value, row) => (
         <div className="flex items-center gap-3">
           {row.imageUrl && (
-            <div className="relative w-24 h-24">
+            <div className="relative w-12 h-12 shrink-0 rounded bg-muted/30 overflow-hidden">
               <img
                 src={row.imageUrl}
                 alt={row.name}
@@ -54,30 +63,57 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete }) 
               />
             </div>
           )}
-          <div>
-            <div className="font-medium">{row.name}</div>
+          <div className="min-w-0">
+            <div className="font-medium truncate max-w-52">{row.name}</div>
             {row.description && (
-              <div className="text-sm text-muted-foreground line-clamp-1">
+              <div className="text-xs text-muted-foreground line-clamp-1 max-w-56">
                 {row.description}
               </div>
             )}
+            <div className="flex flex-wrap gap-1 mt-1">
+              {row.maxPurchasePerUser && (
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                  限购 {row.maxPurchasePerUser}
+                </Badge>
+              )}
+              {row.isGiftable === false && (
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                  不可赠送
+                </Badge>
+              )}
+            </div>
           </div>
         </div>
       ),
     },
     {
-      label: '价格',
+      label: '售价',
       key: 'price',
-      render: (value) => (
-        <span className="font-semibold text-yellow-600">{value}</span>
-      ),
-    },
-    {
-      label: '货币',
-      key: 'currencyCode',
-      render: (value) => (
-        <span className="text-muted-foreground">{getCurrencyName(value)}</span>
-      ),
+      render: (value, row) => {
+        const curr = getCurrency(row.currencyCode);
+        const allowLedger = row.allowLedgerPay !== false;
+        const fiatFen = resolveItemFiatPriceFen(row);
+        return (
+          <div className="space-y-0.5 tabular-nums text-sm">
+            {allowLedger && (
+              <div className="font-semibold text-yellow-600">
+                {formatCurrencyAmount(value, curr?.precision ?? 0)}{' '}
+                <span className="text-xs font-normal text-muted-foreground">
+                  {curr?.name || row.currencyCode}
+                </span>
+              </div>
+            )}
+            {fiatFen > 0 && (
+              <div className="text-xs font-medium text-emerald-600">
+                ¥{(fiatFen / 100).toFixed(2)}
+                {!allowLedger && (
+                  <span className="ml-1 text-[10px] text-muted-foreground">仅直购</span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      },
     },
     {
       label: '库存',
@@ -97,17 +133,25 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete }) 
     {
       label: '状态',
       key: 'isActive',
-      render: (value) => (
-        <Badge variant={value ? 'default' : 'secondary'}>
-          {value ? '上架' : '下架'}
-        </Badge>
+      render: (value, row) => (
+        <div className="flex flex-col gap-1 items-start">
+          <Badge variant={value ? 'default' : 'secondary'}>
+            {value ? '上架' : '下架'}
+          </Badge>
+          {value && row.saleStatus === 'upcoming' && (
+            <Badge variant="outline" className="text-[10px]">未开售</Badge>
+          )}
+          {value && row.saleStatus === 'ended' && (
+            <Badge variant="outline" className="text-[10px] text-muted-foreground">已停售</Badge>
+          )}
+        </div>
       ),
     },
     {
       label: '排序',
       key: 'displayOrder',
       render: (value) => (
-        <span className="text-muted-foreground">{value || 0}</span>
+        <span className="text-muted-foreground tabular-nums">{value || 0}</span>
       ),
     },
     {
@@ -115,33 +159,43 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete }) 
       key: 'operation',
       align: 'right',
       sticky: 'right',
-      render: (value, row) => (
-        <ActionMenu
-          mode="inline"
-          items={[
-            {
-              label: '编辑',
-              icon: Edit,
-              onClick: () => onEdit(row),
-            },
-            {
-              label: '删除',
-              icon: Trash2,
-              onClick: (e) => onDelete(e, row),
-              variant: 'destructive',
-            },
-          ]}
-        />
-      ),
+      render: (value, row) => {
+        const isCodePool =
+          row.stockMode === STOCK_MODES.CODE_POOL ||
+          row.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
+        const actionItems = [
+          ...(isCodePool && onManageCodes
+            ? [
+                {
+                  label: '卡密池',
+                  icon: KeyRound,
+                  onClick: () => onManageCodes(row),
+                },
+              ]
+            : []),
+          {
+            label: '编辑',
+            icon: Edit,
+            onClick: () => onEdit(row),
+          },
+          {
+            label: '删除',
+            icon: Trash2,
+            onClick: (e) => onDelete(e, row),
+            variant: 'destructive',
+          },
+        ];
+        return <ActionMenu mode="inline" items={actionItems} />;
+      },
     },
   ];
 
   return (
-      <DataTable
-        columns={columns}
-        data={items}
-        loading={loading}
-        pagination={pagination}
-      />
+    <DataTable
+      columns={columns}
+      data={items}
+      loading={loading}
+      pagination={pagination}
+    />
   );
 }

@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import db from '../../../db/index.js';
 import { shopItems, shopOrders } from '../schema.js';
 import { sysCurrencies } from '../../ledger/schema.js';
-import { parseMetadata } from './shopService.js';
+import { parseMetadata, getEffectiveFiatPriceFen } from './shopService.js';
 
 export const SHOP_ORDER_BIZ_TYPE = 'shop_order';
 
@@ -12,13 +12,12 @@ function shopPayErr(message, statusCode = 400, code = 'SHOP_PAYMENT_ERROR') {
 
 /**
  * 解析商品的法币直购单价（分）：
- * 优先读取 metadata.fiatPriceFen；否则要求商品币种为 fiat_balance (precision=2)
+ * 优先读取正式列 fiatPriceFen -> 兼容历史 metadata.fiatPriceFen -> 否则要求商品币种为 fiat_balance (precision=2)
  */
-async function resolveFiatUnitFen({ metadataRaw, currencyCode, unitPrice }) {
-  const itemMeta = parseMetadata(metadataRaw);
-  const explicitFen = Number(itemMeta.fiatPriceFen);
-  if (Number.isSafeInteger(explicitFen) && explicitFen > 0) {
-    return explicitFen;
+async function resolveFiatUnitFen({ fiatPriceFen = null, metadataRaw, currencyCode, unitPrice }) {
+  const directFen = getEffectiveFiatPriceFen({ fiatPriceFen, metadata: metadataRaw });
+  if (directFen && directFen > 0) {
+    return directFen;
   }
 
   const [curr] = await db
@@ -55,9 +54,11 @@ export function registerShopPaymentHandler(fastify, shopFacade) {
     },
     async onRefunded({ tx, order, refund, isFullRefund }) {
       if (!isFullRefund || !order.bizOrderNo) return null;
+      // 外部支付渠道已实际原路退回真钱，此处必须 force: true 完成业务订单退款闭环，避免回滚支付退款记录导致账实不一致
       return await shopFacade.refundOrder(order.bizOrderNo, {
         tx,
         reason: refund.reason || `外部支付退款: ${order.orderNo}`,
+        force: true,
       });
     },
   });
@@ -74,6 +75,7 @@ export async function createShopExternalPaymentOrder(
     itemId,
     quantity = 1,
     giftMessage = null,
+    buyerFormData = null,
     provider,
     scene = null,
     idempotencyKey = null,
@@ -119,6 +121,7 @@ export async function createShopExternalPaymentOrder(
   }
 
   const preCheckedUnitFen = await resolveFiatUnitFen({
+    fiatPriceFen: item.fiatPriceFen,
     metadataRaw: item.metadata,
     currencyCode: item.currencyCode,
     unitPrice: item.price,
@@ -131,17 +134,22 @@ export async function createShopExternalPaymentOrder(
     );
   }
 
+  const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
   const paymentOrderNo = fastify.payment.generateOrderNo('PO');
 
-  // 4. 创建待支付商城订单并预扣库存
+  // 4. 创建待支付商城订单并预扣库存（写入法币实付结算快照与买家表单）
   const shopOrder = await fastify.shop.createPendingOrder({
     buyerUserId: userId,
     recipientUserId: recipientUserId || userId,
     itemId,
-    quantity,
+    quantity: safeQty,
     paymentChannel: 'external_payment',
     paymentOrderNo,
+    settledCurrency: 'CNY',
+    settledUnitAmount: preCheckedUnitFen,
+    settledTotalAmount: preCheckedUnitFen * safeQty,
     giftMessage: giftMessage || null,
+    buyerFormData: buyerFormData || null,
     idempotencyKey: idempotencyKey ? `shop_pay:${idempotencyKey}` : null,
   });
 
@@ -169,6 +177,7 @@ export async function createShopExternalPaymentOrder(
     // 5. 以已锁定的订单快照核算最终法币金额（分），杜绝竞态改价
     const snapshot = parseMetadata(shopOrder.itemSnapshot);
     const fiatUnitFen = await resolveFiatUnitFen({
+      fiatPriceFen: snapshot.fiatPriceFen,
       metadataRaw: snapshot.metadata,
       currencyCode: shopOrder.currencyCode,
       unitPrice: shopOrder.unitPrice,
@@ -183,6 +192,21 @@ export async function createShopExternalPaymentOrder(
     }
 
     const totalFiatFen = fiatUnitFen * Number(shopOrder.quantity);
+
+    // 若竞态改价导致快照价与预检价不同，同步更新订单实付结算字段确保对账一致
+    if (
+      Number(shopOrder.settledUnitAmount) !== fiatUnitFen ||
+      Number(shopOrder.settledTotalAmount) !== totalFiatFen
+    ) {
+      await db
+        .update(shopOrders)
+        .set({
+          settledCurrency: 'CNY',
+          settledUnitAmount: fiatUnitFen,
+          settledTotalAmount: totalFiatFen,
+        })
+        .where(eq(shopOrders.id, shopOrder.id));
+    }
 
     // 6. 委托通用支付网关建单（覆盖 insert 前/后任意失败场景，杜绝库存永久泄漏）
     const result = await fastify.payment.createOrder({

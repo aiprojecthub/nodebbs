@@ -8,7 +8,7 @@ import { toast } from 'sonner';
  * @returns {Object} { items, total, loading, error, refetch }
  */
 export function useShopItems(options = {}) {
-  const { type, page = 1, limit = 20, isAdmin = false } = options;
+  const { type, category, fulfillmentMode, page = 1, limit = 20, isAdmin = false } = options;
   
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
@@ -21,6 +21,8 @@ export function useShopItems(options = {}) {
     try {
       const params = { page, limit };
       if (type && type !== 'all') params.type = type;
+      if (category && category !== 'all') params.category = category;
+      if (fulfillmentMode && fulfillmentMode !== 'all') params.fulfillmentMode = fulfillmentMode;
 
       const api = isAdmin ? shopApi.admin : shopApi;
       const data = await api.getItems(params);
@@ -33,7 +35,7 @@ export function useShopItems(options = {}) {
     } finally {
       setLoading(false);
     }
-  }, [type, page, limit, isAdmin]);
+  }, [type, category, fulfillmentMode, page, limit, isAdmin]);
 
   useEffect(() => {
     fetchItems();

@@ -1,7 +1,8 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { Package, ReceiptText } from 'lucide-react';
+import { ITEM_TYPES } from '@/extensions/shop/utils/itemTypes';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useUserItems } from '@/extensions/shop/hooks/useUserItems';
 import { useItemActions } from '@/extensions/shop/hooks/useItemActions';
@@ -63,6 +64,15 @@ export default function UserItemsPage() {
   const [activeTab, setActiveTab] = useState('inventory');
   const [itemType, setItemType] = useState('all');
   const { updateUser } = useAuth();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    if (tabParam === 'orders' || tabParam === 'inventory') {
+      setActiveTab(tabParam);
+    }
+  }, []);
 
   const { items, loading, refetch, setItems, setItemEquipped, setItemEquippedWithUnequipSameType } = useUserItems({ type: itemType });
 
@@ -158,7 +168,11 @@ export default function UserItemsPage() {
         </TabsList>
 
         <TabsContent value="inventory" className="mt-4">
-          <ItemTypeSelector value={itemType} onChange={setItemType} excludedTypes={[]}>
+          <ItemTypeSelector
+            value={itemType}
+            onChange={setItemType}
+            excludedTypes={[ITEM_TYPES.DIGITAL_CODE, ITEM_TYPES.PHYSICAL, ITEM_TYPES.PRIZE]}
+          >
             <ItemInventoryGrid
               items={items}
               onEquip={handleEquip}

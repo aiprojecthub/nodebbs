@@ -12,6 +12,8 @@ import {
   CheckCheck,
   AlertCircle,
   ShieldAlert,
+  Package,
+  Crown,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -32,6 +34,8 @@ const ICON_MAP = {
   'check-circle': CheckCheck,
   'alert-circle': AlertCircle,
   'shield-alert': ShieldAlert,
+  package: Package,
+  crown: Crown,
 };
 
 const TONE_MAP = {

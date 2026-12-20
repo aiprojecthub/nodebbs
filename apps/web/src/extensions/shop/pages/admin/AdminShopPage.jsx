@@ -8,10 +8,11 @@ import { PageHeader } from '@/components/common/PageHeader';
 import { ShoppingCart, Plus, ReceiptText } from 'lucide-react';
 import { shopApi } from '@/lib/api';
 import { toast } from 'sonner';
-import { useShopItems } from '../../hooks/useShopItems';
-import { ShopItemTable } from '../../components/admin/ShopItemTable';
-import { ShopItemFormDialog } from '../../components/admin/ShopItemFormDialog';
-import { ShopOrdersTable } from '../../components/shared/ShopOrdersTable';
+import { useShopItems } from '@/extensions/shop/hooks/useShopItems';
+import { ShopItemTable } from '@/extensions/shop/components/admin/ShopItemTable';
+import { ShopItemFormDialog } from '@/extensions/shop/components/admin/ShopItemFormDialog';
+import { ShopCodePoolDialog } from '@/extensions/shop/components/admin/ShopCodePoolDialog';
+import { ShopOrdersTable } from '@/extensions/shop/components/shared/ShopOrdersTable';
 import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
 
 export default function AdminShopPage() {
@@ -20,6 +21,7 @@ export default function AdminShopPage() {
   const [showDialog, setShowDialog] = useState(false);
   const [dialogMode, setDialogMode] = useState('create'); // 'create' or 'edit'
   const [selectedItem, setSelectedItem] = useState(null);
+  const [codePoolItem, setCodePoolItem] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [page, setPage] = useState(1);
   const limit = 20;
@@ -43,9 +45,9 @@ export default function AdminShopPage() {
     try {
       const submitData = {
         ...formData,
-        price: parseInt(formData.price),
-        stock: formData.stock === null || formData.stock === '' ? null : parseInt(formData.stock),
-        displayOrder: parseInt(formData.displayOrder),
+        price: Number.isFinite(Number(formData.price)) ? parseInt(formData.price, 10) : 0,
+        stock: formData.stock === null || formData.stock === '' ? null : parseInt(formData.stock, 10),
+        displayOrder: Number.isFinite(Number(formData.displayOrder)) ? parseInt(formData.displayOrder, 10) : 0,
       };
 
       if (dialogMode === 'create') {
@@ -132,6 +134,7 @@ export default function AdminShopPage() {
             }}
             onEdit={openEditDialog}
             onDelete={handleDeleteClick}
+            onManageCodes={(item) => setCodePoolItem(item)}
           />
         </TabsContent>
 
@@ -148,6 +151,14 @@ export default function AdminShopPage() {
         initialData={selectedItem}
         onSubmit={handleSubmit}
         submitting={submitting}
+      />
+
+      {/* Code Pool Management Dialog */}
+      <ShopCodePoolDialog
+        open={!!codePoolItem}
+        onOpenChange={(open) => !open && setCodePoolItem(null)}
+        item={codePoolItem}
+        onChanged={refetch}
       />
     </div>
   );

@@ -91,6 +91,16 @@ const EXTENSION_CATALOG = {
       'apps/web/src/app/profile/blocked',
     ],
   },
+  membership: {
+    scope: 'fullstack',
+    dependencies: [],
+    apiDir: 'apps/api/src/extensions/membership',
+    webDir: 'apps/web/src/extensions/membership',
+    webRoutes: [
+      'apps/web/src/app/dashboard/membership',
+      'apps/web/src/app/profile/membership',
+    ],
+  },
 };
 
 /** 读取后端 ENABLED_EXTENSIONS */

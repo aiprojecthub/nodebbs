@@ -7,6 +7,7 @@ import { motion } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { useEffect } from 'react';
 import { ArrowRight, ShoppingBag } from 'lucide-react';
+import { FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
 
 /**
  * 道具购买成功动画对话框
@@ -65,6 +66,9 @@ export function ItemPurchaseSuccessDialog({
 
   if (!item) return null;
 
+  const isAsyncManual = item.fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL;
+  const isCodeDelivery = item.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md border-0 bg-transparent shadow-none" showCloseButton={false}>
@@ -109,13 +113,17 @@ export function ItemPurchaseSuccessDialog({
             className="text-center space-y-2 z-10"
           >
             <h2 className="text-2xl font-bold text-white tracking-wider drop-shadow-md">
-              购买成功！
+              {isAsyncManual ? '下单成功！' : isCodeDelivery ? '卡密已发放！' : '购买成功！'}
             </h2>
             <h3 className="text-xl font-semibold text-emerald-50">
               {item.name}
             </h3>
-            <p className="text-sm text-emerald-100/90 max-w-[250px] mx-auto font-medium">
-              恭喜，你已成功购买此道具。
+            <p className="text-sm text-emerald-100/90 max-w-[260px] mx-auto font-medium">
+              {isAsyncManual
+                ? '订单已提交，请等待管理员发货或人工履约，可在订单记录中查看进度。'
+                : isCodeDelivery
+                  ? '凭证已发放到您的订单中，点击下方按钮前往订单列表查看并复制卡密。'
+                  : '恭喜，你已成功购买此商品。'}
             </p>
           </motion.div>
 
@@ -130,7 +138,7 @@ export function ItemPurchaseSuccessDialog({
                className="w-full bg-white text-emerald-600 hover:bg-emerald-50 font-bold border-0 shadow-lg"
                onClick={onView}
              >
-               去查看我的道具
+               {isCodeDelivery ? '去查看卡密 / 订单' : isAsyncManual ? '查看我的订单' : '去查看我的道具'}
                <ArrowRight className="ml-2 h-4 w-4" />
              </Button>
              

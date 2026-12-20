@@ -19,6 +19,7 @@ export const ENABLED_WEB_EXTENSIONS = [
   'emojis',
   'invitations',
   'social',
+  'membership',
 ];
 
 const ALL_WEB_EXTENSIONS = new Map(
@@ -194,6 +195,29 @@ const ALL_WEB_EXTENSIONS = new Map(
           icon: 'ShieldOff',
           label: '拉黑用户',
           order: 20,
+        },
+      ],
+    }),
+    defineWebExtension({
+      id: 'membership',
+      name: '会员系统',
+      dashboardNav: [
+        {
+          group: 'extensions',
+          href: '/dashboard/membership',
+          icon: 'Crown',
+          label: '会员管理',
+          permission: 'dashboard.extensions',
+          order: 25,
+        },
+      ],
+      profileNav: [
+        {
+          group: 'rewards-shop',
+          href: '/profile/membership',
+          icon: 'Crown',
+          label: '会员中心',
+          order: 5,
         },
       ],
     }),

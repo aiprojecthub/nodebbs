@@ -29,6 +29,7 @@ import {
   FileCode,
   History,
   Palette,
+  Crown,
 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import { cn } from '@/lib/utils';
@@ -44,6 +45,7 @@ const EXTENSION_ICON_MAP = {
   Smile,
   Store,
   Gift,
+  Crown,
 };
 
 function isRouteMatch(pathname, href, exact = false) {

@@ -21,6 +21,7 @@ import {
   Store,
   Medal,
   Wallet,
+  Crown,
 } from 'lucide-react';
 import { useLedger, useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
 import { useProfileCapabilities } from '@/extensions/ProfileCapabilitiesContext';
@@ -39,6 +40,7 @@ const PROFILE_EXT_ICON_MAP = {
   Gift,
   Mail,
   ShieldOff,
+  Crown,
 };
 
 export default function ProfileSidebar() {

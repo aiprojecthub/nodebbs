@@ -7,6 +7,9 @@ import {
   fulfillOrder,
   cancelOrder,
   refundOrder,
+  shipOrder,
+  confirmOrderReceipt,
+  autoCompleteShippedOrders,
 } from './services/shopService.js';
 import { registerShopPaymentHandler } from './services/shopPaymentService.js';
 import { EVENTS } from '../../constants/events.js';
@@ -68,12 +71,15 @@ async function shopPlugin(fastify, options) {
       return equipmentSlots.get(itemType) || null;
     },
 
-    // ============ 面向 P2 外部支付/业务模块的订单生命周期接口 ============
+    // ============ 面向外部支付/业务模块的订单生命周期接口 ============
     createPendingOrder: (params) => createPendingOrder({ ...params, shop: shopFacade }),
     fulfillOrder: (orderNo, opts = {}) => fulfillOrder(orderNo, { ...opts, shop: shopFacade }),
     cancelOrder: (orderNo, opts = {}) => cancelOrder(orderNo, opts),
     refundOrder: (orderNo, opts = {}) =>
       refundOrder(orderNo, { ...opts, ledger: opts.ledger || fastify.ledger, shop: shopFacade }),
+    shipOrder,
+    confirmOrderReceipt,
+    autoCompleteShippedOrders,
   };
 
   fastify.decorate('shop', shopFacade);
@@ -99,7 +105,7 @@ async function shopPlugin(fastify, options) {
     registerShopPaymentHandler(fastify, shopFacade);
   });
 
-  // 注册礼物站内通知类型
+  // 注册站内通知类型（礼物、实物/人工发奖发货）
   if (fastify.notification) {
     fastify.notification.registerType('gift_received', {
       category: 'reward',
@@ -116,6 +122,33 @@ async function shopPlugin(fastify, options) {
           actionLabel: '查看我的物品',
         };
       },
+    });
+
+    fastify.notification.registerType('shop_order_shipped', {
+      category: 'system',
+      icon: 'package',
+      tone: 'info',
+      actorMode: 'system',
+      format(item) {
+        const itemName = item.metadata?.itemName;
+        const trackingNo = item.metadata?.shippingInfo?.trackingNo;
+        const carrier = item.metadata?.shippingInfo?.carrier;
+        const trackText = [carrier, trackingNo].filter(Boolean).join(' ');
+        return {
+          text: itemName
+            ? `商品「${itemName}」已发货${trackText ? `（${trackText}）` : ''}`
+            : item.message || '您的商城订单已发货',
+          actionUrl: item.actionUrl || '/profile/items?tab=orders',
+          actionLabel: '查看订单',
+        };
+      },
+    });
+  }
+
+  // 注册已发货订单超时自动确认收货清理任务（默认 14 天）
+  if (fastify.cleanup?.registerTask) {
+    fastify.cleanup.registerTask('shop-auto-complete-shipped', async () => {
+      return await autoCompleteShippedOrders(14);
     });
   }
 

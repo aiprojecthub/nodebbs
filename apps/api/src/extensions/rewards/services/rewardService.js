@@ -9,7 +9,8 @@ import {
   sysCurrencies
 } from '../../ledger/schema.js';
 import { DEFAULT_CURRENCY_CODE } from '../../ledger/constants.js';
-import { users, userItems, shopItems } from '../../../db/schema.js';
+import { users } from '../../../db/schema.js';
+import { userEnricher } from '../../../services/user/index.js';
 import { eq, sql, desc, ilike, and, inArray, ne, count, gt } from 'drizzle-orm';
 import { EVENTS } from '../../../constants/events.js';
 
@@ -201,30 +202,19 @@ export async function getTargetRewards(targetType, targetId, options = {}) {
       .limit(limit)
       .offset(offset);
 
-    // 获取头像框（与之前相同）
-    const userIds = [...new Set(rewards.map(r => r.fromUserId))];
+    // 通过 userEnricher 批量增强头像框，避免 rewards 扩展直接查询 shop 表造成隐式耦合
+    const userIds = [...new Set(rewards.map((r) => r.fromUserId))];
     if (userIds.length > 0) {
-      const frames = await db
-        .select({
-          userId: userItems.userId,
-          itemMetadata: shopItems.metadata,
-        })
-        .from(userItems)
-        .innerJoin(shopItems, eq(userItems.itemId, shopItems.id))
-        .where(
-          and(
-            inArray(userItems.userId, userIds),
-            eq(userItems.isEquipped, true),
-            eq(shopItems.type, 'avatar_frame')
-          )
-        );
-
-      const frameMap = new Map(frames.map(f => [f.userId, f]));
-      rewards.forEach(reward => {
+      const userStubs = userIds.map((id) => ({ id }));
+      await userEnricher.enrichMany(userStubs);
+      const frameMap = new Map(
+        userStubs
+          .filter((u) => u.avatarFrame)
+          .map((u) => [u.id, u.avatarFrame])
+      );
+      rewards.forEach((reward) => {
         if (frameMap.has(reward.fromUserId)) {
-          reward.userAvatarFrame = {
-            itemMetadata: frameMap.get(reward.fromUserId).itemMetadata,
-          };
+          reward.userAvatarFrame = frameMap.get(reward.fromUserId);
         }
       });
     }

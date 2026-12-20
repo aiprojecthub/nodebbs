@@ -13,7 +13,21 @@ import {
   getEquippedAvatarFrame,
   useItem,
   getShopOrders,
+  shipOrder,
+  confirmOrderReceipt,
 } from '../services/shopService.js';
+import {
+  VALID_FULFILLMENT_MODES,
+  VALID_STOCK_MODES,
+  VALID_SHOP_ORDER_STATUSES,
+} from '../constants.js';
+import {
+  listItemCodes,
+  importCodesToPool,
+  updatePoolCodeStatus,
+  deletePoolCode,
+  getOrderDeliverables,
+} from '../services/codePoolService.js';
 import { shopOrders } from '../schema.js';
 import { createShopExternalPaymentOrder } from '../services/shopPaymentService.js';
 import db from '../../../db/index.js';
@@ -35,20 +49,37 @@ export default async function shopRoutes(fastify, options) {
           page: { type: 'integer', default: 1 },
           limit: { type: 'integer', default: 20 },
           type: { type: 'string' },
-          includeInactive: { type: 'boolean' }
+          category: { type: 'string' },
+          fulfillmentMode: { type: 'string', enum: VALID_FULFILLMENT_MODES },
+          includeInactive: { type: 'boolean' },
         },
       },
     },
   }, async (request, reply) => {
     try {
-      const { page, limit, type, includeInactive: includeInactiveParam } = request.query;
-      
+      const {
+        page,
+        limit,
+        type,
+        category,
+        fulfillmentMode,
+        includeInactive: includeInactiveParam,
+      } = request.query;
+
       const canManage = await fastify.permission.can(request, 'dashboard.extensions');
       const includeInactive = canManage && (includeInactiveParam === true || includeInactiveParam === 'true');
-      
-      // 传递当前用户 ID 用于查询 ownership
+
+      // 传递当前用户 ID 用于查询持有量与累计限购状态
       const userId = request.user?.id || null;
-      const result = await getShopItems({ page, limit, type, includeInactive, userId });
+      const result = await getShopItems({
+        page,
+        limit,
+        type,
+        category,
+        fulfillmentMode,
+        includeInactive,
+        userId,
+      });
       return result;
     } catch (error) {
       fastify.log.error(error, '[商城] 获取商品列表失败');
@@ -92,19 +123,29 @@ export default async function shopRoutes(fastify, options) {
       security: [{ bearerAuth: [] }],
       body: {
         type: 'object',
-        required: ['name', 'price', 'type'],
+        required: ['name', 'type'],
         properties: {
           name: { type: 'string', maxLength: 100 },
           description: { type: 'string' },
           price: { type: 'integer', minimum: 0 },
-          type: { type: 'string' },
+          type: { type: 'string', maxLength: 30 },
+          category: { type: 'string', maxLength: 40 },
+          fulfillmentMode: { type: 'string', enum: VALID_FULFILLMENT_MODES },
+          stockMode: { type: 'string', enum: VALID_STOCK_MODES },
           consumeType: { type: 'string', enum: ['non_consumable', 'consumable'] },
+          allowLedgerPay: { type: 'boolean' },
+          fiatPriceFen: { type: ['integer', 'string', 'null'] },
           imageUrl: { type: 'string' },
-          stock: { type: ['integer', 'null'], minimum: 0 },
-          maxOwn: { type: ['integer', 'null'], minimum: 1 },
+          stock: { type: ['integer', 'string', 'null'] },
+          maxOwn: { type: ['integer', 'string', 'null'] },
+          maxPurchasePerUser: { type: ['integer', 'string', 'null'] },
+          isGiftable: { type: 'boolean' },
+          saleStartAt: { type: ['string', 'null'] },
+          saleEndAt: { type: ['string', 'null'] },
+          checkoutSchema: { type: ['object', 'string', 'null'] },
           isActive: { type: 'boolean' },
           displayOrder: { type: 'integer' },
-          metadata: { type: 'string' },
+          metadata: { type: ['string', 'null'] },
           currencyCode: { type: 'string' },
         },
       },
@@ -114,6 +155,9 @@ export default async function shopRoutes(fastify, options) {
       const item = await createShopItem(request.body);
       return item;
     } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
       fastify.log.error(error, '[商城管理] 创建商品失败');
       return reply.code(500).send({ error: '创建失败' });
     }
@@ -136,17 +180,27 @@ export default async function shopRoutes(fastify, options) {
       body: {
         type: 'object',
         properties: {
-          name: { type: 'string' },
+          name: { type: 'string', maxLength: 100 },
           description: { type: 'string' },
           price: { type: 'integer', minimum: 0 },
-          type: { type: 'string' },
+          type: { type: 'string', maxLength: 30 },
+          category: { type: 'string', maxLength: 40 },
+          fulfillmentMode: { type: 'string', enum: VALID_FULFILLMENT_MODES },
+          stockMode: { type: 'string', enum: VALID_STOCK_MODES },
           consumeType: { type: 'string', enum: ['non_consumable', 'consumable'] },
+          allowLedgerPay: { type: 'boolean' },
+          fiatPriceFen: { type: ['integer', 'string', 'null'] },
           imageUrl: { type: 'string' },
           stock: { type: ['integer', 'string', 'null'] },
           maxOwn: { type: ['integer', 'string', 'null'] },
+          maxPurchasePerUser: { type: ['integer', 'string', 'null'] },
+          isGiftable: { type: 'boolean' },
+          saleStartAt: { type: ['string', 'null'] },
+          saleEndAt: { type: ['string', 'null'] },
+          checkoutSchema: { type: ['object', 'string', 'null'] },
           isActive: { type: 'boolean' },
           displayOrder: { type: 'integer' },
-          metadata: { type: 'string' },
+          metadata: { type: ['string', 'null'] },
           currencyCode: { type: 'string' },
         },
       },
@@ -157,6 +211,9 @@ export default async function shopRoutes(fastify, options) {
       const item = await updateShopItem(itemId, request.body);
       return item;
     } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
       fastify.log.error(error, '[商城管理] 更新商品失败');
       return reply.code(500).send({ error: '更新失败' });
     }
@@ -221,6 +278,7 @@ export default async function shopRoutes(fastify, options) {
         type: 'object',
         properties: {
           quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
+          buyerFormData: { type: 'object', additionalProperties: true, maxProperties: 15 },
           idempotencyKey: { type: 'string', maxLength: 128 },
         },
       },
@@ -229,11 +287,13 @@ export default async function shopRoutes(fastify, options) {
     try {
       const { itemId } = request.params;
       const quantity = request.body?.quantity || 1;
+      const buyerFormData = request.body?.buyerFormData || null;
       const idempotencyKey = request.body?.idempotencyKey || request.headers['idempotency-key'] || undefined;
       const result = await buyItem(request.user.id, itemId, quantity, {
         ledger: fastify.ledger,
         shop: fastify.shop,
         idempotencyKey,
+        buyerFormData,
       });
       return result;
     } catch (error) {
@@ -267,6 +327,7 @@ export default async function shopRoutes(fastify, options) {
           receiverId: { type: 'integer' },
           message: { type: 'string', maxLength: 200 },
           quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
+          buyerFormData: { type: 'object', additionalProperties: true, maxProperties: 15 },
           idempotencyKey: { type: 'string', maxLength: 128 },
         },
       },
@@ -274,12 +335,13 @@ export default async function shopRoutes(fastify, options) {
   }, async (request, reply) => {
     try {
       const { itemId } = request.params;
-      const { receiverId, message, quantity = 1 } = request.body;
+      const { receiverId, message, quantity = 1, buyerFormData = null } = request.body;
       const idempotencyKey = request.body?.idempotencyKey || request.headers['idempotency-key'] || undefined;
       const result = await giftItem(request.user.id, receiverId, itemId, message, quantity, {
         ledger: fastify.ledger,
         shop: fastify.shop,
         idempotencyKey,
+        buyerFormData,
       });
       return result;
     } catch (error) {
@@ -442,7 +504,8 @@ export default async function shopRoutes(fastify, options) {
         properties: {
           page: { type: 'integer', default: 1, minimum: 1 },
           limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
-          status: { type: 'string', enum: ['pending', 'paid', 'fulfilled', 'cancelled', 'refunded'] },
+          status: { type: 'string', enum: VALID_SHOP_ORDER_STATUSES },
+          fulfillmentMode: { type: 'string', enum: VALID_FULFILLMENT_MODES },
           userId: { type: 'integer' },
           scope: { type: 'string', enum: ['mine', 'all'], default: 'mine' },
         },
@@ -450,13 +513,21 @@ export default async function shopRoutes(fastify, options) {
     },
   }, async (request, reply) => {
     try {
-      const { page = 1, limit = 20, status = null, userId = null, scope = 'mine' } = request.query;
+      const {
+        page = 1,
+        limit = 20,
+        status = null,
+        fulfillmentMode = null,
+        userId = null,
+        scope = 'mine',
+      } = request.query;
       const canManage = await fastify.permission.can(request, 'dashboard.extensions');
       const isAllScope = canManage && (scope === 'all' || Boolean(userId));
       const targetUserId = isAllScope ? (userId || null) : request.user.id;
       return await getShopOrders({
         userId: targetUserId,
         status,
+        fulfillmentMode,
         page,
         limit,
         isAdmin: isAllScope,
@@ -464,6 +535,77 @@ export default async function shopRoutes(fastify, options) {
     } catch (error) {
       fastify.log.error(error, '[商城] 获取订单列表失败');
       return reply.code(500).send({ error: '查询失败' });
+    }
+  });
+
+  // 管理员：发货 / 人工履约（awaiting_fulfillment -> shipped，或更新已发货物流信息）
+  fastify.post('/orders/:orderNo/ship', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['shop', 'admin'],
+      description: '管理员对实物/人工发奖订单执行发货或更新物流信息',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['orderNo'],
+        properties: {
+          orderNo: { type: 'string' },
+        },
+      },
+      body: {
+        type: 'object',
+        properties: {
+          carrier: { type: 'string', maxLength: 60 },
+          trackingNo: { type: 'string', maxLength: 100 },
+          remark: { type: 'string', maxLength: 300 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { orderNo } = request.params;
+      const { carrier, trackingNo, remark } = request.body || {};
+      return await shipOrder(orderNo, {
+        carrier,
+        trackingNo,
+        remark,
+        operatorUserId: request.user.id,
+      });
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城管理] 订单发货失败');
+      return reply.code(500).send({ error: '发货失败' });
+    }
+  });
+
+  // 买家/受赠人/管理员：确认收货（shipped -> fulfilled）
+  fastify.post('/orders/:orderNo/confirm', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['shop'],
+      description: '确认收货 / 完结已发货商城订单',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['orderNo'],
+        properties: {
+          orderNo: { type: 'string' },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { orderNo } = request.params;
+      const isAdmin = await fastify.permission.can(request, 'dashboard.extensions');
+      return await confirmOrderReceipt(orderNo, request.user.id, { isAdmin });
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城] 确认收货失败');
+      return reply.code(500).send({ error: '确认收货失败' });
     }
   });
 
@@ -485,6 +627,8 @@ export default async function shopRoutes(fastify, options) {
         type: 'object',
         properties: {
           reason: { type: 'string', maxLength: 200 },
+          force: { type: 'boolean' },
+          restock: { type: ['boolean', 'null'] },
         },
       },
     },
@@ -492,6 +636,8 @@ export default async function shopRoutes(fastify, options) {
     try {
       const { orderNo } = request.params;
       const reason = request.body?.reason || '管理员商城退款';
+      const force = Boolean(request.body?.force);
+      const restock = typeof request.body?.restock === 'boolean' ? request.body.restock : null;
 
       const [existing] = await db
         .select({ paymentChannel: shopOrders.paymentChannel, paymentOrderNo: shopOrders.paymentOrderNo })
@@ -508,7 +654,7 @@ export default async function shopRoutes(fastify, options) {
         });
       }
 
-      return await fastify.shop.refundOrder(orderNo, { reason });
+      return await fastify.shop.refundOrder(orderNo, { reason, force, restock });
     } catch (error) {
       if (error.statusCode) {
         return reply.code(error.statusCode).send({ error: error.message, code: error.code });
@@ -533,6 +679,7 @@ export default async function shopRoutes(fastify, options) {
           quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
           receiverId: { type: 'integer' },
           giftMessage: { type: 'string', maxLength: 200 },
+          buyerFormData: { type: 'object', additionalProperties: true, maxProperties: 15 },
           provider: { type: 'string', minLength: 1, maxLength: 30 },
           scene: { type: 'string' },
           returnUrl: { type: 'string', maxLength: 500 },
@@ -548,6 +695,7 @@ export default async function shopRoutes(fastify, options) {
         quantity = 1,
         receiverId,
         giftMessage,
+        buyerFormData = null,
         provider,
         scene,
         returnUrl,
@@ -559,6 +707,7 @@ export default async function shopRoutes(fastify, options) {
         itemId,
         quantity,
         giftMessage,
+        buyerFormData,
         provider,
         scene,
         returnUrl,
@@ -573,6 +722,184 @@ export default async function shopRoutes(fastify, options) {
       }
       fastify.log.error(error, '[商城] 创建法币直购支付单失败');
       return reply.code(500).send({ error: '创建支付单失败' });
+    }
+  });
+
+  // ============ 卡密池管理（Admin Only）与订单交付物查询 ============
+
+  // 查看商品卡密池列表与统计
+  fastify.get('/items/:itemId/codes', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['shop', 'admin'],
+      description: '获取卡密商品的卡密池列表与统计（仅管理员）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['itemId'],
+        properties: {
+          itemId: { type: 'integer' },
+        },
+      },
+      querystring: {
+        type: 'object',
+        properties: {
+          page: { type: 'integer', default: 1, minimum: 1 },
+          limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
+          status: { type: 'string', enum: ['available', 'exhausted', 'disabled'] },
+          batchNo: { type: 'string', maxLength: 64 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { itemId } = request.params;
+      const { page = 1, limit = 20, status = null, batchNo = null } = request.query;
+      return await listItemCodes(itemId, { page, limit, status, batchNo });
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城管理] 查询卡密池失败');
+      return reply.code(500).send({ error: '查询卡密池失败' });
+    }
+  });
+
+  // 批量导入卡密到商品池（支持一码一用 maxClaims=1、一码多用 maxClaims=N、无限共享 maxClaims=null）
+  fastify.post('/items/:itemId/codes/import', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['shop', 'admin'],
+      description: '批量导入卡密到商城商品池（仅管理员）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['itemId'],
+        properties: {
+          itemId: { type: 'integer' },
+        },
+      },
+      body: {
+        type: 'object',
+        properties: {
+          rawText: { type: 'string' },
+          codes: { type: 'array', items: { type: ['string', 'object'] } },
+          maxClaims: { type: ['integer', 'string', 'null'] },
+          expiresAt: { type: ['string', 'null'] },
+          batchNo: { type: 'string', maxLength: 64 },
+          note: { type: 'string', maxLength: 200 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { itemId } = request.params;
+      return await importCodesToPool(itemId, request.body || {});
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城管理] 导入卡密失败');
+      return reply.code(500).send({ error: '导入卡密失败' });
+    }
+  });
+
+  // 启用/禁用单条卡密
+  fastify.patch('/codes/:codeId', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['shop', 'admin'],
+      description: '启用或禁用单条卡密（仅管理员）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['codeId'],
+        properties: {
+          codeId: { type: 'integer' },
+        },
+      },
+      body: {
+        type: 'object',
+        required: ['status'],
+        properties: {
+          status: { type: 'string', enum: ['available', 'disabled'] },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { codeId } = request.params;
+      return await updatePoolCodeStatus(codeId, request.body.status);
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城管理] 更新卡密状态失败');
+      return reply.code(500).send({ error: '更新失败' });
+    }
+  });
+
+  // 删除未被领取过的卡密
+  fastify.delete('/codes/:codeId', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['shop', 'admin'],
+      description: '删除未被领取的卡密（仅管理员）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['codeId'],
+        properties: {
+          codeId: { type: 'integer' },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { codeId } = request.params;
+      return await deletePoolCode(codeId);
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城管理] 删除卡密失败');
+      return reply.code(500).send({ error: '删除失败' });
+    }
+  });
+
+  // 查询订单交付物（卡密/凭证），reveal=true 时返回明文并记录买家查看时间
+  fastify.get('/orders/:orderNo/deliverables', {
+    preHandler: [fastify.authenticate],
+    schema: {
+      tags: ['shop'],
+      description: '查询商城订单交付的卡密/凭证',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['orderNo'],
+        properties: {
+          orderNo: { type: 'string' },
+        },
+      },
+      querystring: {
+        type: 'object',
+        properties: {
+          reveal: { type: 'boolean', default: false },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { orderNo } = request.params;
+      const reveal = request.query?.reveal === true || request.query?.reveal === 'true';
+      const isAdmin = await fastify.permission.can(request, 'dashboard.extensions');
+      return await getOrderDeliverables(orderNo, request.user.id, { isAdmin, reveal });
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城] 获取订单交付物失败');
+      return reply.code(500).send({ error: '查询交付物失败' });
     }
   });
 }

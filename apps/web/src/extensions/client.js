@@ -8,6 +8,13 @@
  */
 import { extensionRegistry } from '@/extensions';
 import { LedgerProvider } from '@/extensions/ledger/contexts/LedgerContext';
+import { ledgerApi } from '@/extensions/ledger/api';
+import { DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/constants';
+import {
+  formatCurrencyAmount,
+  parseCurrencyInput,
+  toEditableCurrencyValue,
+} from '@/extensions/ledger/utils/formatters';
 import { AdsProvider } from '@/extensions/ads/components';
 import { EmojiProvider } from '@/components/common/Emoji/EmojiProvider';
 import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
@@ -39,6 +46,13 @@ function EmojiExtensionProvider({ children }) {
 const CLIENT_BINDINGS = {
   ledger: {
     providers: [LedgerExtensionProvider],
+    service: {
+      api: ledgerApi,
+      DEFAULT_CURRENCY_CODE,
+      formatCurrencyAmount,
+      parseCurrencyInput,
+      toEditableCurrencyValue,
+    },
   },
   ads: {
     providers: [AdsExtensionProvider],
@@ -51,6 +65,7 @@ const CLIENT_BINDINGS = {
   },
   shop: {},
   badges: {},
+  membership: {},
   payment: {
     service: {
       api: paymentApi,
