@@ -24,7 +24,6 @@ const PLAN_COMMON_PROPERTIES = {
   tierLevel: { type: 'integer', minimum: 1 },
   roleId: { type: ['integer', 'string', 'null'] },
   color: { type: ['string', 'null'], maxLength: 20 },
-  icon: { type: 'string', maxLength: 50 },
   badgeText: { type: ['string', 'null'], maxLength: 30 },
   features: { type: ['array', 'string'] },
   isActive: { type: 'boolean' },
@@ -109,11 +108,11 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.authenticate],
     schema: {
       tags: ['membership'],
-      description: '获取我的会员状态与顺延队列',
+      description: '获取我的会员状态',
       security: [{ bearerAuth: [] }],
     },
   }, async (request) => {
-    return await getUserMembershipSummary(fastify, request.user.id);
+    return await getUserMembershipSummary(request.user.id);
   });
 
   fastify.post('/buy', {
@@ -188,7 +187,7 @@ export default async function membershipRoutes(fastify) {
           limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
           status: {
             type: 'string',
-            enum: ['pending', 'fulfilled', 'needs_manual_review', 'cancelled', 'refunded'],
+            enum: ['pending', 'fulfilled', 'cancelled', 'refunded'],
           },
           scope: { type: 'string', enum: ['mine', 'all'], default: 'mine' },
           userId: { type: 'integer' },
@@ -365,7 +364,7 @@ export default async function membershipRoutes(fastify) {
           limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
           userId: { type: 'integer' },
           planId: { type: 'integer' },
-          status: { type: 'string', enum: ['active', 'paused', 'queued', 'expired', 'revoked'] },
+          status: { type: 'string', enum: ['active', 'expired', 'revoked'] },
         },
       },
     },

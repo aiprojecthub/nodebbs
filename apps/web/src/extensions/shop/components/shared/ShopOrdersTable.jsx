@@ -7,7 +7,6 @@ import {
   Gift,
   ShoppingBag,
   Truck,
-  CheckCircle2,
   Eye,
   KeyRound,
   XCircle,
@@ -32,7 +31,7 @@ import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
 import { formatFen } from '@/lib/commerce';
 import { useAuth } from '@/contexts/AuthContext';
 import {
-  ShopDeliverablesDialog,
+  ShopOrderCodesDialog,
   ShopOrderDetailDialog,
   ShopOrderShipDialog,
   ShopOrderRefundDialog,
@@ -41,7 +40,6 @@ import {
 const ORDER_STATUS_META = {
   pending: { label: '待支付', variant: 'outline' },
   awaiting_fulfillment: { label: '待发货', variant: 'destructive' },
-  shipped: { label: '已发货', variant: 'default' },
   fulfilled: { label: '已完成', variant: 'default' },
   cancelled: { label: '已取消', variant: 'secondary' },
   refunded: { label: '已退款', variant: 'secondary' },
@@ -55,8 +53,6 @@ const CHANNEL_LABELS = {
 
 /**
  * 商城订单列表组件（管理后台与个人中心共用）
- * 支持查看实付结算金额、收货/领奖详情、管理员发货/修改物流、买家确认收货与退款
- * @param {{ isAdmin?: boolean }} props
  */
 export function ShopOrdersTable({ isAdmin = false }) {
   const { user } = useAuth();
@@ -66,30 +62,21 @@ export function ShopOrdersTable({ isAdmin = false }) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [loading, setLoading] = useState(true);
 
-  // 详情弹窗
   const [detailOrder, setDetailOrder] = useState(null);
+  const [codesOrder, setCodesOrder] = useState(null);
 
-  // 卡密/凭证查看弹窗
-  const [deliverableDialogOpen, setDeliverableDialogOpen] = useState(false);
-  const [deliverableLoading, setDeliverableLoading] = useState(false);
-  const [deliverableData, setDeliverableData] = useState(null);
-
-  // 发货弹窗（管理员）
   const [shipTarget, setShipTarget] = useState(null);
   const [shipCarrier, setShipCarrier] = useState('');
   const [shipTrackingNo, setShipTrackingNo] = useState('');
   const [shipRemark, setShipRemark] = useState('');
   const [shipping, setShipping] = useState(false);
 
-  // 确认收货与取消待支付状态
-  const [confirmingOrderNo, setConfirmingOrderNo] = useState(null);
   const [cancellingOrderNo, setCancellingOrderNo] = useState(null);
   const paymentService = clientExtensionRegistry.getService('payment');
 
-  // 退款弹窗（管理员）
   const [refundTarget, setRefundTarget] = useState(null);
   const [refundReason, setRefundReason] = useState('');
-  const [refundForce, setRefundForce] = useState(false);
+  const [refundRestock, setRefundRestock] = useState(false);
   const [refunding, setRefunding] = useState(false);
 
   const limit = 20;
@@ -115,21 +102,6 @@ export function ShopOrdersTable({ isAdmin = false }) {
   useEffect(() => {
     fetchOrders(page, statusFilter);
   }, [page, statusFilter, fetchOrders]);
-
-  const openDeliverablesDialog = async (row) => {
-    setDeliverableDialogOpen(true);
-    setDeliverableLoading(true);
-    setDeliverableData(null);
-    try {
-      const res = await shopApi.getOrderDeliverables(row.orderNo, true);
-      setDeliverableData(res);
-    } catch (error) {
-      toast.error(error.message || '获取卡密凭证失败');
-      setDeliverableDialogOpen(false);
-    } finally {
-      setDeliverableLoading(false);
-    }
-  };
 
   const openShipDialog = (row) => {
     setShipTarget(row);
@@ -161,31 +133,18 @@ export function ShopOrdersTable({ isAdmin = false }) {
     }
   };
 
-  const handleConfirmReceipt = async (row) => {
-    setConfirmingOrderNo(row.orderNo);
-    try {
-      const res = await shopApi.confirmOrder(row.orderNo);
-      toast.success(res.message || '已确认收货');
-      fetchOrders(page, statusFilter);
-    } catch (error) {
-      toast.error(error.message || '确认收货失败');
-    } finally {
-      setConfirmingOrderNo(null);
-    }
-  };
-
   const handleConfirmRefund = async () => {
     if (!refundTarget) return;
     setRefunding(true);
     try {
       await shopApi.admin.refundOrder(refundTarget.orderNo, {
         reason: refundReason.trim() || '管理员商城退款',
-        ...(refundForce ? { force: true } : {}),
+        restock: refundRestock,
       });
-      toast.success('退款成功，已处理退款与流水冲正');
+      toast.success('退款成功，已冲正流水并处理权益回收');
       setRefundTarget(null);
       setRefundReason('');
-      setRefundForce(false);
+      setRefundRestock(false);
       fetchOrders(page, statusFilter);
     } catch (error) {
       toast.error(error.message || '退款失败');
@@ -228,9 +187,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
                 <span className="ml-1 text-xs text-muted-foreground">×{row.quantity}</span>
               )}
             </div>
-            <div className="text-xs text-muted-foreground">
-              {getItemTypeLabel(row.itemType)}
-            </div>
+            <div className="text-xs text-muted-foreground">{getItemTypeLabel(row.itemType)}</div>
           </div>
         </div>
       ),
@@ -251,7 +208,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
         return (
           <Badge variant="secondary" className="gap-1">
             <ShoppingBag className="h-3 w-3" />
-            购买
+            {val === 'admin_grant' ? '发放' : '购买'}
           </Badge>
         );
       },
@@ -264,7 +221,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
             render: (val, row) => (
               <div className="text-xs space-y-0.5">
                 <div>买: {row.buyerName || val || `#${row.buyerUserId || '-'}`}</div>
-                {row.orderType === 'gift' && (
+                {(row.orderType === 'gift' || row.orderType === 'admin_grant') && (
                   <div className="text-muted-foreground">
                     收: {row.recipientName || row.recipientUsername || `#${row.recipientUserId || '-'}`}
                   </div>
@@ -328,9 +285,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
         const meta = ORDER_STATUS_META[val] || { label: val, variant: 'outline' };
         return (
           <div className="space-y-0.5">
-            <Badge variant={meta.variant}>
-              {row.fulfillmentReceipt?.needsManualReview ? '需人工处理' : meta.label}
-            </Badge>
+            <Badge variant={meta.variant}>{meta.label}</Badge>
             {row.shippingInfo?.trackingNo && (
               <div className="text-[11px] text-muted-foreground font-mono truncate max-w-32" title={row.shippingInfo.trackingNo}>
                 {row.shippingInfo.carrier ? `${row.shippingInfo.carrier} ` : ''}
@@ -351,17 +306,12 @@ export function ShopOrdersTable({ isAdmin = false }) {
       label: '操作',
       align: 'right',
       render: (_, row) => {
-        const hasDetail = Boolean(
-          row.buyerFormData || row.shippingInfo || row.fulfillmentReceipt?.needsManualReview
-        );
-        const hasDeliverables =
-          (row.deliverableCount || 0) > 0 ||
-          (row.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY &&
-            ['fulfilled', 'refunded'].includes(row.status));
+        const hasDetail = Boolean(row.buyerFormData || row.shippingInfo);
+        const hasCodes = Array.isArray(row.codes) && row.codes.length > 0;
         const canAdminRefund =
           isAdmin &&
           row.paymentChannel !== 'admin_grant' &&
-          ['awaiting_fulfillment', 'shipped', 'fulfilled'].includes(row.status);
+          ['awaiting_fulfillment', 'fulfilled'].includes(row.status);
         const canCancelPending =
           !isAdmin &&
           row.status === 'pending' &&
@@ -370,8 +320,9 @@ export function ShopOrdersTable({ isAdmin = false }) {
           Boolean(paymentService?.api?.cancelOrder);
         const canShip =
           isAdmin &&
-          (row.status === 'awaiting_fulfillment' || row.status === 'shipped');
-        const canConfirmReceipt = row.status === 'shipped';
+          row.fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL &&
+          (row.status === 'awaiting_fulfillment' ||
+            (row.status === 'fulfilled' && Boolean(row.shippedAt)));
 
         return (
           <div className="flex items-center justify-end gap-1.5 flex-wrap">
@@ -398,12 +349,13 @@ export function ShopOrdersTable({ isAdmin = false }) {
                 取消订单
               </Button>
             )}
-            {hasDeliverables && (
+
+            {hasCodes && (
               <Button
                 variant="outline"
                 size="sm"
                 className="h-7 px-2.5 text-xs gap-1"
-                onClick={() => openDeliverablesDialog(row)}
+                onClick={() => setCodesOrder(row)}
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 查看卡密
@@ -434,19 +386,6 @@ export function ShopOrdersTable({ isAdmin = false }) {
               </Button>
             )}
 
-            {canConfirmReceipt && !isAdmin && (
-              <Button
-                variant="default"
-                size="sm"
-                className="h-7 px-2.5 text-xs gap-1"
-                disabled={confirmingOrderNo === row.orderNo}
-                onClick={() => handleConfirmReceipt(row)}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                确认收货
-              </Button>
-            )}
-
             {canAdminRefund && (
               row.paymentChannel === 'external_payment' ? (
                 <Link href="/dashboard/payment">
@@ -462,7 +401,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
                   onClick={() => {
                     setRefundTarget(row);
                     setRefundReason('');
-                    setRefundForce(false);
+                    setRefundRestock(false);
                   }}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -492,7 +431,6 @@ export function ShopOrdersTable({ isAdmin = false }) {
           <SelectContent>
             <SelectItem value="all">全部状态</SelectItem>
             <SelectItem value="awaiting_fulfillment">待发货</SelectItem>
-            <SelectItem value="shipped">已发货</SelectItem>
             <SelectItem value="fulfilled">已完成</SelectItem>
             <SelectItem value="pending">待支付</SelectItem>
             <SelectItem value="cancelled">已取消</SelectItem>
@@ -510,26 +448,13 @@ export function ShopOrdersTable({ isAdmin = false }) {
         columns={columns}
         data={orders}
         loading={loading}
-        pagination={{
-          page,
-          limit,
-          total,
-          onPageChange: setPage,
-        }}
+        pagination={{ page, limit, total, onPageChange: setPage }}
         emptyMessage="暂无商城订单记录"
       />
 
-      <ShopDeliverablesDialog
-        open={deliverableDialogOpen}
-        onOpenChange={setDeliverableDialogOpen}
-        loading={deliverableLoading}
-        data={deliverableData}
-      />
+      <ShopOrderCodesDialog order={codesOrder} onClose={() => setCodesOrder(null)} />
 
-      <ShopOrderDetailDialog
-        order={detailOrder}
-        onClose={() => setDetailOrder(null)}
-      />
+      <ShopOrderDetailDialog order={detailOrder} onClose={() => setDetailOrder(null)} />
 
       {isAdmin && (
         <ShopOrderShipDialog
@@ -552,8 +477,8 @@ export function ShopOrdersTable({ isAdmin = false }) {
           onClose={() => setRefundTarget(null)}
           reason={refundReason}
           onReasonChange={setRefundReason}
-          force={refundForce}
-          onForceChange={setRefundForce}
+          restock={refundRestock}
+          onRestockChange={setRefundRestock}
           loading={refunding}
           onSubmit={handleConfirmRefund}
         />

@@ -8,9 +8,7 @@ import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
 import { CreditsBadge } from '@/extensions/ledger/components/common/CreditsBadge';
 import {
   ITEM_TYPES,
-  FULFILLMENT_MODES,
   resolveItemFiatPriceFen,
-  getItemSaleStatus,
   itemSupportsDuration,
   isItemAlreadyOwned,
 } from '@/extensions/shop/utils/itemTypes';
@@ -28,64 +26,24 @@ export function ShopItemCard({
 }) {
   const { user } = useAuth();
   const isOutOfStock = item.stock !== null && item.stock <= 0;
-  const saleStatus = getItemSaleStatus(item);
-  const isUpcoming = saleStatus === 'upcoming';
-  const isEnded = saleStatus === 'ended';
-
-  const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
-  const isInventoryMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY;
-  const isGrantMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT;
-  const consumeType = item.consumeType || 'non_consumable';
-  const isNonConsumable = (isInventoryMode || isGrantMode) && consumeType === 'non_consumable';
   const isOwned = item.owned === true;
   const isOwnedTimed = isOwned && item.ownedPermanent === false;
-  const ownedCount = item.ownedCount || 0;
-  const purchasedCount = item.purchasedCount || 0;
 
-  // 定价通道计算（修复法币直购商品因站内余额不足无法点击购买的现网 Bug）
   const allowLedgerPay = item.allowLedgerPay !== false;
   const fiatPriceFen = resolveItemFiatPriceFen(item, account);
   const supportsDirectFiat = fiatPriceFen > 0 && hasExternalPayment;
   const canAffordLedger = allowLedgerPay && userBalance !== null && userBalance >= item.price;
   const hasAnyPayChannel = canAffordLedger || supportsDirectFiat;
 
-  // 持有/限购资格判断（仅永久拥有时阻止重复自购，限时持有允许再次购买续期）
   const isAlreadyOwned = isItemAlreadyOwned(item);
-  const isMaxOwned =
-    isInventoryMode && !isNonConsumable && item.maxOwn !== null && ownedCount >= item.maxOwn;
-  const isMaxPurchased =
-    item.maxPurchasePerUser !== null &&
-    item.maxPurchasePerUser !== undefined &&
-    purchasedCount >= item.maxPurchasePerUser;
-  const isOwnedOrMaxed = isAlreadyOwned || isMaxOwned || isMaxPurchased;
   const isGiftable = item.isGiftable !== false;
 
-  // 自用购买资格
-  const canBuy =
-    isAuthenticated &&
-    !isOutOfStock &&
-    !isUpcoming &&
-    !isEnded &&
-    hasAnyPayChannel &&
-    !isOwnedOrMaxed;
-
-  // 赠送入口：已拥有/已达持有上限（但未达累计限购）且商品允许赠送、在售且有库存
-  const canGift =
-    isGiftable &&
-    (isAlreadyOwned || isMaxOwned) &&
-    !isMaxPurchased &&
-    isAuthenticated &&
-    !isOutOfStock &&
-    !isUpcoming &&
-    !isEnded;
+  const canBuy = isAuthenticated && !isOutOfStock && hasAnyPayChannel && !isAlreadyOwned;
+  const canGift = isGiftable && isAlreadyOwned && isAuthenticated && !isOutOfStock;
 
   const getButtonText = () => {
-    if (isUpcoming) return '即将开售';
-    if (isEnded) return '已结束';
     if (isOutOfStock) return '售罄';
-    if (isMaxPurchased) return '已达限购';
     if (isAlreadyOwned) return '已拥有';
-    if (isMaxOwned) return '持有上限';
     if (!allowLedgerPay && !hasExternalPayment) return '暂不可购';
     if (isOwnedTimed) return item.durationDays ? '续期' : '升级永久';
     return '购买';
@@ -104,16 +62,6 @@ export function ShopItemCard({
             </CardTitle>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {isUpcoming && (
-              <Badge variant="outline" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
-                未开售
-              </Badge>
-            )}
-            {isEnded && (
-              <Badge variant="secondary" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
-                已结束
-              </Badge>
-            )}
             {isAlreadyOwned && (
               <Badge variant="secondary" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
                 已拥有
@@ -127,16 +75,6 @@ export function ShopItemCard({
             {itemSupportsDuration(item.type) && item.durationDays && (
               <Badge variant="outline" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
                 {item.durationDays}天
-              </Badge>
-            )}
-            {isInventoryMode && !isNonConsumable && ownedCount > 0 && (
-              <Badge variant="secondary" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
-                已有 ×{ownedCount}
-              </Badge>
-            )}
-            {item.maxPurchasePerUser && (
-              <Badge variant="outline" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
-                限购 {purchasedCount}/{item.maxPurchasePerUser}
               </Badge>
             )}
             {item.stock !== null && item.stock <= 10 && item.stock > 0 && (
@@ -215,7 +153,7 @@ export function ShopItemCard({
             onClick={() => onPurchase(item, 'buy')}
             disabled={!canBuy}
             size="sm"
-            variant={isOwnedOrMaxed ? 'outline' : 'default'}
+            variant={isAlreadyOwned ? 'outline' : 'default'}
             className="w-full md:w-auto h-8 md:h-10 text-xs md:text-sm"
           >
             {getButtonText()}

@@ -46,8 +46,6 @@ async function badgesPlugin(fastify) {
     fastify.shop.registerFulfillmentHandler('badge', {
       actionUrl: '/profile/badges',
       actionLabel: '查看勋章',
-      forceFulfillmentMode: 'instant_grant',
-      forceConsumeType: 'non_consumable',
       excludeFromInventory: true,
 
       async validateItemConfig({ tx, itemMeta, itemId, isActive, findActiveItemsByType }) {

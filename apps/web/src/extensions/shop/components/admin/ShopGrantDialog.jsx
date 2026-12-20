@@ -12,17 +12,14 @@ import { shopApi } from '@/extensions/shop/api';
 import { DURATION_PRESETS } from '@/lib/commerce';
 
 /**
- * 管理员手动发放商城物品弹窗（支持下架/非卖品头像框、勋章及背包道具）
+ * 管理员手动发放商城物品弹窗（仅头像框与勋章）
  */
 export function ShopGrantDialog({ open, onOpenChange, item, onGranted }) {
   const [selectedUser, setSelectedUser] = useState(null);
   const [isPermanent, setIsPermanent] = useState(true);
   const [durationDays, setDurationDays] = useState('30');
-  const [quantity, setQuantity] = useState('1');
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
-
-  const isConsumable = (item?.consumeType || 'non_consumable') === 'consumable';
 
   useEffect(() => {
     if (!open || !item) return;
@@ -30,7 +27,6 @@ export function ShopGrantDialog({ open, onOpenChange, item, onGranted }) {
     const hasDefaultDuration = item.durationDays && Number(item.durationDays) > 0;
     setIsPermanent(!hasDefaultDuration);
     setDurationDays(hasDefaultDuration ? String(item.durationDays) : '30');
-    setQuantity('1');
     setReason('');
   }, [open, item]);
 
@@ -50,22 +46,11 @@ export function ShopGrantDialog({ open, onOpenChange, item, onGranted }) {
       parsedDays = numDays;
     }
 
-    let parsedQuantity = 1;
-    if (isConsumable) {
-      const numQty = Number(quantity);
-      if (!quantity.trim() || !Number.isInteger(numQty) || numQty < 1 || numQty > 99) {
-        toast.error('发放数量必须为 1 到 99 的整数');
-        return;
-      }
-      parsedQuantity = numQty;
-    }
-
     setSubmitting(true);
     try {
       const res = await shopApi.admin.grantItem(item.id, {
         userId: selectedUser.id,
         durationDays: parsedDays,
-        quantity: parsedQuantity,
         reason: reason.trim(),
       });
       toast.success(res.message || '发放成功');
@@ -83,11 +68,7 @@ export function ShopGrantDialog({ open, onOpenChange, item, onGranted }) {
       open={open}
       onOpenChange={onOpenChange}
       title="手动发放物品"
-      description={
-        item
-          ? `向指定用户免费发放「${item.name}」（下架/非卖品亦可直接发放）`
-          : ''
-      }
+      description={item ? `向指定用户免费发放「${item.name}」（下架/非卖品亦可直接发放）` : ''}
       submitText="确认发放"
       loading={submitting}
       disabled={!selectedUser?.id}
@@ -100,21 +81,6 @@ export function ShopGrantDialog({ open, onOpenChange, item, onGranted }) {
           onChange={setSelectedUser}
           label="目标用户 *"
         />
-
-        {isConsumable && (
-          <div className="space-y-1.5">
-            <Label htmlFor="grantQuantity">发放数量（1-99）</Label>
-            <Input
-              id="grantQuantity"
-              type="number"
-              min="1"
-              max="99"
-              value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
-              className="w-32 h-8 text-sm tabular-nums"
-            />
-          </div>
-        )}
 
         <div className="space-y-2.5 rounded-lg border border-border p-3">
           <div className="flex items-center justify-between">

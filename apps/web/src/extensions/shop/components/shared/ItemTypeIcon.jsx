@@ -1,4 +1,4 @@
-import { Package, Award, Sparkles, Box, Trophy, KeyRound } from 'lucide-react';
+import { Package, Award, Sparkles, Box, KeyRound } from 'lucide-react';
 import { ITEM_TYPES } from '@/extensions/shop/utils/itemTypes';
 
 /**
@@ -14,8 +14,6 @@ export function ItemTypeIcon({ type, className = 'h-5 w-5' }) {
       return <KeyRound className={className} />;
     case ITEM_TYPES.PHYSICAL:
       return <Box className={className} />;
-    case ITEM_TYPES.PRIZE:
-      return <Trophy className={className} />;
     default:
       return <Sparkles className={className} />;
   }

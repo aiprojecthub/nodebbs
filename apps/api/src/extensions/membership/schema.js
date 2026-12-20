@@ -21,16 +21,15 @@ export const membershipPlans = pgTable(
   'membership_plans',
   {
     ...$defaults,
-    slug: varchar('slug', { length: 50 }).notNull().unique(), // e.g. 'pro', 'vip'
-    name: varchar('name', { length: 100 }).notNull(), // e.g. '高级会员', '尊享会员'
+    slug: varchar('slug', { length: 50 }).notNull().unique(),
+    name: varchar('name', { length: 100 }).notNull(),
     description: text('description'),
-    // 等级权重（全站唯一，数值越高代表等级越高，如 高级=10、尊享=20，用于高阶优先与队列顺延判定）
+    // 等级权重（全站唯一，数值越高代表等级越高，如 高级=10、尊享=20，用于主身份展示优先排序）
     tierLevel: integer('tier_level').notNull().default(10),
     // 绑定的 RBAC 角色 ID（唯一托管，开通/续费自动写入 user_roles.expiresAt，到期自动失效）
     roleId: integer('role_id').references(() => roles.id, { onDelete: 'set null' }),
-    color: varchar('color', { length: 20 }), // 主题色（如 #3b82f6 / #f59e0b）
-    icon: varchar('icon', { length: 50 }).default('Crown'), // 展示图标名
-    badgeText: varchar('badge_text', { length: 30 }), // 营销角标（如 '推荐' / '最受欢迎'）
+    color: varchar('color', { length: 20 }),
+    badgeText: varchar('badge_text', { length: 30 }),
     // 会员中心权益卖点展示列表（字符串数组，一行一条）
     features: jsonb('features').notNull().default([]),
     isActive: boolean('is_active').notNull().default(true),
@@ -67,7 +66,7 @@ export const membershipSkus = pgTable(
       .notNull()
       .references(() => membershipPlans.id, { onDelete: 'cascade' }),
     name: varchar('name', { length: 80 }).notNull(),
-    billingCycle: varchar('billing_cycle', { length: 20 }).notNull().default('monthly'), // 'monthly' | 'quarterly' | 'yearly' | 'lifetime' | 'custom'
+    billingCycle: varchar('billing_cycle', { length: 20 }).notNull().default('monthly'),
     durationDays: integer('duration_days'), // null 表示终身有效
     allowLedgerPay: boolean('allow_ledger_pay').notNull().default(true),
     price: bigint('price', { mode: 'number' }).notNull().default(0),
@@ -99,7 +98,7 @@ export const membershipSkusRelations = relations(membershipSkus, ({ one, many })
   orders: many(membershipOrders),
 }));
 
-// ============ 3. User Memberships (用户会员状态与高阶优先队列，每用户至多一条 active) ============
+// ============ 3. User Memberships (用户会员状态：按 user + plan 唯一，多等级并行独立计时) ============
 export const userMemberships = pgTable(
   'user_memberships',
   {
@@ -110,11 +109,10 @@ export const userMemberships = pgTable(
     planId: integer('plan_id')
       .notNull()
       .references(() => membershipPlans.id, { onDelete: 'restrict' }),
-    // active(生效中) | paused(被更高阶挂起暂停) | queued(低阶排队等待生效) | expired(已到期) | revoked(已撤销)
+    // active(生效中) | expired(已到期) | revoked(已撤销)
     status: varchar('status', { length: 20 }).notNull().default('active'),
     startsAt: timestamp('starts_at', { withTimezone: true }),
-    expiresAt: timestamp('expires_at', { withTimezone: true }),
-    remainingSeconds: bigint('remaining_seconds', { mode: 'number' }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }), // null 表示终身
     source: varchar('source', { length: 30 }).notNull().default('purchase'), // 'purchase' | 'admin_grant'
     lastOrderNo: varchar('last_order_no', { length: 64 }),
     expiringNotifiedAt: timestamp('expiring_notified_at', { withTimezone: true }),
@@ -123,16 +121,10 @@ export const userMemberships = pgTable(
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
   },
   (table) => [
-    uniqueIndex('user_memberships_user_active_uniq')
-      .on(table.userId)
-      .where(sql`${table.status} = 'active'`),
+    uniqueIndex('user_memberships_user_plan_uniq').on(table.userId, table.planId),
     index('user_memberships_user_status_idx').on(table.userId, table.status),
     index('user_memberships_status_expires_idx').on(table.status, table.expiresAt),
     index('user_memberships_plan_idx').on(table.planId),
-    check(
-      'user_memberships_remaining_valid',
-      sql`${table.remainingSeconds} IS NULL OR ${table.remainingSeconds} >= 0`
-    ),
   ]
 );
 
@@ -159,7 +151,7 @@ export const membershipOrders = pgTable(
       .references(() => membershipPlans.id, { onDelete: 'restrict' }),
     skuId: integer('sku_id').references(() => membershipSkus.id, { onDelete: 'set null' }),
     planSnapshot: jsonb('plan_snapshot').notNull(),
-    // purchase(首开) | renew(续费) | upgrade(高阶升级) | queue(低阶顺延) | admin_grant(后台授予)
+    // purchase(首开) | renew(续费) | admin_grant(后台授予)
     actionType: varchar('action_type', { length: 20 }).notNull().default('purchase'),
     // ledger | external_payment | admin_grant
     paymentChannel: varchar('payment_channel', { length: 30 }).notNull().default('ledger'),
@@ -168,7 +160,7 @@ export const membershipOrders = pgTable(
     paymentOrderNo: varchar('payment_order_no', { length: 64 }),
     ledgerTransactionId: integer('ledger_transaction_id'),
     idempotencyKey: varchar('idempotency_key', { length: 128 }),
-    // pending | fulfilled | needs_manual_review | cancelled | refunded
+    // pending | fulfilled | cancelled | refunded
     status: varchar('status', { length: 24 }).notNull().default('fulfilled'),
     userMembershipId: integer('user_membership_id').references(() => userMemberships.id, {
       onDelete: 'set null',

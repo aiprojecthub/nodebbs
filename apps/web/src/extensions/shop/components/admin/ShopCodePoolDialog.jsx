@@ -17,13 +17,12 @@ import { shopApi } from '@/extensions/shop/api';
 
 const CODE_STATUS_META = {
   available: { label: '可用', variant: 'default' },
-  exhausted: { label: '已领完', variant: 'secondary' },
+  claimed: { label: '已发放', variant: 'secondary' },
   disabled: { label: '已禁用', variant: 'outline' },
 };
 
 /**
- * 管理后台：卡密/码类商品卡密池管理对话框
- * 支持查看池内库存统计、批量导入（一码一用 / 一码多用 / 无限共享）、启停与删除未领卡密
+ * 管理后台：轻量卡密池管理对话框（一码一用，批量导入、启停与删除未发卡密）
  */
 export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
   const [activeTab, setActiveTab] = useState('list');
@@ -33,10 +32,7 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(false);
 
-  // 导入表单状态
   const [rawText, setRawText] = useState('');
-  const [maxClaims, setMaxClaims] = useState('1');
-  const [expiresAt, setExpiresAt] = useState('');
   const [note, setNote] = useState('');
   const [importing, setImporting] = useState(false);
 
@@ -57,7 +53,6 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
     }
   }, [item?.id]);
 
-  // 仅在弹窗打开或切换商品时重置到第 1 页并加载，避免翻页时循环重置回第 1 页
   useEffect(() => {
     if (open && item?.id) {
       setPage(1);
@@ -72,14 +67,13 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
     }
     setImporting(true);
     try {
-      const payload = {
+      const res = await shopApi.admin.importItemCodes(item.id, {
         rawText,
-        maxClaims: maxClaims === '' ? null : Number(maxClaims),
-        expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
         note: note.trim() || null,
-      };
-      const res = await shopApi.admin.importItemCodes(item.id, payload);
-      toast.success(res.message || '导入成功');
+      });
+      toast.success(
+        `导入完成：新增 ${res.importedCount ?? 0} 条${res.duplicateCount ? `，跳过重复 ${res.duplicateCount} 条` : ''}`
+      );
       setRawText('');
       setNote('');
       setActiveTab('list');
@@ -108,7 +102,7 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
   const handleDelete = async (row) => {
     try {
       await shopApi.admin.deleteCode(row.id);
-      toast.success('已删除未领取卡密');
+      toast.success('已删除未发放卡密');
       await fetchCodes(page);
       onChanged?.();
     } catch (error) {
@@ -121,7 +115,7 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
       key: 'code',
       label: '卡密 / 邀请码',
       render: (val, row) => (
-        <div className="space-y-0.5 max-w-60">
+        <div className="space-y-0.5 max-w-64">
           <div className="flex items-center gap-1.5">
             <span className="font-mono text-xs truncate" title={val}>{val}</span>
             <CopyButton value={val} variant="ghost" size="sm" className="h-5 px-1.5 text-[10px]">
@@ -138,15 +132,6 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
       ),
     },
     {
-      key: 'claimedCount',
-      label: '领取进度',
-      render: (val, row) => (
-        <span className="text-xs tabular-nums">
-          {val} / {row.maxClaims === null ? '∞' : row.maxClaims}
-        </span>
-      ),
-    },
-    {
       key: 'status',
       label: '状态',
       render: (val) => {
@@ -155,18 +140,29 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
       },
     },
     {
-      key: 'expiresAt',
-      label: '有效期',
-      render: (val) =>
-        val ? <Time date={val} /> : <span className="text-xs text-muted-foreground">永不过期</span>,
+      key: 'orderNo',
+      label: '关联订单',
+      render: (val, row) =>
+        val ? (
+          <div className="space-y-0.5">
+            <div className="font-mono text-xs">{val}</div>
+            {row.claimedAt && (
+              <div className="text-[11px] text-muted-foreground">
+                <Time date={row.claimedAt} fromNow />
+              </div>
+            )}
+          </div>
+        ) : (
+          <span className="text-xs text-muted-foreground">-</span>
+        ),
     },
     {
       key: 'actions',
       label: '操作',
       align: 'right',
-      render: (_, row) => (
-        <div className="flex items-center justify-end gap-1">
-          {row.status !== 'exhausted' && (
+      render: (_, row) =>
+        row.status === 'claimed' ? null : (
+          <div className="flex items-center justify-end gap-1">
             <Button
               variant="ghost"
               size="sm"
@@ -185,8 +181,6 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
                 </>
               )}
             </Button>
-          )}
-          {row.claimedCount === 0 && (
             <Button
               variant="ghost"
               size="sm"
@@ -195,9 +189,8 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
-          )}
-        </div>
-      ),
+          </div>
+        ),
     },
   ];
 
@@ -207,7 +200,7 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
       onOpenChange={onOpenChange}
       maxWidth="sm:max-w-3xl"
       title={`卡密池管理 · ${item?.name || ''}`}
-      description="支持批量导入外站邀请码、第三方卡密或管理员生成的本站邀请码（支持一码一用、一码多用或无限共享）"
+      description="一码一用，支持批量导入外站邀请码、第三方激活码或兑换码，购买后自动发码到订单"
       footer={
         <div className="flex justify-end p-6 pt-3">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
@@ -217,26 +210,23 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
       }
     >
       <div className="space-y-4 py-1">
-        {/* 汇总指标 */}
         {summary && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <div className="text-[11px] text-muted-foreground">剩余可售份数</div>
-              <div className="text-lg font-bold tabular-nums">
-                {summary.hasUnlimited ? '不限' : summary.remainingClaims}
-              </div>
+              <div className="text-[11px] text-muted-foreground">当前可售</div>
+              <div className="text-lg font-bold tabular-nums">{summary.usable}</div>
             </div>
             <div className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <div className="text-[11px] text-muted-foreground">可用码条数</div>
-              <div className="text-lg font-bold tabular-nums">{summary.availableRows}</div>
+              <div className="text-[11px] text-muted-foreground">可用条数</div>
+              <div className="text-lg font-bold tabular-nums">{summary.available}</div>
             </div>
             <div className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <div className="text-[11px] text-muted-foreground">累计已发放份数</div>
-              <div className="text-lg font-bold tabular-nums">{summary.totalClaimed}</div>
+              <div className="text-[11px] text-muted-foreground">已发放</div>
+              <div className="text-lg font-bold tabular-nums">{summary.claimed}</div>
             </div>
             <div className="rounded-lg border border-border bg-muted/30 p-2.5">
               <div className="text-[11px] text-muted-foreground">总导入条数</div>
-              <div className="text-lg font-bold tabular-nums">{summary.totalRows}</div>
+              <div className="text-lg font-bold tabular-nums">{summary.total}</div>
             </div>
           </div>
         )}
@@ -294,43 +284,15 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="codePoolMaxClaims">单条可领次数</Label>
-                <Input
-                  id="codePoolMaxClaims"
-                  type="number"
-                  min="1"
-                  value={maxClaims}
-                  onChange={(e) => setMaxClaims(e.target.value)}
-                  placeholder="留空表示不限次数"
-                  className="tabular-nums"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  1 = 一码一用；&gt;1 = 一码多用；留空 = 无限共享码
-                </p>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="codePoolExpiresAt">卡密有效期（选填）</Label>
-                <Input
-                  id="codePoolExpiresAt"
-                  type="datetime-local"
-                  value={expiresAt}
-                  onChange={(e) => setExpiresAt(e.target.value)}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="codePoolNote">批次备注（选填）</Label>
-                <Input
-                  id="codePoolNote"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="如：4月外站合作码"
-                  maxLength={200}
-                />
-              </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="codePoolNote">备注（选填）</Label>
+              <Input
+                id="codePoolNote"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="如：4月外站合作码"
+                maxLength={200}
+              />
             </div>
 
             <div className="flex justify-end">

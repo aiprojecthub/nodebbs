@@ -11,31 +11,24 @@ function shopPayErr(message, statusCode = 400, code = 'SHOP_PAYMENT_ERROR') {
 }
 
 /**
- * 解析商品的法币直购单价（分）：
- * 优先正式列 fiatPriceFen -> 兼容历史 metadata.fiatPriceFen -> 否则要求商品币种为 fiat_balance (precision=2)
+ * 解析商品的法币直购单价（分）：优先 fiatPriceFen 列，其次 fiat_balance (precision=2) 币种商品
  */
-async function resolveFiatUnitFen({ fiatPriceFen = null, metadataRaw, currencyCode, unitPrice }) {
-  const directFen = getEffectiveFiatPriceFen({ fiatPriceFen, metadata: metadataRaw });
-  if (directFen && directFen > 0) {
-    return directFen;
-  }
+async function resolveFiatUnitFen(item) {
+  const directFen = getEffectiveFiatPriceFen(item);
+  if (directFen && directFen > 0) return directFen;
 
   const [curr] = await db
     .select({ kind: sysCurrencies.kind, precision: sysCurrencies.precision })
     .from(sysCurrencies)
-    .where(eq(sysCurrencies.code, currencyCode))
+    .where(eq(sysCurrencies.code, item.currencyCode))
     .limit(1);
 
-  if (curr?.kind === 'fiat_balance' && Number(curr.precision) === 2 && Number(unitPrice) > 0) {
-    return Number(unitPrice);
+  if (curr?.kind === 'fiat_balance' && Number(curr.precision) === 2 && Number(item.price) > 0) {
+    return Number(item.price);
   }
-
   return null;
 }
 
-/**
- * 向可选的 fastify.payment 注册商城法币直购履约/关单/退款闭环处理器
- */
 export function registerShopPaymentHandler(fastify, shopFacade) {
   if (!fastify.payment?.registerBizHandler) return;
 
@@ -65,9 +58,6 @@ export function registerShopPaymentHandler(fastify, shopFacade) {
   });
 }
 
-/**
- * 创建商城商品法币直购支付单（委托 fastify.payment.createBizExternalOrder 通用编排）
- */
 export async function createShopExternalPaymentOrder(
   fastify,
   {
@@ -90,24 +80,14 @@ export async function createShopExternalPaymentOrder(
     throw shopPayErr('支付扩展未启用，暂不支持人民币直购', 400, 'PAYMENT_DISABLED');
   }
 
-  // 在进入通用编排前预检商品与法币售价，避免无效商品触发后续锁
   const [item] = await db.select().from(shopItems).where(eq(shopItems.id, itemId)).limit(1);
   if (!item || !item.isActive) {
     throw shopPayErr('商品不存在或已下架', 404, 'ITEM_NOT_FOUND');
   }
 
-  const preCheckedUnitFen = await resolveFiatUnitFen({
-    fiatPriceFen: item.fiatPriceFen,
-    metadataRaw: item.metadata,
-    currencyCode: item.currencyCode,
-    unitPrice: item.price,
-  });
-  if (!preCheckedUnitFen || preCheckedUnitFen <= 0) {
-    throw shopPayErr(
-      '该商品暂不支持人民币直接支付，请先充值后使用余额购买',
-      400,
-      'FIAT_PRICE_NOT_CONFIGURED'
-    );
+  const fiatUnitFen = await resolveFiatUnitFen(item);
+  if (!fiatUnitFen || fiatUnitFen <= 0) {
+    throw shopPayErr('该商品暂不支持人民币直接支付，请先充值后使用余额购买', 400, 'FIAT_PRICE_NOT_CONFIGURED');
   }
 
   const safeQty = Math.max(1, Math.floor(Number(quantity) || 1));
@@ -141,8 +121,8 @@ export async function createShopExternalPaymentOrder(
         paymentChannel: 'external_payment',
         paymentOrderNo,
         settledCurrency: 'CNY',
-        settledUnitAmount: preCheckedUnitFen,
-        settledTotalAmount: preCheckedUnitFen * safeQty,
+        settledUnitAmount: fiatUnitFen,
+        settledTotalAmount: fiatUnitFen * safeQty,
         giftMessage: giftMessage || null,
         buyerFormData: buyerFormData || null,
         idempotencyKey: idempotencyKey ? `shop_pay:${idempotencyKey}` : null,
@@ -150,44 +130,11 @@ export async function createShopExternalPaymentOrder(
     },
     async buildPaymentParams(shopOrder) {
       const snapshot = parseMetadata(shopOrder.itemSnapshot);
-      const fiatUnitFen = await resolveFiatUnitFen({
-        fiatPriceFen: snapshot.fiatPriceFen,
-        metadataRaw: snapshot.metadata,
-        currencyCode: shopOrder.currencyCode,
-        unitPrice: shopOrder.unitPrice,
-      });
-
-      if (!fiatUnitFen || fiatUnitFen <= 0) {
-        throw shopPayErr(
-          '该商品暂不支持人民币直接支付，请先充值后使用余额购买',
-          400,
-          'FIAT_PRICE_NOT_CONFIGURED'
-        );
-      }
-
-      const totalFiatFen = fiatUnitFen * Number(shopOrder.quantity);
-      let updatedBizOrder = shopOrder;
-      if (
-        Number(shopOrder.settledUnitAmount) !== fiatUnitFen ||
-        Number(shopOrder.settledTotalAmount) !== totalFiatFen
-      ) {
-        const [updated] = await db
-          .update(shopOrders)
-          .set({
-            settledCurrency: 'CNY',
-            settledUnitAmount: fiatUnitFen,
-            settledTotalAmount: totalFiatFen,
-          })
-          .where(eq(shopOrders.id, shopOrder.id))
-          .returning();
-        if (updated) updatedBizOrder = updated;
-      }
-
+      const totalFiatFen = Number(shopOrder.settledTotalAmount || fiatUnitFen * Number(shopOrder.quantity));
       return {
         subject: `商城商品 - ${snapshot.name || '商品'}${shopOrder.quantity > 1 ? ` ×${shopOrder.quantity}` : ''}`,
         amount: totalFiatFen,
         fiatCurrency: 'CNY',
-        updatedBizOrder,
         bizPayload: {
           shopOrderNo: shopOrder.orderNo,
           itemId: shopOrder.itemId,

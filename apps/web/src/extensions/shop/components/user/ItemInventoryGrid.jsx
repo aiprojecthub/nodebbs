@@ -16,7 +16,7 @@ import { getItemTypeLabel } from '@/extensions/shop/utils/itemTypes';
  * @param {boolean} props.loading - 加载状态
  * @param {string} props.itemType - 当前物品类型筛选
  */
-export function ItemInventoryGrid({ items, onEquip, onUnequip, onUse, actioningItemId, loading, itemType }) {
+export function ItemInventoryGrid({ items, onEquip, onUnequip, actioningItemId, loading, itemType }) {
   if (loading) {
     return (
       <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-4 lg:grid-cols-5">
@@ -56,7 +56,6 @@ export function ItemInventoryGrid({ items, onEquip, onUnequip, onUse, actioningI
           item={item}
           onEquip={onEquip}
           onUnequip={onUnequip}
-          onUse={onUse}
           actioning={actioningItemId === item.id}
         />
       ))}

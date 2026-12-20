@@ -1,17 +1,16 @@
 import db from '../../../db/index.js';
-import { roles } from '../../../db/rbac-schema.js';
+import { roles, userRoles } from '../../../db/rbac-schema.js';
 import {
   membershipPlans,
   membershipSkus,
   userMemberships,
   membershipOrders,
 } from '../schema.js';
-import { eq, ne, and, asc, count, inArray, sql } from 'drizzle-orm';
+import { eq, ne, and, or, asc, gt, isNull, count, inArray } from 'drizzle-orm';
+import { loadLedgerCurrencyMetaMap } from '../../../utils/commerce.js';
 import {
   memberErr,
   normalizeFeatures,
-  syncUserMembershipRole,
-  reconcileUserMembershipPriority,
   clearUserPermissionCaches,
 } from './membershipStateService.js';
 
@@ -25,7 +24,7 @@ async function invalidatePublicPlansCache(fastify) {
 }
 
 /**
- * 查询会员等级与周期定价列表（按需通过 fastify.ledger 补齐币种展示元数据，不强依赖 ledger）
+ * 查询会员等级与周期定价列表（按需补齐账本货币元数据，零强依赖 ledger）
  */
 export async function listPlans({ includeInactive = false, fastify = null } = {}) {
   const compute = async () => {
@@ -55,15 +54,10 @@ export async function listPlans({ includeInactive = false, fastify = null } = {}
             .orderBy(asc(membershipSkus.displayOrder), asc(membershipSkus.id))
         : [];
 
-    let currencyMap = new Map();
-    if (skuRows.length > 0 && fastify?.ledger?.getCurrenciesMap) {
-      const codes = skuRows.map((s) => s.currencyCode).filter(Boolean);
-      try {
-        currencyMap = await fastify.ledger.getCurrenciesMap(codes);
-      } catch {
-        currencyMap = new Map();
-      }
-    }
+    const currencyMap = await loadLedgerCurrencyMetaMap(
+      fastify?.ledger,
+      skuRows.map((s) => s.currencyCode)
+    );
 
     const skusByPlan = new Map();
     for (const sku of skuRows) {
@@ -88,18 +82,11 @@ export async function listPlans({ includeInactive = false, fastify = null } = {}
   };
 
   if (!includeInactive && fastify?.cache?.remember) {
-    return await fastify.cache.remember(
-      PUBLIC_PLANS_CACHE_KEY,
-      PUBLIC_PLANS_CACHE_TTL,
-      compute,
-    );
+    return await fastify.cache.remember(PUBLIC_PLANS_CACHE_KEY, PUBLIC_PLANS_CACHE_TTL, compute);
   }
   return await compute();
 }
 
-/**
- * 校验会员等级绑定的 RBAC 角色合法性与唯一性
- */
 async function assertValidMembershipRole(trx, roleId, excludePlanId = null) {
   if (!roleId) return;
   const [role] = await trx
@@ -124,12 +111,12 @@ async function assertValidMembershipRole(trx, roleId, excludePlanId = null) {
     );
   }
 
-  const dupRoleConditions = [eq(membershipPlans.roleId, roleId)];
-  if (excludePlanId) dupRoleConditions.push(ne(membershipPlans.id, excludePlanId));
+  const conditions = [eq(membershipPlans.roleId, roleId)];
+  if (excludePlanId) conditions.push(ne(membershipPlans.id, excludePlanId));
   const [bound] = await trx
     .select({ id: membershipPlans.id, name: membershipPlans.name })
     .from(membershipPlans)
-    .where(and(...dupRoleConditions))
+    .where(and(...conditions))
     .limit(1);
 
   if (bound) {
@@ -141,9 +128,6 @@ async function assertValidMembershipRole(trx, roleId, excludePlanId = null) {
   }
 }
 
-/**
- * 校验会员等级权重 tierLevel 唯一性（避免同权重计划导致升降级语义模糊）
- */
 async function assertUniqueTierLevel(trx, tierLevel, excludePlanId = null) {
   const conditions = [eq(membershipPlans.tierLevel, tierLevel)];
   if (excludePlanId) conditions.push(ne(membershipPlans.id, excludePlanId));
@@ -197,7 +181,7 @@ export async function createPlan(fastify, data) {
     if (data.autoCreateRole && !roleId) {
       const roleSlug = `member_${slug}`.slice(0, 50);
       const [existingRole] = await tx
-        .select({ id: roles.id, isSystem: roles.isSystem, isDefault: roles.isDefault })
+        .select({ id: roles.id })
         .from(roles)
         .where(eq(roles.slug, roleSlug))
         .limit(1);
@@ -232,7 +216,6 @@ export async function createPlan(fastify, data) {
         tierLevel,
         roleId,
         color,
-        icon: data.icon ? String(data.icon).trim().slice(0, 50) : 'Crown',
         badgeText: data.badgeText ? String(data.badgeText).trim().slice(0, 30) : null,
         features,
         isActive: data.isActive !== false,
@@ -252,7 +235,6 @@ export async function createPlan(fastify, data) {
 }
 
 export async function updatePlan(fastify, planId, data) {
-  const afterCommit = [];
   const { updated, affectedUserIds } = await db.transaction(async (tx) => {
     const now = new Date();
     const [existing] = await tx
@@ -288,9 +270,6 @@ export async function updatePlan(fastify, planId, data) {
     if (data.color !== undefined) {
       patch.color = data.color ? String(data.color).trim().slice(0, 20) : null;
     }
-    if (data.icon !== undefined) {
-      patch.icon = data.icon ? String(data.icon).trim().slice(0, 50) : 'Crown';
-    }
     if (data.badgeText !== undefined) {
       patch.badgeText = data.badgeText ? String(data.badgeText).trim().slice(0, 30) : null;
     }
@@ -306,42 +285,60 @@ export async function updatePlan(fastify, planId, data) {
       .where(eq(membershipPlans.id, planId))
       .returning();
 
-    const tierChanged = patch.tierLevel !== undefined && patch.tierLevel !== existing.tierLevel;
     const roleChanged = patch.roleId !== undefined && patch.roleId !== existing.roleId;
-    const syncedUserIds = [];
+    let syncedUserIds = [];
 
-    if (tierChanged || roleChanged) {
-      // 查询持有该等级的活跃或排队用户，逐个加用户级锁重排队列并统一经 syncUserMembershipRole 同步角色
-      const memberRows = await tx
-        .select({ userId: userMemberships.userId })
+    // 并行独立计时模型下修改 tierLevel 无需改写任何用户行；仅变更 roleId 时做批量角色切换
+    if (roleChanged) {
+      const activeHolders = await tx
+        .select({
+          userId: userMemberships.userId,
+          expiresAt: userMemberships.expiresAt,
+        })
         .from(userMemberships)
         .where(
           and(
             eq(userMemberships.planId, planId),
-            inArray(
-              userMemberships.status,
-              tierChanged ? ['active', 'paused', 'queued'] : ['active']
-            )
+            eq(userMemberships.status, 'active'),
+            or(isNull(userMemberships.expiresAt), gt(userMemberships.expiresAt, now))
           )
         );
 
-      const uniqueUids = [...new Set(memberRows.map((m) => m.userId))].sort((a, b) => a - b);
-      for (const uid of uniqueUids) {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${uid}`}))`);
-        if (tierChanged) {
-          await reconcileUserMembershipPriority(tx, fastify, uid, now, (fn) => afterCommit.push(fn));
-        } else {
-          await syncUserMembershipRole(tx, fastify, uid, (fn) => afterCommit.push(fn));
+      syncedUserIds = activeHolders.map((h) => h.userId);
+      if (syncedUserIds.length > 0) {
+        if (existing.roleId) {
+          await tx
+            .delete(userRoles)
+            .where(
+              and(
+                eq(userRoles.roleId, existing.roleId),
+                inArray(userRoles.userId, syncedUserIds)
+              )
+            );
         }
-        syncedUserIds.push(uid);
+        if (saved.roleId) {
+          for (const holder of activeHolders) {
+            await tx
+              .insert(userRoles)
+              .values({
+                userId: holder.userId,
+                roleId: saved.roleId,
+                expiresAt: holder.expiresAt,
+                assignedAt: now,
+              })
+              .onConflictDoUpdate({
+                target: [userRoles.userId, userRoles.roleId],
+                set: { expiresAt: holder.expiresAt },
+              });
+          }
+        }
       }
     }
 
     return { updated: saved, affectedUserIds: syncedUserIds };
   });
 
-  for (const fn of afterCommit) fn();
-  if (affectedUserIds.length > 0 && afterCommit.length === 0) {
+  if (affectedUserIds.length > 0) {
     clearUserPermissionCaches(fastify, affectedUserIds);
   }
   await invalidatePublicPlansCache(fastify);
@@ -442,7 +439,6 @@ async function sanitizeSkuData(data, existing = null, fastify = null) {
     );
   }
 
-  // 若账本扩展已启用，校验 currencyCode 确实存在于 sys_currencies
   if (effectiveAllowLedger && fastify?.ledger?.getCurrenciesMap) {
     const map = await fastify.ledger.getCurrenciesMap([effectiveCurrencyCode]);
     if (!map.has(effectiveCurrencyCode)) {

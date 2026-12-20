@@ -37,11 +37,9 @@ export function HeaderMembershipSubtitle({ user }) {
 }
 
 /**
- * Header 用户下拉菜单入口插槽（可见性由组合根 client.js 统一注入）
+ * Header 用户下拉菜单入口插槽（扩展启用即展示）
  */
-export function HeaderMembershipMenuItem({ visible = false }) {
-  if (!visible) return null;
-
+export function HeaderMembershipMenuItem() {
   return (
     <DropdownMenuItem asChild>
       <Link href="/profile/membership" className="cursor-pointer flex items-center gap-2">

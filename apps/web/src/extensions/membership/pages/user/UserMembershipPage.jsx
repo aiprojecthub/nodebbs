@@ -24,7 +24,7 @@ export default function UserMembershipPage() {
 
   const [plans, setPlans] = useState([]);
   const [plansLoading, setPlansLoading] = useState(true);
-  const [myStatus, setMyStatus] = useState({ active: null, queued: [] });
+  const [myStatus, setMyStatus] = useState({ active: null, activeMemberships: [] });
   const [pendingOrder, setPendingOrder] = useState(null);
   const [accounts, setAccounts] = useState([]);
   const [paymentProviders, setPaymentProviders] = useState([]);
@@ -65,17 +65,17 @@ export default function UserMembershipPage() {
 
   const loadMyState = useCallback(async () => {
     if (!isAuthenticated) {
-      setMyStatus({ active: null, queued: [] });
+      setMyStatus({ active: null, activeMemberships: [] });
       setPendingOrder(null);
       return;
     }
     try {
-      const [meRes, pendingRes] = await Promise.all([
-        membershipApi.getMe(),
-        membershipApi.getOrders({ status: 'pending', page: 1, limit: 1 }),
-      ]);
-      setMyStatus({ active: meRes?.active || null, queued: meRes?.queued || [] });
-      setPendingOrder(pendingRes?.items?.[0] || null);
+      const meRes = await membershipApi.getMe();
+      setMyStatus({
+        active: meRes?.active || null,
+        activeMemberships: meRes?.activeMemberships || [],
+      });
+      setPendingOrder(meRes?.pendingOrder || null);
     } catch {
       // 忽略
     }
@@ -186,7 +186,7 @@ export default function UserMembershipPage() {
     <div className="space-y-6">
       <MembershipStatusCard
         active={myStatus.active}
-        queued={myStatus.queued}
+        activeMemberships={myStatus.activeMemberships}
         pendingOrder={pendingOrder}
         cancellingPending={cancellingPending}
         onCancelPending={paymentService?.api?.cancelOrder ? handleCancelPending : null}
@@ -210,7 +210,7 @@ export default function UserMembershipPage() {
           <MembershipPlanGrid
             plans={plans}
             loading={plansLoading}
-            activeMembership={myStatus.active}
+            activeMemberships={myStatus.activeMemberships}
             selectedSkuByPlan={selectedSkuByPlan}
             onSelectSku={(planId, skuId) =>
               setSelectedSkuByPlan((prev) => ({ ...prev, [planId]: skuId }))

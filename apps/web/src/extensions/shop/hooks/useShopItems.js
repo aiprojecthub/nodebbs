@@ -5,20 +5,16 @@ import { toast } from 'sonner';
 
 /**
  * 带有筛选功能的获取商品列表 Hook
- * @param {Object} options - { type, category, fulfillmentMode, status, page, limit, isAdmin }
- * @returns {Object} { items, total, loading, error, refetch }
  */
 export function useShopItems(options = {}) {
   const {
     type,
-    category,
-    fulfillmentMode,
     status = ITEM_STATUS_FILTERS.ALL,
     page = 1,
     limit = 20,
     isAdmin = false,
   } = options;
-  
+
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -30,8 +26,6 @@ export function useShopItems(options = {}) {
     try {
       const params = { page, limit };
       if (type && type !== 'all') params.type = type;
-      if (category && category !== 'all') params.category = category;
-      if (fulfillmentMode && fulfillmentMode !== 'all') params.fulfillmentMode = fulfillmentMode;
       if (isAdmin && status && status !== ITEM_STATUS_FILTERS.ALL) params.status = status;
 
       const api = isAdmin ? shopApi.admin : shopApi;
@@ -45,7 +39,7 @@ export function useShopItems(options = {}) {
     } finally {
       setLoading(false);
     }
-  }, [type, category, fulfillmentMode, status, page, limit, isAdmin]);
+  }, [type, status, page, limit, isAdmin]);
 
   useEffect(() => {
     fetchItems();
@@ -57,6 +51,6 @@ export function useShopItems(options = {}) {
     loading,
     error,
     refetch: fetchItems,
-    setItems, // Expose for optimistic updates
+    setItems,
   };
 }

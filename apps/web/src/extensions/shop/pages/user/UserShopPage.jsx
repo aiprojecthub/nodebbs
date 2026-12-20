@@ -16,7 +16,7 @@ import { ItemTypeSelector } from '@/extensions/shop/components/shared/ItemTypeSe
 import { PurchaseDialog } from '@/extensions/shop/components/user/PurchaseDialog';
 import { ItemPurchaseSuccessDialog } from '@/extensions/shop/components/user/ItemPurchaseSuccessDialog';
 import { BadgeUnlockDialog } from '@/extensions/shop/components/user/BadgeUnlockDialog';
-import { ITEM_TYPES, FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
+import { ITEM_TYPES, FULFILLMENT_MODES, isSingleOwnItemType } from '@/extensions/shop/utils/itemTypes';
 import { ShopItemGrid } from '@/extensions/shop/components/user/ShopItemGrid';
 
 export default function UserShopPage() {
@@ -157,23 +157,16 @@ export default function UserShopPage() {
           prevItems.map((item) => {
             if (item.id === selectedItem.id) {
               const newStock = item.stock !== null ? Math.max(0, item.stock - quantity) : null;
-              const mode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
-              const isOwnable =
-                mode === FULFILLMENT_MODES.INSTANT_INVENTORY ||
-                mode === FULFILLMENT_MODES.INSTANT_GRANT;
-              const consumeType = item.consumeType || 'non_consumable';
+              const isOwnable = isSingleOwnItemType(item.type);
               const isPermanentPurchase = !item.durationDays;
               return {
                 ...item,
                 stock: newStock,
-                purchasedCount: (item.purchasedCount || 0) + quantity,
                 ...(!isGift && isOwnable
                   ? {
                       owned: true,
                       ownedPermanent: isPermanentPurchase ? true : item.ownedPermanent === true,
-                      ownedCount:
-                        (item.ownedCount || 0) +
-                        (consumeType !== 'non_consumable' ? quantity : 1),
+                      ownedCount: 1,
                     }
                   : {}),
               };

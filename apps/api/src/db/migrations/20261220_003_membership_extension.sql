@@ -1,6 +1,6 @@
 -- @version: 3.1.0
 -- @scope: extension:membership
--- @description: 独立会员计划扩展表结构（等级定义、周期定价、用户会员状态队列与会员订单）
+-- @description: 独立会员计划扩展表结构（等级定义、周期定价、多等级并行会员状态与会员订单）
 
 -- 1. 会员等级定义表（功能权益统一由绑定的 RBAC role_id 承载；tier_level 与托管 role_id 唯一）
 CREATE TABLE IF NOT EXISTS membership_plans (
@@ -11,7 +11,6 @@ CREATE TABLE IF NOT EXISTS membership_plans (
   tier_level integer NOT NULL DEFAULT 10,
   role_id integer REFERENCES roles(id) ON DELETE SET NULL,
   color varchar(20),
-  icon varchar(50) DEFAULT 'Crown',
   badge_text varchar(30),
   features jsonb NOT NULL DEFAULT '[]'::jsonb,
   is_active boolean NOT NULL DEFAULT true,
@@ -55,7 +54,7 @@ CREATE INDEX IF NOT EXISTS membership_skus_plan_idx ON membership_skus (plan_id)
 CREATE INDEX IF NOT EXISTS membership_skus_active_idx ON membership_skus (is_active);
 CREATE INDEX IF NOT EXISTS membership_skus_display_order_idx ON membership_skus (display_order);
 
--- 3. 用户会员状态与高阶优先队列（每用户至多一条 active 记录）
+-- 3. 用户会员状态表（按 user_id + plan_id 唯一，多等级各自独立计时并行生效）
 CREATE TABLE IF NOT EXISTS user_memberships (
   id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -63,7 +62,6 @@ CREATE TABLE IF NOT EXISTS user_memberships (
   status varchar(20) NOT NULL DEFAULT 'active',
   starts_at timestamptz,
   expires_at timestamptz,
-  remaining_seconds bigint,
   source varchar(30) NOT NULL DEFAULT 'purchase',
   last_order_no varchar(64),
   expiring_notified_at timestamptz,
@@ -71,13 +69,10 @@ CREATE TABLE IF NOT EXISTS user_memberships (
   revoked_by integer REFERENCES users(id) ON DELETE SET NULL,
   revoked_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT user_memberships_remaining_valid CHECK (remaining_seconds IS NULL OR remaining_seconds >= 0)
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS user_memberships_user_active_uniq
-  ON user_memberships (user_id)
-  WHERE status = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS user_memberships_user_plan_uniq ON user_memberships (user_id, plan_id);
 CREATE INDEX IF NOT EXISTS user_memberships_user_status_idx ON user_memberships (user_id, status);
 CREATE INDEX IF NOT EXISTS user_memberships_status_expires_idx ON user_memberships (status, expires_at);
 CREATE INDEX IF NOT EXISTS user_memberships_plan_idx ON user_memberships (plan_id);

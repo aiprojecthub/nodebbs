@@ -7,7 +7,6 @@
 import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { extensionRegistry } from '@/extensions';
-import { summarizeMembershipPlansAvailability } from '@/extensions/membership/utils/availability';
 import { fetchData, request as serverRequest } from '@/lib/server/api';
 
 /**
@@ -34,12 +33,6 @@ const SERVER_LOADERS = {
     return {
       providers: Array.isArray(providers) ? providers : [],
     };
-  },
-  membership: async ({ request, swallow }) => {
-    const plansData = await request('/membership/plans').catch(
-      swallow('/membership/plans'),
-    );
-    return summarizeMembershipPlansAvailability(plansData);
   },
 };
 

@@ -1,8 +1,8 @@
 /**
- * 会员服务统一门面（按职责拆分至 state / plan / order / lifecycle 四个子模块）
+ * 会员计划扩展服务统一入口
  */
+
 export {
-  grantDuration,
   getUserMembershipSummary,
   getManagedMembershipRoles,
   assertRoleNotBoundToPlan,

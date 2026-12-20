@@ -9,11 +9,13 @@ import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
 import {
   ITEM_TYPES,
   getItemTypeLabel,
+  getFulfillmentModeByType,
   getFulfillmentModeLabel,
   resolveItemFiatPriceFen,
   itemSupportsDuration,
+  isCodePoolItemType,
+  isSingleOwnItemType,
   FULFILLMENT_MODES,
-  STOCK_MODES,
 } from '@/extensions/shop/utils/itemTypes';
 import { useLedger } from '@/extensions/ledger/contexts/LedgerContext';
 import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
@@ -49,7 +51,7 @@ export function ShopItemTable({
       label: '类型 / 履约',
       key: 'type',
       render: (value, row) => {
-        const mode = row.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+        const mode = row.fulfillmentMode || getFulfillmentModeByType(value);
         return (
           <div className="space-y-1">
             <div className="flex items-center gap-1.5">
@@ -100,11 +102,6 @@ export function ShopItemTable({
               {itemSupportsDuration(row.type) && (
                 <Badge variant="outline" className="text-[10px] px-1.5 py-0">
                   {row.durationDays ? `${row.durationDays}天` : '永久'}
-                </Badge>
-              )}
-              {row.maxPurchasePerUser && (
-                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-                  限购 {row.maxPurchasePerUser}
                 </Badge>
               )}
               {row.isGiftable === false && (
@@ -171,18 +168,10 @@ export function ShopItemTable({
     {
       label: '状态',
       key: 'isActive',
-      render: (value, row) => (
-        <div className="flex flex-col gap-1 items-start">
-          <Badge variant={value ? 'default' : 'secondary'}>
-            {value ? '上架' : '下架'}
-          </Badge>
-          {value && row.saleStatus === 'upcoming' && (
-            <Badge variant="outline" className="text-[10px]">未开售</Badge>
-          )}
-          {value && row.saleStatus === 'ended' && (
-            <Badge variant="outline" className="text-[10px] text-muted-foreground">已停售</Badge>
-          )}
-        </div>
+      render: (value) => (
+        <Badge variant={value ? 'default' : 'secondary'}>
+          {value ? '上架' : '下架'}
+        </Badge>
       ),
     },
     {
@@ -198,12 +187,8 @@ export function ShopItemTable({
       align: 'right',
       sticky: 'right',
       render: (value, row) => {
-        const isCodePool =
-          row.stockMode === STOCK_MODES.CODE_POOL ||
-          row.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
-        const canAdminGrant =
-          (row.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY) === FULFILLMENT_MODES.INSTANT_INVENTORY ||
-          row.fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT;
+        const isCodePool = isCodePoolItemType(row.type);
+        const canAdminGrant = isSingleOwnItemType(row.type);
         const canDelete = row.canDelete !== false;
         const actionItems = [
           ...(isCodePool && onManageCodes

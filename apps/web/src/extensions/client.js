@@ -7,7 +7,7 @@
  * 使 RootLayout 无需硬编码嵌套多个扩展 Provider。
  */
 import { extensionRegistry } from '@/extensions';
-import { LedgerProvider, useLedger } from '@/extensions/ledger/contexts/LedgerContext';
+import { LedgerProvider } from '@/extensions/ledger/contexts/LedgerContext';
 import { ledgerApi } from '@/extensions/ledger/api';
 import { DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/constants';
 import {
@@ -25,11 +25,6 @@ import {
   HeaderMembershipSubtitle,
   HeaderMembershipMenuItem,
 } from '@/extensions/membership/components/HeaderMembershipSlots';
-import {
-  MembershipProvider,
-  useMembershipAvailability,
-} from '@/extensions/membership/contexts/MembershipContext';
-import { canShowMembershipEntry } from '@/extensions/membership/utils/availability';
 import { PaymentCheckoutDialog } from '@/extensions/payment/components/user/PaymentCheckoutDialog';
 import { PaymentProvider, usePayment } from '@/extensions/payment/contexts/PaymentContext';
 import {
@@ -61,38 +56,6 @@ function PaymentExtensionProvider({ initialData, children }) {
       {children}
     </PaymentProvider>
   );
-}
-
-function MembershipExtensionProvider({ initialData, children }) {
-  return (
-    <MembershipProvider
-      hasAnyFiatSku={Boolean(initialData?.hasAnyFiatSku)}
-      hasAnyLedgerSku={Boolean(initialData?.hasAnyLedgerSku)}
-    >
-      {children}
-    </MembershipProvider>
-  );
-}
-
-/**
- * 统一的前台「会员中心」入口可见性 Hook（Header 下拉菜单与个人中心侧边栏共用同一事实来源）
- */
-function useMembershipEntryVisible(user) {
-  const { isWalletEnabled } = useLedger();
-  const { hasPaymentProviders } = usePayment();
-  const { hasAnyFiatSku, hasAnyLedgerSku } = useMembershipAvailability();
-  return canShowMembershipEntry({
-    user,
-    hasPaymentProviders,
-    isWalletEnabled,
-    hasAnyFiatSku,
-    hasAnyLedgerSku,
-  });
-}
-
-function ConnectedHeaderMembershipMenuItem({ user }) {
-  const visible = useMembershipEntryVisible(user);
-  return <HeaderMembershipMenuItem visible={visible} />;
 }
 
 const CLIENT_BINDINGS = {
@@ -128,16 +91,12 @@ const CLIENT_BINDINGS = {
     },
   },
   membership: {
-    providers: [MembershipExtensionProvider],
-    service: {
-      useEntryVisible: useMembershipEntryVisible,
-    },
     slots: {
       'header.userMenu.subtitle': [
         { key: 'membership-subtitle', order: 10, component: HeaderMembershipSubtitle },
       ],
       'header.userMenu.items': [
-        { key: 'membership-center', order: 20, component: ConnectedHeaderMembershipMenuItem },
+        { key: 'membership-center', order: 20, component: HeaderMembershipMenuItem },
       ],
     },
   },

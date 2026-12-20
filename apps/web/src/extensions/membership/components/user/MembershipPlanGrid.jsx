@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils';
 export function MembershipPlanGrid({
   plans = [],
   loading,
-  activeMembership,
+  activeMemberships = [],
   selectedSkuByPlan,
   onSelectSku,
   onPurchaseClick,
@@ -42,8 +42,7 @@ export function MembershipPlanGrid({
     );
   }
 
-  const activePlan = activeMembership?.plan || null;
-  const activeIsLifetime = Boolean(activeMembership && !activeMembership.expiresAt);
+  const activeByPlanId = new Map(activeMemberships.map((m) => [m.plan?.id ?? m.planId, m]));
 
   return (
     <div
@@ -61,23 +60,17 @@ export function MembershipPlanGrid({
         const selectedSkuId = selectedSkuByPlan[plan.id] ?? skus[0]?.id;
         const selectedSku = skus.find((s) => s.id === selectedSkuId) || skus[0] || null;
 
-        const isCurrentPlan = activePlan?.id === plan.id;
-        const isLockedByLifetime =
-          activeIsLifetime &&
-          activePlan &&
-          (plan.id === activePlan.id || plan.tierLevel <= activePlan.tierLevel);
-        const isUpgrade = Boolean(activePlan && plan.tierLevel > activePlan.tierLevel);
-        const isLowerQueue = Boolean(activePlan && !activeIsLifetime && plan.tierLevel < activePlan.tierLevel);
+        const ownedRecord = activeByPlanId.get(plan.id) || null;
+        const isCurrentPlan = Boolean(ownedRecord);
+        const isPlanLifetime = Boolean(ownedRecord && !ownedRecord.expiresAt);
 
         const canFiat = Boolean(selectedSku?.fiatPriceFen > 0 && hasPaymentProviders);
         const canLedger = Boolean(selectedSku?.allowLedgerPay && ledgerService);
-        const canBuy = Boolean(selectedSku && !isLockedByLifetime && (canFiat || canLedger));
+        const canBuy = Boolean(selectedSku && !isPlanLifetime && (canFiat || canLedger));
 
         let ctaText = '立即开通';
-        if (isLockedByLifetime) ctaText = isCurrentPlan ? '已是终身会员' : '已享更高终身权益';
+        if (isPlanLifetime) ctaText = '已是终身会员';
         else if (isCurrentPlan) ctaText = '续费延长';
-        else if (isUpgrade) ctaText = '立即升级';
-        else if (isLowerQueue) ctaText = '购买并顺延';
 
         return (
           <Card

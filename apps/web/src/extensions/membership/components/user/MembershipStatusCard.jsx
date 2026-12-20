@@ -1,24 +1,25 @@
 'use client';
 
-import { Crown, Sparkles, Clock, AlertCircle, XCircle } from 'lucide-react';
+import { Crown, Sparkles, AlertCircle, XCircle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import Time from '@/components/common/Time';
 import { formatFen, formatRemainingDays } from '@/lib/commerce';
 
 /**
- * 个人中心会员页：当前会员状态卡 + 顺延队列 + 待支付订单恢复提示条
+ * 个人中心会员页：当前会员状态卡 + 并行持有的其他有效等级 + 待支付订单提示条
  */
 export function MembershipStatusCard({
   active,
-  queued = [],
+  activeMemberships = [],
   pendingOrder,
   cancellingPending,
   onCancelPending,
 }) {
+  const extraMemberships = activeMemberships.filter((m) => m.id !== active?.id);
+
   return (
     <div className="space-y-4">
-      {/* 当前会员状态卡片 */}
       <div className="rounded-2xl border border-border/60 bg-muted/30 p-5 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5 min-w-0">
@@ -50,13 +51,13 @@ export function MembershipStatusCard({
                 {active ? (
                   active.expiresAt ? (
                     <>
-                      当前会员将于 <Time date={active.expiresAt} /> 到期，续费或升级均无缝顺延。
+                      当前会员将于 <Time date={active.expiresAt} /> 到期，续费可无缝顺延有效期。
                     </>
                   ) : (
                     '您已享有该等级终身有效权益。'
                   )
                 ) : (
-                  '开通会员即自动解锁对应专属身份与社区特权，支持高阶优先与低阶顺延。'
+                  '开通会员即自动解锁对应专属身份与社区特权，支持多等级并行生效。'
                 )}
               </p>
             </div>
@@ -74,15 +75,12 @@ export function MembershipStatusCard({
           )}
         </div>
 
-        {/* 顺延/挂起队列展示 */}
-        {queued.length > 0 && (
+        {/* 并行生效的其他等级 */}
+        {extraMemberships.length > 0 && (
           <div className="mt-4 pt-4 border-t border-border/60 space-y-2">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Clock className="h-3.5 w-3.5" />
-              待顺延生效队列（当前高阶会员到期后自动接续）
-            </div>
+            <div className="text-xs font-medium text-muted-foreground">同时生效的其他会员等级</div>
             <div className="flex flex-wrap gap-2">
-              {queued.map((item) => (
+              {extraMemberships.map((item) => (
                 <div
                   key={item.id}
                   className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs"
@@ -90,7 +88,7 @@ export function MembershipStatusCard({
                   <Sparkles className="h-3.5 w-3.5" style={{ color: item.plan?.color || '#f59e0b' }} />
                   <span className="font-medium">{item.plan?.name}</span>
                   <span className="text-muted-foreground">
-                    · 保留 {formatRemainingDays(item.remainingSeconds)}
+                    · {item.expiresAt ? `剩余 ${formatRemainingDays(item.remainingSeconds)}` : '终身有效'}
                   </span>
                 </div>
               ))}

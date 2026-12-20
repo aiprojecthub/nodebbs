@@ -17,7 +17,6 @@ import { confirm } from '@/components/common/ConfirmPopover';
 import Time from '@/components/common/Time';
 import { membershipApi } from '@/extensions/membership/api';
 import { MEMBER_STATUS_META } from '@/extensions/membership/constants';
-import { formatRemainingDays } from '@/lib/commerce';
 
 /**
  * 会员管理后台：会员持有记录 Tab（修复授予后在非第 1 页双请求 Bug）
@@ -56,9 +55,10 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
   }, [page, statusFilter, refreshKey, fetchMembers]);
 
   const handleRevoke = async (e, row) => {
+    const displayName = row.user?.name || row.user?.username || `#${row.userId}`;
     const ok = await confirm(e, {
       title: '撤销会员记录',
-      description: `确认撤销用户「${row.userName || row.username}」的「${row.planName}」吗？若为当前生效会员，将自动顺延队列并同步回收 RBAC 角色。`,
+      description: `确认撤销用户「${displayName}」的「${row.planName}」吗？将同步回收该等级对应的 RBAC 角色权限。`,
       confirmText: '确认撤销',
       variant: 'destructive',
     });
@@ -80,8 +80,12 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
       label: '用户',
       render: (_, row) => (
         <div className="text-sm">
-          <div className="font-medium">{row.userName || row.username || `#${row.userId}`}</div>
-          {row.username && <div className="text-xs text-muted-foreground">@{row.username}</div>}
+          <div className="font-medium">
+            {row.user?.name || row.user?.username || `#${row.userId}`}
+          </div>
+          {row.user?.username && (
+            <div className="text-xs text-muted-foreground">@{row.user.username}</div>
+          )}
         </div>
       ),
     },
@@ -105,7 +109,7 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
     },
     {
       key: 'expiry',
-      label: '有效期 / 剩余',
+      label: '有效期',
       render: (_, row) => {
         if (row.status === 'active') {
           return row.expiresAt ? (
@@ -116,13 +120,6 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
             <Badge variant="outline" className="text-xs">
               终身有效
             </Badge>
-          );
-        }
-        if (row.status === 'paused' || row.status === 'queued') {
-          return (
-            <span className="text-xs text-muted-foreground">
-              保留 {formatRemainingDays(row.remainingSeconds)}
-            </span>
           );
         }
         return <span className="text-xs text-muted-foreground">-</span>;
@@ -147,7 +144,7 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
       label: '操作',
       align: 'right',
       render: (_, row) =>
-        ['active', 'paused', 'queued'].includes(row.status) ? (
+        row.status === 'active' ? (
           <Button
             variant="outline"
             size="sm"
@@ -177,8 +174,6 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
           <SelectContent>
             <SelectItem value="all">全部状态</SelectItem>
             <SelectItem value="active">生效中</SelectItem>
-            <SelectItem value="paused">挂起保留</SelectItem>
-            <SelectItem value="queued">顺延排队</SelectItem>
             <SelectItem value="expired">已到期</SelectItem>
             <SelectItem value="revoked">已撤销</SelectItem>
           </SelectContent>

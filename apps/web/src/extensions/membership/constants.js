@@ -1,5 +1,5 @@
 /**
- * 会员扩展前端通用常量（AdminMembershipPage / UserMembershipPage / MembershipOrdersTable 共享）
+ * 会员扩展前端通用常量
  */
 
 export const BILLING_CYCLES = [
@@ -28,8 +28,6 @@ export const BILLING_CYCLE_UNIT = {
 
 export const MEMBER_STATUS_META = {
   active: { label: '生效中', variant: 'default' },
-  paused: { label: '挂起保留', variant: 'secondary' },
-  queued: { label: '顺延排队', variant: 'outline' },
   expired: { label: '已到期', variant: 'secondary' },
   revoked: { label: '已撤销', variant: 'destructive' },
 };
@@ -37,7 +35,6 @@ export const MEMBER_STATUS_META = {
 export const ORDER_STATUS_META = {
   pending: { label: '待支付', variant: 'outline' },
   fulfilled: { label: '已完成', variant: 'default' },
-  needs_manual_review: { label: '需人工复核', variant: 'destructive' },
   cancelled: { label: '已取消', variant: 'secondary' },
   refunded: { label: '已退款', variant: 'secondary' },
 };
@@ -45,8 +42,6 @@ export const ORDER_STATUS_META = {
 export const ACTION_TYPE_LABELS = {
   purchase: '开通',
   renew: '续费',
-  upgrade: '升级',
-  queue: '顺延',
   admin_grant: '后台授予',
 };
 

@@ -14,20 +14,21 @@ import { CreditsBadge } from '@/extensions/ledger/components/common/CreditsBadge
 import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
 import {
   ITEM_TYPES,
-  FULFILLMENT_MODES,
+  BUYER_FORM_PRESETS,
   getItemTypeLabel,
   resolveItemFiatPriceFen,
   itemSupportsDuration,
   isItemAlreadyOwned,
+  isSingleOwnItemType,
 } from '@/extensions/shop/utils/itemTypes';
 import UserAvatar from '@/components/user/UserAvatar';
 import { useAuth } from '@/contexts/AuthContext';
-import { formatFen } from '@/lib/commerce';
+import { formatFen, resolveDefaultPayMethod } from '@/lib/commerce';
 
 const SAVED_FORM_STORAGE_PREFIX = 'nodebbs_shop_buyer_form_';
 
 function loadSavedForm(preset) {
-  if (typeof window === 'undefined' || !preset) return {};
+  if (typeof window === 'undefined' || !preset || preset === 'none') return {};
   try {
     const raw = window.localStorage.getItem(`${SAVED_FORM_STORAGE_PREFIX}${preset}`);
     return raw ? JSON.parse(raw) : {};
@@ -37,20 +38,18 @@ function loadSavedForm(preset) {
 }
 
 function saveFormToLocal(preset, formValues) {
-  if (typeof window === 'undefined' || !preset) return;
+  if (typeof window === 'undefined' || !preset || preset === 'none') return;
   try {
     const toSave = { ...formValues };
-    // 不缓存单次订单备注
     delete toSave.remark;
     window.localStorage.setItem(`${SAVED_FORM_STORAGE_PREFIX}${preset}`, JSON.stringify(toSave));
   } catch {
-    // 忽略存储配额错误
+    // ignore
   }
 }
 
 /**
- * 购买确认对话框
- * 统一的购买/赠送流程：商品信息 → 数量选择 → [赠送对象] → [收货/领奖表单] → 支付方式 → 结算摘要
+ * 购买/赠送确认对话框
  */
 export function PurchaseDialog({
   open,
@@ -67,17 +66,14 @@ export function PurchaseDialog({
   const [receiver, setReceiver] = useState(null);
   const [message, setMessage] = useState('');
   const [quantity, setQuantity] = useState(1);
-  const [payMethod, setPayMethod] = useState('ledger'); // 'ledger' | 'alipay' | 'wechat'
+  const [payMethod, setPayMethod] = useState('ledger');
   const [buyerForm, setBuyerForm] = useState({});
 
-  const checkoutFields = useMemo(() => {
-    if (!item?.checkoutSchema || !Array.isArray(item.checkoutSchema.fields)) {
-      return [];
-    }
-    return item.checkoutSchema.fields;
-  }, [item]);
-
-  const checkoutPreset = item?.checkoutSchema?.preset || null;
+  const buyerFormType = item?.buyerFormType || 'none';
+  const checkoutFields = useMemo(
+    () => BUYER_FORM_PRESETS[buyerFormType]?.fields || [],
+    [buyerFormType]
+  );
 
   useEffect(() => {
     if (open && item) {
@@ -87,24 +83,22 @@ export function PurchaseDialog({
       setMessage('');
       setQuantity(1);
 
-      // 计算默认支付方式：若关闭了站内货币支付，则自动选中第一个在线支付渠道
       const allowLedger = item.allowLedgerPay !== false;
       const account = accounts.find((a) => a.currency.code === item.currencyCode) || null;
       const fiatFen = resolveItemFiatPriceFen(item, account);
       const canFiat = fiatFen > 0 && paymentProviders.length > 0;
       const balance = account ? Number(account.balance) : 0;
 
-      if (!allowLedger && canFiat) {
-        setPayMethod(paymentProviders[0].provider);
-      } else if (allowLedger && balance < Number(item.price || 0) && canFiat) {
+      if (allowLedger && balance < Number(item.price || 0) && canFiat) {
         setPayMethod(paymentProviders[0].provider);
       } else {
-        setPayMethod('ledger');
+        setPayMethod(
+          resolveDefaultPayMethod({ canLedgerPay: allowLedger, canFiatPay: canFiat, paymentProviders })
+        );
       }
 
-      // 回填上次保存的收货/联系表单（不含备注）
       if (checkoutFields.length > 0) {
-        const saved = loadSavedForm(checkoutPreset);
+        const saved = loadSavedForm(buyerFormType);
         const initialForm = {};
         checkoutFields.forEach((f) => {
           initialForm[f.key] = saved[f.key] || '';
@@ -123,51 +117,25 @@ export function PurchaseDialog({
   const balance = account ? Number(account.balance) : 0;
   const allowLedgerPay = item.allowLedgerPay !== false;
   const isGiftable = item.isGiftable !== false;
-  const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
-  const isInventoryMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY;
-  const isGrantMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT;
-  const consumeType = item.consumeType || 'non_consumable';
-  const isQuantifiable = !(isInventoryMode || isGrantMode) || consumeType !== 'non_consumable';
+  const isQuantifiable = !isSingleOwnItemType(item.type);
   const effectiveQty = isQuantifiable ? (parseInt(quantity, 10) || 1) : 1;
   const totalPrice = Number(item.price || 0) * effectiveQty;
   const canAfford = allowLedgerPay && balance >= totalPrice;
 
-  // 解析法币直购价格（分）
   const fiatUnitFen = resolveItemFiatPriceFen(item, account);
   const supportsDirectFiat = fiatUnitFen > 0 && paymentProviders.length > 0;
   const isExternalPay = supportsDirectFiat && (payMethod !== 'ledger' || !allowLedgerPay);
   const totalFiatFen = fiatUnitFen * effectiveQty;
 
-  // 自用购买资格（仅永久拥有时禁止自购，限时持有允许再次购买续期）
-  const ownedCount = item.ownedCount || 0;
-  const purchasedCount = item.purchasedCount || 0;
-  const isAlreadyOwned = isItemAlreadyOwned(item);
-  const isMaxOwned =
-    isInventoryMode && consumeType !== 'non_consumable' && item.maxOwn !== null && ownedCount >= item.maxOwn;
-  const isMaxPurchased =
-    item.maxPurchasePerUser !== null &&
-    item.maxPurchasePerUser !== undefined &&
-    purchasedCount >= item.maxPurchasePerUser;
-  const canBuySelf = !isAlreadyOwned && !isMaxOwned && !isMaxPurchased;
+  const canBuySelf = !isItemAlreadyOwned(item);
 
-  const getMaxQuantity = () => {
-    let max = 99;
-    if (item.stock !== null) max = Math.min(max, item.stock);
-    if (item.maxPurchasePerUser !== null && item.maxPurchasePerUser !== undefined) {
-      max = Math.min(max, Math.max(0, item.maxPurchasePerUser - purchasedCount));
-    }
-    if (mode !== 'gift' && isInventoryMode && item.maxOwn !== null) {
-      max = Math.min(max, Math.max(0, item.maxOwn - ownedCount));
-    }
-    if (!isExternalPay && allowLedgerPay && Number(item.price) > 0) {
-      max = Math.min(max, Math.floor(balance / Number(item.price)));
-    }
-    return Math.max(0, max);
-  };
+  let maxQty = 99;
+  if (item.stock !== null) maxQty = Math.min(maxQty, item.stock);
+  if (!isExternalPay && allowLedgerPay && Number(item.price) > 0) {
+    maxQty = Math.min(maxQty, Math.floor(balance / Number(item.price)));
+  }
+  maxQty = Math.max(0, maxQty);
 
-  const maxQty = getMaxQuantity();
-
-  // 检查买家表单必填项
   const isBuyerFormValid = checkoutFields.every((field) => {
     if (!field.required) return true;
     const val = buyerForm[field.key];
@@ -177,13 +145,12 @@ export function PurchaseDialog({
   const handleConfirm = () => {
     if (checkoutFields.length > 0) {
       for (const field of checkoutFields) {
-        const val = String(buyerForm[field.key] || '').trim();
-        if (field.required && !val) {
+        if (field.required && !String(buyerForm[field.key] || '').trim()) {
           toast.error(`请填写「${field.label}」`);
           return;
         }
       }
-      saveFormToLocal(checkoutPreset, buyerForm);
+      saveFormToLocal(buyerFormType, buyerForm);
     }
 
     const sanitizedForm =
@@ -199,25 +166,17 @@ export function PurchaseDialog({
       ? (payMethod !== 'ledger' ? payMethod : paymentProviders[0]?.provider)
       : null;
 
-    const payExtra = effectiveProvider ? { paymentProvider: effectiveProvider } : {};
-    const formExtra = sanitizedForm ? { buyerFormData: sanitizedForm } : {};
+    const common = {
+      quantity: effectiveQty,
+      ...(sanitizedForm ? { buyerFormData: sanitizedForm } : {}),
+      ...(effectiveProvider ? { paymentProvider: effectiveProvider } : {}),
+    };
 
     if (mode === 'gift') {
       if (!receiver) return;
-      onConfirm({
-        isGift: true,
-        receiverId: receiver.id,
-        message,
-        quantity: effectiveQty,
-        ...formExtra,
-        ...payExtra,
-      });
+      onConfirm({ isGift: true, receiverId: receiver.id, message, ...common });
     } else {
-      onConfirm({
-        quantity: effectiveQty,
-        ...formExtra,
-        ...payExtra,
-      });
+      onConfirm(common);
     }
   };
 
@@ -259,7 +218,6 @@ export function PurchaseDialog({
       }
     >
       <div className="space-y-4">
-        {/* 买/赠 Tab 切换（仅允许赠送的商品展示） */}
         {isGiftable && (
           <Tabs value={mode} onValueChange={setMode} className="w-full">
             <TabsList className="grid w-full grid-cols-2">
@@ -271,7 +229,6 @@ export function PurchaseDialog({
           </Tabs>
         )}
 
-        {/* 商品信息：固定显示单价 */}
         <div className="flex items-center gap-3 p-3 bg-muted/50 rounded-lg">
           {item.type === ITEM_TYPES.AVATAR_FRAME ? (
             <div className="shrink-0 p-1">
@@ -308,7 +265,6 @@ export function PurchaseDialog({
           </div>
         </div>
 
-        {/* 赠送对象（仅赠送模式，调用前台公开用户搜索接口） */}
         {mode === 'gift' && isGiftable && (
           <div className="space-y-2">
             <UserSearchSelect
@@ -334,7 +290,6 @@ export function PurchaseDialog({
           </div>
         )}
 
-        {/* 数量选择 */}
         {isQuantifiable && (
           <div className="space-y-1.5">
             <Label className="text-xs">数量</Label>
@@ -384,11 +339,10 @@ export function PurchaseDialog({
           </div>
         )}
 
-        {/* 动态买家信息收集表单（如实物收货地址、人工发奖联系方式） */}
         {checkoutFields.length > 0 && (
           <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3">
             <div className="text-xs font-medium text-muted-foreground">
-              {checkoutPreset === 'shipping' ? '收货信息（用于实物发货）' : '履约信息'}
+              {buyerFormType === 'shipping' ? '收货信息（用于实物发货）' : '履约信息'}
             </div>
             {checkoutFields.map((field) => (
               <div key={field.key} className="space-y-1">
@@ -426,7 +380,6 @@ export function PurchaseDialog({
           </div>
         )}
 
-        {/* 支付方式切换 */}
         {(supportsDirectFiat || !allowLedgerPay) && (
           <div className="space-y-1.5">
             <Label className="text-xs">支付方式</Label>
@@ -460,7 +413,6 @@ export function PurchaseDialog({
           </div>
         )}
 
-        {/* 结算摘要 */}
         <div className="rounded-lg border bg-card p-3 space-y-2 text-sm">
           {isQuantifiable && (
             <div className="flex justify-between text-muted-foreground">
@@ -475,9 +427,7 @@ export function PurchaseDialog({
           <div className="flex justify-between font-medium">
             <span>应付</span>
             {isExternalPay ? (
-              <span className="font-bold text-primary tabular-nums">
-                ¥{formatFen(totalFiatFen)}
-              </span>
+              <span className="font-bold text-primary tabular-nums">¥{formatFen(totalFiatFen)}</span>
             ) : (
               <CreditsBadge amount={totalPrice} currencyCode={item.currencyCode} />
             )}

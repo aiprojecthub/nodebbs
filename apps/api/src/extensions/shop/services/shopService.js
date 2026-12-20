@@ -1,9 +1,8 @@
 /**
- * 商城服务统一门面（按职责拆分至 catalog / inventory / order / helpers 四个子模块）
+ * 商城扩展服务统一入口
  */
+
 export {
-  parseMetadata,
-  getEffectiveFiatPriceFen,
   resolveShopItemActionUrl,
   resolveShopItemActionLabel,
 } from './shopHelpers.js';
@@ -19,11 +18,9 @@ export {
 
 export {
   getUserItems,
-  getUserEquippedItems,
   equipItem,
   unequipItem,
   getEquippedAvatarFrame,
-  useItem,
 } from './shopInventoryService.js';
 
 export {
@@ -36,7 +33,5 @@ export {
   closeOrphanPendingOrders,
   refundOrder,
   shipOrder,
-  confirmOrderReceipt,
-  autoCompleteShippedOrders,
   adminGrantShopItem,
 } from './shopOrderService.js';

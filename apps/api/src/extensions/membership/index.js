@@ -4,15 +4,10 @@ import db from '../../db/index.js';
 import { userMemberships, membershipOrders } from './schema.js';
 import membershipRoutes from './routes/index.js';
 import {
-  grantDuration,
-  getUserMembershipSummary,
   getManagedMembershipRoles,
   assertRoleNotBoundToPlan,
   processMembershipLifecycle,
-  fulfillMembershipOrder,
-  cancelMembershipOrder,
   closeOrphanPendingMembershipOrders,
-  refundMembershipOrder,
 } from './services/membershipService.js';
 import { registerMembershipPaymentHandler } from './services/membershipPaymentService.js';
 import { registerMembershipEnricher } from './enricher.js';
@@ -21,18 +16,8 @@ import { registerMembershipEnricher } from './enricher.js';
  * 独立会员计划扩展（零强依赖其他扩展，按需对接 payment / ledger，原生联动 RBAC 临时角色）
  */
 async function membershipPlugin(fastify) {
-  const membershipFacade = {
-    grantDuration: (params) => grantDuration(fastify, params),
-    getUserMembership: (userId) => getUserMembershipSummary(fastify, userId),
-    fulfillOrder: (orderNo, opts = {}) => fulfillMembershipOrder(fastify, orderNo, opts),
-    cancelOrder: (orderNo, opts = {}) => cancelMembershipOrder(orderNo, opts),
-    refundOrder: (orderNo, opts = {}) => refundMembershipOrder(fastify, orderNo, opts),
-  };
-
-  fastify.decorate('membership', membershipFacade);
-
-  // 注册个人会话会员摘要富化器（仅在 /api/auth/me 生效，支持按需懒结算消除 2 小时空窗）
-  registerMembershipEnricher(fastify);
+  // 注册个人会话会员摘要富化器（仅在 /api/auth/me 生效，纯读查询）
+  registerMembershipEnricher();
 
   // 注册 RBAC 角色生命周期防护：阻止误删绑定角色 & 防止人工角色编辑覆写会员托管角色
   if (fastify.roleLifecycle) {
@@ -58,7 +43,7 @@ async function membershipPlugin(fastify) {
     });
   }
 
-  // 注册用户硬删除前同步清理钩子（将订单 userId 置空并清理会员记录，避免外键冲突）
+  // 注册用户硬删除前同步清理钩子
   if (fastify.userLifecycle?.registerBeforeDelete) {
     fastify.userLifecycle.registerBeforeDelete('membership', async (userId) => {
       await db
@@ -74,7 +59,7 @@ async function membershipPlugin(fastify) {
     registerMembershipPaymentHandler(fastify);
   });
 
-  // 注册站内通知类型（开通、即将到期提醒、已到期/撤销）
+  // 注册站内通知类型
   if (fastify.notification) {
     fastify.notification.registerType('membership_activated', {
       category: 'system',
@@ -119,7 +104,7 @@ async function membershipPlugin(fastify) {
     });
   }
 
-  // 注册定时到期结算与孤儿 pending 订单清理任务（严格返回数字计数，匹配 cleanup.js 契约）
+  // 注册定时到期结算与孤儿 pending 订单清理任务
   if (fastify.cleanup?.registerTask) {
     fastify.cleanup.registerTask('membership-lifecycle-sweep', async () => {
       const { totalProcessed } = await processMembershipLifecycle(fastify);

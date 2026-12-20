@@ -7,7 +7,7 @@ export const membershipApi = {
     return apiClient.get('/membership/plans');
   },
 
-  // 获取当前用户会员状态、顺延队列与权益
+  // 获取当前用户会员状态与生效等级列表
   async getMe() {
     return apiClient.get('/membership/me');
   },

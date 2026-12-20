@@ -16,6 +16,7 @@ export default async function userRoute(fastify, options) {
         response: {
           200: {
             type: 'object',
+            additionalProperties: true,
             properties: {
               id: { type: 'number' },
               username: { type: 'string' },
@@ -127,19 +128,6 @@ export default async function userRoute(fastify, options) {
                   },
                 },
               },
-              membership: {
-                type: ['object', 'null'],
-                properties: {
-                  planId: { type: 'number' },
-                  planSlug: { type: 'string' },
-                  planName: { type: 'string' },
-                  tierLevel: { type: 'number' },
-                  color: { type: ['string', 'null'] },
-                  expiresAt: { type: ['string', 'null'] },
-                  isLifetime: { type: 'boolean' },
-                  queuedCount: { type: 'number' },
-                },
-              },
             },
           },
         },
@@ -149,9 +137,32 @@ export default async function userRoute(fastify, options) {
       const userId = request.user.id;
 
       // 直接利用 request.user (由 auth 插件中的 authenticate preHandler 提供)
-      // authenticate 已经通过 permission.enrichUser 注入了完整的 RBAC 数据
-      // 不做复合缓存，各数据源已有独立缓存（user:${id}, user:${id}:roles, role:*:permissions）
-      const user = { ...request.user };
+      // 显式挑选底座核心字段，避免 additionalProperties 透出未声明的内部列
+      const src = request.user;
+      const user = {
+        id: src.id,
+        username: src.username,
+        email: src.email,
+        name: src.name,
+        bio: src.bio,
+        avatar: src.avatar,
+        role: src.role,
+        isEmailVerified: src.isEmailVerified,
+        phone: src.phone,
+        isPhoneVerified: src.isPhoneVerified,
+        isBanned: src.isBanned,
+        bannedUntil: src.bannedUntil,
+        bannedReason: src.bannedReason,
+        createdAt: src.createdAt,
+        lastSeenAt: src.lastSeenAt,
+        messagePermission: src.messagePermission,
+        contentVisibility: src.contentVisibility,
+        usernameChangeCount: src.usernameChangeCount,
+        usernameChangedAt: src.usernameChangedAt,
+        userRoles: src.userRoles,
+        displayRole: src.displayRole,
+        displayRoles: src.displayRoles,
+      };
 
       // 并行获取 OAuth 账号和密码状态（这些不属于 RBAC 增强范畴，仅在此接口需要）
       const [userAccounts, pwdResult] = await Promise.all([
@@ -159,7 +170,7 @@ export default async function userRoute(fastify, options) {
         db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, userId)).limit(1),
       ]);
 
-      // 丰富用户信息（徽章、头像框、当前会员摘要等）
+      // 丰富用户信息（由已启用的扩展通过 userEnricher 注入徽章、头像框、会员等字段）
       await userEnricher.enrich(user, { scope: 'self' });
 
       const oauthProviders = userAccounts.map(acc => acc.provider);
@@ -169,10 +180,9 @@ export default async function userRoute(fastify, options) {
         ...user,
         hasPassword: userHasPassword,
         oauthProviders,
-        needsUsernameSetup: needsUsernameSetup(user),
-        // userRoles, permissions, displayRole 已经在 user 对象中（由 auth 插件注入）
+        needsUsernameSetup: needsUsernameSetup(src),
         // 保持 API 返回的权限结构兼容性
-        permissions: user.permissions.map(p => ({
+        permissions: (src.permissions || []).map(p => ({
           slug: p.slug,
           conditions: p.conditions || null,
         })),
@@ -190,6 +200,7 @@ export default async function userRoute(fastify, options) {
         response: {
           200: {
             type: 'object',
+            additionalProperties: true,
             properties: {
               message: { type: 'string' },
             },

@@ -500,6 +500,17 @@ export default async function rolesRoutes(fastify, options) {
         return reply.code(404).send({ error: '角色不存在' });
       }
 
+      // 保护扩展托管角色，禁止人工绕过扩展直接分配
+      if (fastify.roleLifecycle?.getManagedRoles) {
+        const managedRolesMap = await fastify.roleLifecycle.getManagedRoles();
+        if (managedRolesMap.has(roleId)) {
+          const meta = managedRolesMap.get(roleId);
+          return reply.code(400).send({
+            error: `角色已由「${meta?.label || '系统扩展'}」托管，请前往对应管理页面授予或变更，勿在此手动分配`,
+          });
+        }
+      }
+
       await permission.assignRoleToUser(userId, roleId, {
         expiresAt: expiresAt ? new Date(expiresAt) : null,
         assignedBy: request.user.id,
@@ -539,6 +550,17 @@ export default async function rolesRoutes(fastify, options) {
     },
     async (request, reply) => {
       const { userId, roleId } = request.params;
+
+      // 保护扩展托管角色，禁止人工绕过扩展直接移除
+      if (fastify.roleLifecycle?.getManagedRoles) {
+        const managedRolesMap = await fastify.roleLifecycle.getManagedRoles();
+        if (managedRolesMap.has(roleId)) {
+          const meta = managedRolesMap.get(roleId);
+          return reply.code(400).send({
+            error: `角色已由「${meta?.label || '系统扩展'}」托管，请前往对应管理页面撤销或变更，勿在此手动移除`,
+          });
+        }
+      }
 
       await permission.removeRoleFromUser(userId, roleId);
 

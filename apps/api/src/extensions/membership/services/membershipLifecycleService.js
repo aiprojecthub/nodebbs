@@ -2,19 +2,15 @@ import db from '../../../db/index.js';
 import { membershipPlans, userMemberships } from '../schema.js';
 import { eq, and, isNull, isNotNull, gt, lte, sql } from 'drizzle-orm';
 import { notificationService } from '../../../services/notificationService.js';
-import {
-  SECONDS_PER_DAY,
-  settleUserMembershipState,
-  syncUserMembershipRole,
-} from './membershipStateService.js';
+import { SECONDS_PER_DAY, syncUserPlanRole } from './membershipStateService.js';
 
 const EXPIRING_SOON_DAYS = 3;
 const BATCH_SIZE = 100;
 const MAX_BATCHES_PER_RUN = 50;
 
 /**
- * 定时生命周期巡检（分批循环直至处理完或达到安全批上限，由 fastify.cleanup 定时调用）：
- * 1. 自动结算已过期会员（若队列有次级会员则无缝顺延，否则回收角色并发送到期通知）
+ * 定时生命周期巡检（由 fastify.cleanup 定时调用）：
+ * 1. 自动标记已到期会员为 expired、回收对应 RBAC 角色并发送到期通知
  * 2. 对 3 天内即将到期的活跃会员发送一次续费提醒通知
  */
 export async function processMembershipLifecycle(fastify) {
@@ -22,12 +18,15 @@ export async function processMembershipLifecycle(fastify) {
   let settledCount = 0;
   let remindedCount = 0;
 
-  // 1. 分批扫描并结算所有已到期的 active 记录
+  // 1. 分批扫描并处理已到期的 active 记录
   for (let batch = 0; batch < MAX_BATCHES_PER_RUN; batch += 1) {
     const expiredRows = await db
       .select({
+        id: userMemberships.id,
         userId: userMemberships.userId,
+        planId: userMemberships.planId,
         planName: membershipPlans.name,
+        roleId: membershipPlans.roleId,
       })
       .from(userMemberships)
       .innerJoin(membershipPlans, eq(userMemberships.planId, membershipPlans.id))
@@ -42,36 +41,50 @@ export async function processMembershipLifecycle(fastify) {
 
     if (expiredRows.length === 0) break;
 
-    const uniqueExpiredUserIds = [...new Set(expiredRows.map((r) => r.userId))];
-    const expiredNameByUser = new Map(expiredRows.map((r) => [r.userId, r.planName]));
     let batchSettled = 0;
-
-    for (const uid of uniqueExpiredUserIds) {
+    for (const row of expiredRows) {
       try {
         const afterCommit = [];
-        const nextActive = await db.transaction(async (tx) => {
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${uid}`}))`);
-          const { active } = await settleUserMembershipState(tx, uid, now);
-          await syncUserMembershipRole(tx, fastify, uid, (fn) => afterCommit.push(fn));
-          return active;
-        });
-        for (const fn of afterCommit) fn();
-        settledCount += 1;
-        batchSettled += 1;
+        const didExpire = await db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${row.userId}`}))`);
+          const updated = await tx
+            .update(userMemberships)
+            .set({ status: 'expired', updatedAt: now })
+            .where(
+              and(
+                eq(userMemberships.id, row.id),
+                eq(userMemberships.status, 'active'),
+                isNotNull(userMemberships.expiresAt),
+                lte(userMemberships.expiresAt, now)
+              )
+            )
+            .returning({ id: userMemberships.id });
 
-        if (!nextActive) {
+          if (updated.length === 0) return false;
+
+          await syncUserPlanRole(tx, fastify, row.userId, row.roleId, {
+            active: false,
+            onAfterCommit: (fn) => afterCommit.push(fn),
+          });
+          return true;
+        });
+
+        for (const fn of afterCommit) fn();
+        if (didExpire) {
+          settledCount += 1;
+          batchSettled += 1;
           await notificationService
             .send({
-              userId: uid,
+              userId: row.userId,
               type: 'membership_expired',
               actionUrl: '/profile/membership',
-              message: `您的「${expiredNameByUser.get(uid) || '会员'}」已到期，如需继续享受专属权益请前往续费`,
-              metadata: { planName: expiredNameByUser.get(uid) || '会员' },
+              message: `您的「${row.planName}」已到期，如需继续享受专属权益请前往续费`,
+              metadata: { planName: row.planName, planId: row.planId },
             })
             .catch(() => {});
         }
       } catch (error) {
-        fastify?.log?.error(error, `[会员巡检] 结算用户 ${uid} 过期会员失败`);
+        fastify?.log?.error(error, `[会员巡检] 结算过期会员失败 recordId=${row.id}`);
       }
     }
 

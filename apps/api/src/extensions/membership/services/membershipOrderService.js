@@ -6,100 +6,90 @@ import {
   userMemberships,
   membershipOrders,
 } from '../schema.js';
-import { eq, and, lt, desc, count, sql } from 'drizzle-orm';
+import { eq, and, lt, desc, sql, count } from 'drizzle-orm';
 import { notificationService } from '../../../services/notificationService.js';
+import { normalizeDurationDays } from '../../../utils/duration.js';
+import { loadLedgerCurrencyMetaMap } from '../../../utils/commerce.js';
 import {
-  SECONDS_PER_DAY,
   memberErr,
-  generateOrderNo,
-  scopeIdempotencyKey,
+  generateMembershipOrderNo,
+  scopeMembershipIdempotencyKey,
   buildPlanSnapshot,
-  settleUserMembershipState,
-  syncUserMembershipRole,
   assertCanAcquirePlan,
-  grantDuration,
+  grantPlanDurationInTx,
+  recomputeUserPlanAfterRefund,
+  syncUserPlanRole,
 } from './membershipStateService.js';
 
-/**
- * 加载有效在售的 SKU 与对应 Plan（buyMembershipWithLedger / createPendingMembershipOrder 共用）
- */
-async function loadActiveSkuAndPlan(trx, skuId) {
-  const [skuRow] = await trx
+function rethrowLedgerError(error) {
+  const msg = error?.message || '';
+  if (msg.includes('余额不足') || msg.includes('Insufficient')) {
+    throw memberErr(msg, 400, 'INSUFFICIENT_BALANCE');
+  }
+  if (msg.includes('货币系统') || msg.includes('未启用') || msg.includes('不存在') || msg.includes('冻结')) {
+    throw memberErr(msg, 400, 'LEDGER_ERROR');
+  }
+  throw error;
+}
+
+async function loadPurchasableSkuAndPlan(tx, skuId) {
+  const [row] = await tx
     .select({ sku: membershipSkus, plan: membershipPlans })
     .from(membershipSkus)
     .innerJoin(membershipPlans, eq(membershipSkus.planId, membershipPlans.id))
     .where(eq(membershipSkus.id, skuId))
     .limit(1);
 
-  if (!skuRow || !skuRow.sku.isActive || !skuRow.plan.isActive) {
-    throw memberErr('该会员套餐不存在或已下架', 404, 'SKU_NOT_FOUND');
+  if (!row) throw memberErr('所选会员周期规格不存在', 404, 'SKU_NOT_FOUND');
+  if (!row.plan.isActive || !row.sku.isActive) {
+    throw memberErr('该会员等级或周期套餐暂未开放购买', 400, 'SKU_INACTIVE');
   }
-  return skuRow;
+  return row;
 }
 
-/**
- * 统一派发会员开通站内通知（消除 3 处重复拼装）
- */
-function sendMembershipActivatedNotification(
-  fastify,
-  { userId, orderId, planName, skuName = '', durationDays = undefined, actionType = null, triggeredByUserId = null, isAdminGrant = false }
-) {
-  if (!userId) return;
-  const message = isAdminGrant
-    ? `管理员为您开通了「${planName}（${durationDays === null ? '终身' : `${durationDays}天`}）」`
-    : `您的「${planName}${skuName ? `（${skuName}）` : ''}」已生效`;
-
-  notificationService
-    .send({
-      userId,
-      type: 'membership_activated',
-      ...(triggeredByUserId ? { triggeredByUserId } : {}),
-      targetType: 'membership_order',
-      targetId: orderId,
-      actionUrl: '/profile/membership',
-      message,
-      metadata: {
-        planName,
-        ...(skuName ? { skuName } : {}),
-        ...(durationDays !== undefined ? { durationDays } : {}),
-        ...(actionType ? { actionType } : {}),
-      },
-    })
-    .catch((e) => fastify?.log?.error(e, '[会员] 发送开通通知失败'));
-}
-
-/**
- * 校验用户不存在进行中的待支付外部会员订单（同时保护余额购买与外部下单，杜绝并发连开终身会员导致回调失败）
- */
-async function assertNoPendingExternalOrder(trx, userId) {
-  const [existingPending] = await trx
+async function assertNoPendingExternalOrder(tx, userId) {
+  const [pending] = await tx
     .select({ orderNo: membershipOrders.orderNo })
     .from(membershipOrders)
     .where(and(eq(membershipOrders.userId, userId), eq(membershipOrders.status, 'pending')))
     .limit(1);
-  if (existingPending) {
+  if (pending) {
     throw memberErr(
-      '您已有一笔待支付的会员订单，请先完成支付或取消后再下单',
-      400,
+      `您有一笔待支付的会员订单（${pending.orderNo}），请先完成支付或取消后再下单`,
+      409,
       'PENDING_ORDER_EXISTS'
     );
   }
 }
 
+async function sendMembershipActivatedNotice({ userId, planName, durationDays, source }) {
+  const durationText = durationDays ? `${durationDays} 天` : '终身有效';
+  const prefix = source === 'admin_grant' ? '管理员为您授予了' : '您已成功开通';
+  await notificationService
+    .send({
+      userId,
+      type: 'membership_activated',
+      actionUrl: '/profile/membership',
+      message: `${prefix}「${planName}」（${durationText}）`,
+      metadata: { planName, durationDays, source },
+    })
+    .catch(() => {});
+}
+
 /**
- * 站内余额购买会员 SKU（先加用户咨询锁再查幂等 + 拦截待支付外单 + 兜底 23505）
+ * 站内货币购买/续费会员（强原子事务 + 幂等防重入）
  */
 export async function buyMembershipWithLedger(fastify, { userId, skuId, idempotencyKey = null }) {
   if (!fastify.ledger?.deduct) {
-    throw memberErr('账本服务未启用，请使用在线支付开通会员', 503, 'LEDGER_UNAVAILABLE');
+    throw memberErr('账本系统未启用，暂不支持站内货币购买', 400, 'LEDGER_DISABLED');
   }
 
-  const scopedKey = scopeIdempotencyKey(userId, idempotencyKey);
+  const scopedKey = scopeMembershipIdempotencyKey(userId, idempotencyKey);
   const afterCommit = [];
 
-  let result;
+  let txResult;
   try {
-    result = await db.transaction(async (tx) => {
+    txResult = await db.transaction(async (tx) => {
       const now = new Date();
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${userId}`}))`);
 
@@ -107,77 +97,55 @@ export async function buyMembershipWithLedger(fastify, { userId, skuId, idempote
         const [existingOrder] = await tx
           .select()
           .from(membershipOrders)
-          .where(
-            and(eq(membershipOrders.idempotencyKey, scopedKey), eq(membershipOrders.userId, userId))
-          )
+          .where(eq(membershipOrders.idempotencyKey, scopedKey))
           .limit(1);
         if (existingOrder) {
-          return { message: '开通成功', order: existingOrder, deduplicated: true };
+          return { order: existingOrder, deduplicated: true };
         }
       }
 
-      const { sku, plan } = await loadActiveSkuAndPlan(tx, skuId);
+      const { sku, plan } = await loadPurchasableSkuAndPlan(tx, skuId);
       if (!sku.allowLedgerPay) {
-        throw memberErr('该套餐仅支持人民币在线支付开通', 400, 'LEDGER_PAY_DISABLED');
+        throw memberErr('该周期套餐仅支持人民币在线直购', 400, 'LEDGER_PAY_DISABLED');
       }
 
-      const amount = Number(sku.price || 0);
-      if (amount <= 0) {
-        throw memberErr('该套餐站内货币售价配置异常，请联系管理员', 400, 'INVALID_LEDGER_PRICE');
+      const price = Number(sku.price || 0);
+      if (price <= 0) {
+        throw memberErr('该周期套餐站内货币售价配置异常，请联系管理员', 400, 'INVALID_LEDGER_PRICE');
       }
 
       await assertNoPendingExternalOrder(tx, userId);
-      await assertCanAcquirePlan(tx, userId, plan, now);
 
-      const orderNo = generateOrderNo();
-      const currencyCode = sku.currencyCode || 'credits';
-      let ledgerTransactionId = null;
-      let newBalance = 0;
+      const orderNo = generateMembershipOrderNo();
+      const snapshot = buildPlanSnapshot(plan, sku);
 
+      let ledgerTxId = null;
       try {
-        const deductTx = await fastify.ledger.deduct({
+        const ledgerRes = await fastify.ledger.deduct({
           userId,
-          amount,
-          currencyCode,
+          amount: price,
+          currencyCode: sku.currencyCode || 'credits',
           type: 'membership_purchase',
           referenceType: 'membership_order',
           referenceId: orderNo,
-          idempotencyKey: `membership_order:${orderNo}`,
-          description: `开通会员：${plan.name}（${sku.name}）`,
-          metadata: {
-            orderNo,
-            planId: plan.id,
-            planSlug: plan.slug,
-            skuId: sku.id,
-            durationDays: sku.durationDays,
-          },
+          description: `开通会员: ${plan.name}（${sku.name}）`,
+          metadata: { orderNo, planId: plan.id, skuId: sku.id },
           tx,
         });
-        ledgerTransactionId = deductTx.id;
-        newBalance = Number(deductTx.balanceAfter);
-      } catch (error) {
-        if (error?.code === 'INSUFFICIENT_FUNDS' || /Insufficient funds/i.test(error?.message || '')) {
-          throw memberErr('站内货币余额不足，请先充值或切换微信/支付宝支付', 400, 'INSUFFICIENT_FUNDS');
-        }
-        throw error;
+        ledgerTxId = ledgerRes?.transaction?.id || null;
+      } catch (err) {
+        rethrowLedgerError(err);
       }
 
-      const granted = await grantDuration(fastify, {
-        tx,
+      const granted = await grantPlanDurationInTx(tx, fastify, {
         userId,
-        planId: plan.id,
+        plan,
         durationDays: sku.durationDays,
         source: 'purchase',
         orderNo,
+        now,
         onAfterCommit: (fn) => afterCommit.push(fn),
       });
-
-      const orderMetadata = {
-        ...(granted.previousExpiresAt ? { previousExpiresAt: granted.previousExpiresAt } : {}),
-        ...(granted.previousRemainingSeconds !== null
-          ? { previousRemainingSeconds: granted.previousRemainingSeconds }
-          : {}),
-      };
 
       const [order] = await tx
         .insert(membershipOrders)
@@ -186,40 +154,34 @@ export async function buyMembershipWithLedger(fastify, { userId, skuId, idempote
           userId,
           planId: plan.id,
           skuId: sku.id,
-          planSnapshot: buildPlanSnapshot(plan, sku),
+          planSnapshot: snapshot,
           actionType: granted.actionType,
           paymentChannel: 'ledger',
-          settledCurrency: currencyCode,
-          settledAmount: amount,
-          ledgerTransactionId,
+          settledCurrency: sku.currencyCode || 'credits',
+          settledAmount: price,
+          ledgerTransactionId: ledgerTxId,
           idempotencyKey: scopedKey,
           status: 'fulfilled',
           userMembershipId: granted.record.id,
           fulfilledAt: now,
-          metadata: Object.keys(orderMetadata).length > 0 ? orderMetadata : null,
+          metadata: { durationDays: sku.durationDays ?? null },
         })
         .returning();
 
       return {
-        message:
-          granted.actionType === 'queue'
-            ? `已将「${plan.name}」加入顺延队列，将在当前更高阶会员到期后生效`
-            : `「${plan.name}」开通成功！`,
         order,
-        membership: granted.record,
-        actionType: granted.actionType,
-        balance: newBalance,
-        notifyInfo: { planName: plan.name, skuName: sku.name, actionType: granted.actionType },
+        record: granted.record,
+        plan,
+        sku,
+        deduplicated: false,
       };
     });
   } catch (error) {
-    if (scopedKey && (error?.code === '23505' || error?.cause?.code === '23505')) {
+    if (scopedKey && error?.code === '23505') {
       const [existingOrder] = await db
         .select()
         .from(membershipOrders)
-        .where(
-          and(eq(membershipOrders.idempotencyKey, scopedKey), eq(membershipOrders.userId, userId))
-        )
+        .where(eq(membershipOrders.idempotencyKey, scopedKey))
         .limit(1);
       if (existingOrder) {
         return { message: '开通成功', order: existingOrder, deduplicated: true };
@@ -230,87 +192,88 @@ export async function buyMembershipWithLedger(fastify, { userId, skuId, idempote
 
   for (const fn of afterCommit) fn();
 
-  if (result.notifyInfo && !result.deduplicated) {
-    sendMembershipActivatedNotification(fastify, {
+  if (!txResult.deduplicated) {
+    await sendMembershipActivatedNotice({
       userId,
-      orderId: result.order.id,
-      ...result.notifyInfo,
+      planName: txResult.plan.name,
+      durationDays: txResult.sku.durationDays,
+      source: 'purchase',
     });
   }
 
   return {
-    message: result.message,
-    order: result.order,
-    membership: result.membership,
-    actionType: result.actionType,
-    balance: result.balance,
-    ...(result.deduplicated ? { deduplicated: true } : {}),
+    message: '开通成功',
+    order: txResult.order,
+    deduplicated: txResult.deduplicated,
   };
 }
 
 /**
- * 创建待支付外部支付会员订单（锁内幂等检查 + 兜底 23505）
+ * 创建待支付会员订单（供外部人民币直购使用）
  */
 export async function createPendingMembershipOrder(
   fastify,
-  { userId, skuId, paymentOrderNo = null, idempotencyKey = null, tx = null }
+  { userId, skuId, paymentOrderNo = null, idempotencyKey = null }
 ) {
-  const scopedKey = scopeIdempotencyKey(userId, idempotencyKey);
-
-  const run = async (trx) => {
-    const now = new Date();
-    await trx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${userId}`}))`);
-
-    if (scopedKey) {
-      const [existing] = await trx
-        .select()
-        .from(membershipOrders)
-        .where(
-          and(eq(membershipOrders.idempotencyKey, scopedKey), eq(membershipOrders.userId, userId))
-        )
-        .limit(1);
-      if (existing) return existing;
-    }
-
-    const { sku, plan } = await loadActiveSkuAndPlan(trx, skuId);
-    if (!sku.fiatPriceFen || Number(sku.fiatPriceFen) <= 0) {
-      throw memberErr('该会员套餐暂不支持人民币在线支付', 400, 'FIAT_PRICE_NOT_CONFIGURED');
-    }
-
-    await assertCanAcquirePlan(trx, userId, plan, now);
-    await assertNoPendingExternalOrder(trx, userId);
-
-    const [order] = await trx
-      .insert(membershipOrders)
-      .values({
-        orderNo: generateOrderNo(),
-        userId,
-        planId: plan.id,
-        skuId: sku.id,
-        planSnapshot: buildPlanSnapshot(plan, sku),
-        actionType: 'purchase',
-        paymentChannel: 'external_payment',
-        settledCurrency: 'CNY',
-        settledAmount: Number(sku.fiatPriceFen),
-        paymentOrderNo,
-        idempotencyKey: scopedKey,
-        status: 'pending',
-      })
-      .returning();
-
-    return order;
-  };
+  const scopedKey = scopeMembershipIdempotencyKey(userId, idempotencyKey);
 
   try {
-    return tx ? await run(tx) : await db.transaction(run);
+    return await db.transaction(async (tx) => {
+      const now = new Date();
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${userId}`}))`);
+
+      if (scopedKey) {
+        const [existing] = await tx
+          .select()
+          .from(membershipOrders)
+          .where(eq(membershipOrders.idempotencyKey, scopedKey))
+          .limit(1);
+        if (existing) return existing;
+      }
+
+      const { sku, plan } = await loadPurchasableSkuAndPlan(tx, skuId);
+      const fiatPriceFen = Number(sku.fiatPriceFen || 0);
+      if (!Number.isSafeInteger(fiatPriceFen) || fiatPriceFen <= 0) {
+        throw memberErr('该会员周期套餐未配置人民币直购价', 400, 'FIAT_PRICE_NOT_CONFIGURED');
+      }
+
+      await assertNoPendingExternalOrder(tx, userId);
+      const existing = await assertCanAcquirePlan(tx, userId, plan, now);
+      const actionType =
+        existing && existing.status === 'active' && (existing.expiresAt === null || existing.expiresAt > now)
+          ? 'renew'
+          : 'purchase';
+
+      const orderNo = generateMembershipOrderNo();
+      const snapshot = buildPlanSnapshot(plan, sku);
+
+      const [order] = await tx
+        .insert(membershipOrders)
+        .values({
+          orderNo,
+          userId,
+          planId: plan.id,
+          skuId: sku.id,
+          planSnapshot: snapshot,
+          actionType,
+          paymentChannel: 'external_payment',
+          settledCurrency: 'CNY',
+          settledAmount: fiatPriceFen,
+          paymentOrderNo,
+          idempotencyKey: scopedKey,
+          status: 'pending',
+          metadata: { durationDays: sku.durationDays ?? null },
+        })
+        .returning();
+
+      return order;
+    });
   } catch (error) {
-    if (scopedKey && (error?.code === '23505' || error?.cause?.code === '23505')) {
+    if (scopedKey && error?.code === '23505') {
       const [existing] = await db
         .select()
         .from(membershipOrders)
-        .where(
-          and(eq(membershipOrders.idempotencyKey, scopedKey), eq(membershipOrders.userId, userId))
-        )
+        .where(eq(membershipOrders.idempotencyKey, scopedKey))
         .limit(1);
       if (existing) return existing;
     }
@@ -319,416 +282,306 @@ export async function createPendingMembershipOrder(
 }
 
 /**
- * 外部支付回调履约会员订单（幂等安全 + 极端冲突永不回滚支付回调 + 事务提交后发通知）
+ * 支付成功后履约待支付会员订单（幂等，支持复用外部支付事务）
  */
 export async function fulfillMembershipOrder(
   fastify,
   orderNo,
-  { tx = null, paymentOrderNo = null, onAfterCommit = null } = {}
+  { tx: externalTx = null, paymentOrderNo = null, onAfterCommit = null } = {}
 ) {
   const localAfterCommit = [];
-  const registerAfterCommit = (fn) => {
-    if (typeof fn !== 'function') return;
+  const registerHook = (fn) => {
     if (typeof onAfterCommit === 'function') onAfterCommit(fn);
     else localAfterCommit.push(fn);
   };
 
-  const run = async (trx) => {
+  const run = async (tx) => {
     const now = new Date();
-    const [order] = await trx
+    const [order] = await tx
       .select()
       .from(membershipOrders)
       .where(eq(membershipOrders.orderNo, orderNo))
       .for('update')
       .limit(1);
 
-    if (!order) throw memberErr('会员订单不存在', 404);
-    if (order.status === 'fulfilled' || order.status === 'needs_manual_review') {
-      return { order, deduplicated: true };
-    }
+    if (!order) throw memberErr(`会员订单 ${orderNo} 不存在`, 404, 'ORDER_NOT_FOUND');
+    if (order.status === 'fulfilled') return { order, alreadyFulfilled: true };
     if (order.status !== 'pending') {
-      throw memberErr(`会员订单状态 '${order.status}' 不允许履约`, 400);
+      throw memberErr(`会员订单状态为 ${order.status}，无法履约`, 409, 'INVALID_ORDER_STATUS');
     }
+
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${order.userId}`}))`);
+
+    const [plan] = await tx
+      .select()
+      .from(membershipPlans)
+      .where(eq(membershipPlans.id, order.planId))
+      .limit(1);
+    if (!plan) throw memberErr('关联会员等级不存在', 404, 'PLAN_NOT_FOUND');
 
     const snapshot = order.planSnapshot || {};
-    const isExternalPaymentTx = Boolean(tx && order.paymentChannel === 'external_payment');
+    const durationDays = snapshot.durationDays ?? null;
 
-    try {
-      const granted = await grantDuration(fastify, {
-        tx: trx,
-        userId: order.userId,
-        planId: order.planId,
-        durationDays: snapshot.durationDays ?? null,
-        source: 'purchase',
-        orderNo: order.orderNo,
-        onAfterCommit: registerAfterCommit,
-      });
+    const granted = await grantPlanDurationInTx(tx, fastify, {
+      userId: order.userId,
+      plan,
+      durationDays,
+      source: 'purchase',
+      orderNo: order.orderNo,
+      now,
+      onAfterCommit: registerHook,
+    });
 
-      const nextMetadata = {
-        ...(order.metadata || {}),
-        ...(granted.previousExpiresAt ? { previousExpiresAt: granted.previousExpiresAt } : {}),
-        ...(granted.previousRemainingSeconds !== null
-          ? { previousRemainingSeconds: granted.previousRemainingSeconds }
-          : {}),
-      };
-
-      const [updatedOrder] = await trx
-        .update(membershipOrders)
-        .set({
-          status: 'fulfilled',
-          actionType: granted.actionType,
-          userMembershipId: granted.record.id,
-          fulfilledAt: now,
-          ...(paymentOrderNo ? { paymentOrderNo } : {}),
-          ...(Object.keys(nextMetadata).length > 0 ? { metadata: nextMetadata } : {}),
-        })
-        .where(eq(membershipOrders.id, order.id))
-        .returning();
-
-      registerAfterCommit(() =>
-        sendMembershipActivatedNotification(fastify, {
-          userId: order.userId,
-          orderId: updatedOrder.id,
-          planName: snapshot.planName || granted.plan.name,
-          skuName: snapshot.skuName || '',
-          actionType: granted.actionType,
-        })
-      );
-
-      return { order: updatedOrder, membership: granted.record, deduplicated: false };
-    } catch (fulfillError) {
-      if (!isExternalPaymentTx) throw fulfillError;
-      // 外部法币支付已实收资金：绝不回滚支付回调，落为人工复核状态并告警
-      fastify?.log?.error(
-        fulfillError,
-        `[会员] 外部支付订单 ${order.orderNo} 自动履约冲突，已转人工复核`
-      );
-      const [flaggedOrder] = await trx
-        .update(membershipOrders)
-        .set({
-          status: 'needs_manual_review',
-          ...(paymentOrderNo ? { paymentOrderNo } : {}),
-          metadata: {
-            ...(order.metadata || {}),
-            needsManualReview: true,
-            fulfillErrorCode: fulfillError?.code || 'FULFILL_FAILED',
-            fulfillErrorMessage: fulfillError?.message || '自动履约异常，需管理员人工核查或原路退款',
-            failedAt: now.toISOString(),
-          },
-        })
-        .where(eq(membershipOrders.id, order.id))
-        .returning();
-
-      return { order: flaggedOrder, membership: null, deduplicated: false };
-    }
-  };
-
-  const result = tx ? await run(tx) : await db.transaction(run);
-  if (!tx) {
-    for (const fn of localAfterCommit) fn();
-  }
-
-  return {
-    order: result.order,
-    ...(result.membership ? { membership: result.membership } : {}),
-    ...(result.deduplicated ? { deduplicated: true } : {}),
-  };
-}
-
-/**
- * 取消未支付的外部支付会员订单（清空 idempotencyKey 避免重放同一幂等键被锁死）
- */
-export async function cancelMembershipOrder(orderNo, { tx = null, reason = null } = {}) {
-  const run = async (trx) => {
-    const [order] = await trx
-      .select()
-      .from(membershipOrders)
-      .where(eq(membershipOrders.orderNo, orderNo))
-      .for('update')
-      .limit(1);
-
-    if (!order) throw memberErr('会员订单不存在', 404);
-    if (order.status === 'cancelled') return { order, deduplicated: true };
-    if (order.status !== 'pending') {
-      throw memberErr(`订单状态 '${order.status}' 不可取消`, 400);
-    }
-
-    const [updated] = await trx
+    const [updatedOrder] = await tx
       .update(membershipOrders)
       .set({
-        status: 'cancelled',
-        idempotencyKey: null,
-        metadata: { ...(order.metadata || {}), ...(reason ? { cancelReason: reason } : {}) },
+        status: 'fulfilled',
+        actionType: granted.actionType,
+        paymentOrderNo: paymentOrderNo || order.paymentOrderNo,
+        userMembershipId: granted.record.id,
+        fulfilledAt: now,
+        metadata: { ...(order.metadata || {}), durationDays },
       })
       .where(eq(membershipOrders.id, order.id))
       .returning();
 
-    return { order: updated };
+    return {
+      order: updatedOrder,
+      alreadyFulfilled: false,
+      planName: plan.name,
+      durationDays,
+    };
   };
 
-  return tx ? await run(tx) : await db.transaction(run);
-}
+  const result = externalTx ? await run(externalTx) : await db.transaction(run);
 
-/**
- * 定时清理超期孤儿 pending 会员订单
- */
-export async function closeOrphanPendingMembershipOrders(expireMinutes = 45) {
-  const cutoff = new Date(Date.now() - expireMinutes * 60 * 1000);
-  const expiredOrders = await db
-    .select({ orderNo: membershipOrders.orderNo })
-    .from(membershipOrders)
-    .where(and(eq(membershipOrders.status, 'pending'), lt(membershipOrders.createdAt, cutoff)))
-    .limit(100);
-
-  let closed = 0;
-  for (const row of expiredOrders) {
-    try {
-      const res = await cancelMembershipOrder(row.orderNo, { reason: '待支付订单超时自动释放' });
-      if (!res.deduplicated) closed += 1;
-    } catch {
-      // 忽略并发已完成订单
-    }
+  if (!externalTx) {
+    for (const fn of localAfterCommit) fn();
   }
-  return closed;
+
+  if (!result.alreadyFulfilled && result.order?.userId) {
+    const notify = () =>
+      sendMembershipActivatedNotice({
+        userId: result.order.userId,
+        planName: result.planName || result.order.planSnapshot?.planName || '会员',
+        durationDays: result.durationDays,
+        source: 'purchase',
+      });
+    if (typeof onAfterCommit === 'function') onAfterCommit(notify);
+    else await notify();
+  }
+
+  return result;
 }
 
 /**
- * 退款会员订单：
- * - 拒绝管理员手动免费授予单（admin_grant）
- * - 支持 force: true（外部支付渠道已完成真钱退款，永不抛错回滚 confirmRefundSucceeded）
- * - 修复「终身升级后被暂停再退款」与「合并挂起时长后升终身再退款」丢时长 Bug
+ * 取消待支付会员订单
  */
-export async function refundMembershipOrder(
-  fastify,
-  orderNo,
-  {
-    tx = null,
-    reason = null,
-    forbidExternalPayment = false,
-    force = false,
-    onAfterCommit = null,
-  } = {}
-) {
-  const localAfterCommit = [];
-  const registerAfterCommit = (fn) => {
-    if (typeof fn !== 'function') return;
-    if (typeof onAfterCommit === 'function') onAfterCommit(fn);
-    else localAfterCommit.push(fn);
-  };
-
-  const run = async (trx) => {
-    const now = new Date();
-    const [order] = await trx
+export async function cancelMembershipOrder(orderNo, { tx: externalTx = null, reason = null } = {}) {
+  const run = async (tx) => {
+    const [order] = await tx
       .select()
       .from(membershipOrders)
       .where(eq(membershipOrders.orderNo, orderNo))
       .for('update')
       .limit(1);
 
-    if (!order) {
-      if (force) return { order: null, deduplicated: true };
-      throw memberErr('会员订单不存在', 404);
-    }
-    if (forbidExternalPayment && order.paymentChannel === 'external_payment') {
-      throw memberErr(
-        `该订单通过外部支付（${order.paymentOrderNo || ''}）完成，请前往「支付管理」发起原路退款（将自动联动回收会员时长）`,
-        400,
-        'EXTERNAL_PAYMENT_REFUND_REQUIRED'
-      );
-    }
-    if (!force && order.paymentChannel === 'admin_grant') {
-      throw memberErr('管理员手动授予的记录不支持订单退款，请在「会员列表」中直接撤销', 400, 'ADMIN_GRANT_NOT_REFUNDABLE');
-    }
-    if (order.status === 'refunded') return { order, deduplicated: true };
+    if (!order) return { cancelled: false };
+    if (order.status === 'cancelled') return { cancelled: true, order, alreadyCancelled: true };
+    if (order.status !== 'pending') return { cancelled: false, order };
 
-    const canRollbackEntitlement = order.status === 'fulfilled';
-    if (!canRollbackEntitlement && order.status !== 'needs_manual_review' && !force) {
-      throw memberErr(`订单状态 '${order.status}' 不允许退款`, 400);
-    }
-
-    if (canRollbackEntitlement && order.userId) {
-      await trx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${order.userId}`}))`);
-
-      if (order.userMembershipId) {
-        const [record] = await trx
-          .select()
-          .from(userMemberships)
-          .where(eq(userMemberships.id, order.userMembershipId))
-          .for('update')
-          .limit(1);
-
-        if (record && ['active', 'paused', 'queued'].includes(record.status)) {
-          const grantedDays = order.planSnapshot?.durationDays ?? null;
-          if (grantedDays === null) {
-            const prevExp = order.metadata?.previousExpiresAt
-              ? new Date(order.metadata.previousExpiresAt)
-              : null;
-            const prevRemSec =
-              order.metadata?.previousRemainingSeconds !== undefined &&
-              order.metadata?.previousRemainingSeconds !== null
-                ? Number(order.metadata.previousRemainingSeconds)
-                : null;
-
-            if (record.status === 'active') {
-              if (prevExp && !Number.isNaN(prevExp.getTime()) && prevExp > now) {
-                await trx
-                  .update(userMemberships)
-                  .set({ expiresAt: prevExp, expiringNotifiedAt: null })
-                  .where(eq(userMemberships.id, record.id));
-              } else if (prevRemSec && prevRemSec > 0) {
-                await trx
-                  .update(userMemberships)
-                  .set({
-                    expiresAt: new Date(now.getTime() + prevRemSec * 1000),
-                    expiringNotifiedAt: null,
-                  })
-                  .where(eq(userMemberships.id, record.id));
-              } else {
-                await trx
-                  .update(userMemberships)
-                  .set({ status: 'revoked', expiresAt: now, remainingSeconds: 0 })
-                  .where(eq(userMemberships.id, record.id));
-              }
-            } else {
-              // paused / queued 状态下退终身升级单：优先恢复被合并前的剩余秒数，避免吞掉原先付费时长
-              let restoreSec = null;
-              if (prevRemSec && prevRemSec > 0) {
-                restoreSec = prevRemSec;
-              } else if (prevExp && !Number.isNaN(prevExp.getTime()) && prevExp > now) {
-                restoreSec = Math.max(1, Math.ceil((prevExp.getTime() - now.getTime()) / 1000));
-              }
-
-              if (restoreSec && restoreSec > 0) {
-                await trx
-                  .update(userMemberships)
-                  .set({ remainingSeconds: restoreSec })
-                  .where(eq(userMemberships.id, record.id));
-              } else {
-                await trx
-                  .update(userMemberships)
-                  .set({ status: 'revoked', expiresAt: now, remainingSeconds: 0 })
-                  .where(eq(userMemberships.id, record.id));
-              }
-            }
-          } else {
-            const deductMs = Number(grantedDays) * SECONDS_PER_DAY * 1000;
-            if (record.status === 'active' && record.expiresAt) {
-              const nextExp = new Date(new Date(record.expiresAt).getTime() - deductMs);
-              if (nextExp <= now) {
-                await trx
-                  .update(userMemberships)
-                  .set({ status: 'revoked', expiresAt: now })
-                  .where(eq(userMemberships.id, record.id));
-              } else {
-                await trx
-                  .update(userMemberships)
-                  .set({ expiresAt: nextExp })
-                  .where(eq(userMemberships.id, record.id));
-              }
-            } else if (
-              (record.status === 'paused' || record.status === 'queued') &&
-              record.remainingSeconds !== null
-            ) {
-              const nextRem =
-                Number(record.remainingSeconds) - Number(grantedDays) * SECONDS_PER_DAY;
-              if (nextRem <= 0) {
-                await trx
-                  .update(userMemberships)
-                  .set({ status: 'revoked', remainingSeconds: 0 })
-                  .where(eq(userMemberships.id, record.id));
-              } else {
-                await trx
-                  .update(userMemberships)
-                  .set({ remainingSeconds: nextRem })
-                  .where(eq(userMemberships.id, record.id));
-              }
-            }
-          }
-        }
-      }
-
-      await settleUserMembershipState(trx, order.userId, now);
-      await syncUserMembershipRole(trx, fastify, order.userId, registerAfterCommit);
-    }
-
-    let reversalTx = null;
-    if (order.paymentChannel === 'ledger' && order.ledgerTransactionId && fastify.ledger?.reverse) {
-      reversalTx = await fastify.ledger.reverse({
-        originalTransactionId: order.ledgerTransactionId,
-        type: 'membership_refund',
-        reason: reason || `会员订单退款: ${order.orderNo}`,
-        idempotencyKey: `membership_refund:${order.orderNo}`,
-        tx: trx,
-      });
-    }
-
-    const [updatedOrder] = await trx
+    const [updated] = await tx
       .update(membershipOrders)
       .set({
-        status: 'refunded',
-        refundedAt: now,
+        status: 'cancelled',
+        idempotencyKey: null,
         metadata: {
           ...(order.metadata || {}),
-          ...(reason ? { refundReason: reason } : {}),
-          ...(reversalTx ? { reversalTransactionId: reversalTx.id } : {}),
-          ...(force ? { forcedRefund: true } : {}),
+          cancelReason: reason || '支付取消或超时',
+          cancelledAt: new Date().toISOString(),
         },
       })
       .where(eq(membershipOrders.id, order.id))
       .returning();
 
-    return { order: updatedOrder, reversalTx };
+    return { cancelled: true, order: updated, alreadyCancelled: false };
   };
 
-  const result = tx ? await run(tx) : await db.transaction(run);
-  if (!tx) {
+  return externalTx ? await run(externalTx) : await db.transaction(run);
+}
+
+/**
+ * 清理超时的孤儿 pending 会员订单
+ */
+export async function closeOrphanPendingMembershipOrders(olderThanMinutes = 45) {
+  const cutoff = new Date(Date.now() - Math.max(5, olderThanMinutes) * 60 * 1000);
+  const stale = await db
+    .select({ orderNo: membershipOrders.orderNo })
+    .from(membershipOrders)
+    .where(and(eq(membershipOrders.status, 'pending'), lt(membershipOrders.createdAt, cutoff)))
+    .limit(100);
+
+  let closedCount = 0;
+  for (const row of stale) {
+    try {
+      const res = await cancelMembershipOrder(row.orderNo, { reason: '待支付订单超时自动关闭' });
+      if (res.cancelled && !res.alreadyCancelled) closedCount += 1;
+    } catch {
+      // 忽略单笔失败
+    }
+  }
+  return closedCount;
+}
+
+/**
+ * 退款会员订单（按剩余有效订单重放精确重算到期时间与 RBAC 角色）
+ */
+export async function refundMembershipOrder(
+  fastify,
+  orderNo,
+  {
+    tx: externalTx = null,
+    reason = '会员订单退款',
+    force = false,
+    forbidExternalPayment = false,
+    onAfterCommit = null,
+  } = {}
+) {
+  const localAfterCommit = [];
+  const registerHook = (fn) => {
+    if (typeof onAfterCommit === 'function') onAfterCommit(fn);
+    else localAfterCommit.push(fn);
+  };
+
+  const run = async (tx) => {
+    const now = new Date();
+    const [order] = await tx
+      .select()
+      .from(membershipOrders)
+      .where(eq(membershipOrders.orderNo, orderNo))
+      .for('update')
+      .limit(1);
+
+    if (!order) throw memberErr(`会员订单 ${orderNo} 不存在`, 404, 'ORDER_NOT_FOUND');
+    if (order.status === 'refunded') return { order, alreadyRefunded: true };
+
+    if (order.paymentChannel === 'admin_grant') {
+      throw memberErr(
+        '后台手动授予记录不可执行退款，请前往「会员名单」执行撤销操作',
+        400,
+        'ADMIN_GRANT_NOT_REFUNDABLE'
+      );
+    }
+
+    if (forbidExternalPayment && order.paymentChannel === 'external_payment') {
+      throw memberErr(
+        '该订单为微信/支付宝直购订单，请前往「支付管理」发起原路退款',
+        400,
+        'EXTERNAL_PAYMENT_REFUND_USE_PAYMENT_ADMIN'
+      );
+    }
+
+    if (order.status !== 'fulfilled' && !force) {
+      throw memberErr(`订单当前状态为 ${order.status}，无法退款`, 409, 'INVALID_ORDER_STATUS');
+    }
+
+    if (order.userId) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${order.userId}`}))`);
+    }
+
+    const [updatedOrder] = await tx
+      .update(membershipOrders)
+      .set({
+        status: 'refunded',
+        refundedAt: now,
+        metadata: { ...(order.metadata || {}), refundReason: reason },
+      })
+      .where(eq(membershipOrders.id, order.id))
+      .returning();
+
+    // 站内货币原路冲正
+    if (order.paymentChannel === 'ledger' && order.ledgerTransactionId) {
+      if (!fastify.ledger?.reverse) {
+        throw memberErr('账本系统未启用，无法执行站内货币退款', 400, 'LEDGER_DISABLED');
+      }
+      await fastify.ledger.reverse({
+        originalTransactionId: order.ledgerTransactionId,
+        referenceType: 'membership_order_refund',
+        referenceId: order.orderNo,
+        description: reason,
+        tx,
+      });
+    }
+
+    // 基于该等级剩余有效订单精确重算会员状态与 RBAC 角色
+    if (order.userId && order.status === 'fulfilled') {
+      const [plan] = await tx
+        .select()
+        .from(membershipPlans)
+        .where(eq(membershipPlans.id, order.planId))
+        .limit(1);
+      if (plan) {
+        await recomputeUserPlanAfterRefund(tx, fastify, {
+          userId: order.userId,
+          plan,
+          excludeOrderId: order.id,
+          now,
+          onAfterCommit: registerHook,
+        });
+      }
+    }
+
+    return { order: updatedOrder, alreadyRefunded: false };
+  };
+
+  const result = externalTx ? await run(externalTx) : await db.transaction(run);
+  if (!externalTx) {
     for (const fn of localAfterCommit) fn();
   }
   return result;
 }
 
 /**
- * 管理员手动授予用户会员时长
+ * 管理员手动授予用户会员
  */
 export async function adminGrantMembership(
   fastify,
-  { operatorUserId, userId, planId, durationDays = 30, reason = '' }
+  { operatorUserId, userId, planId, durationDays = null, reason = null }
 ) {
-  const [targetUser] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
-  if (!targetUser) throw memberErr('目标用户不存在', 404);
-
-  const parsedDays =
-    durationDays === null || durationDays === ''
-      ? null
-      : Math.max(1, Math.floor(Number(durationDays)));
-  const cleanReason = reason ? String(reason).trim().slice(0, 200) : '管理员手动授予';
+  const normalizedDays = normalizeDurationDays(durationDays);
   const afterCommit = [];
 
   const result = await db.transaction(async (tx) => {
     const now = new Date();
-    const orderNo = generateOrderNo();
-    const granted = await grantDuration(fastify, {
-      tx,
+    const [[targetUser], [plan]] = await Promise.all([
+      tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1),
+      tx.select().from(membershipPlans).where(eq(membershipPlans.id, planId)).limit(1),
+    ]);
+    if (!targetUser) throw memberErr('目标用户不存在', 404, 'USER_NOT_FOUND');
+    if (!plan) throw memberErr('会员等级不存在', 404, 'PLAN_NOT_FOUND');
+
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${userId}`}))`);
+
+    const orderNo = generateMembershipOrderNo();
+    const granted = await grantPlanDurationInTx(tx, fastify, {
       userId,
-      planId,
-      durationDays: parsedDays,
+      plan,
+      durationDays: normalizedDays,
       source: 'admin_grant',
       orderNo,
+      now,
       onAfterCommit: (fn) => afterCommit.push(fn),
     });
 
+    const snapshot = buildPlanSnapshot(plan, null, normalizedDays);
     const [order] = await tx
       .insert(membershipOrders)
       .values({
         orderNo,
         userId,
-        planId: granted.plan.id,
+        planId: plan.id,
         skuId: null,
-        planSnapshot: buildPlanSnapshot(granted.plan, null, parsedDays),
+        planSnapshot: snapshot,
         actionType: 'admin_grant',
         paymentChannel: 'admin_grant',
         settledCurrency: 'FREE',
@@ -738,117 +591,103 @@ export async function adminGrantMembership(
         fulfilledAt: now,
         metadata: {
           operatorUserId,
-          reason: cleanReason,
-          ...(granted.previousExpiresAt ? { previousExpiresAt: granted.previousExpiresAt } : {}),
-          ...(granted.previousRemainingSeconds !== null
-            ? { previousRemainingSeconds: granted.previousRemainingSeconds }
-            : {}),
+          durationDays: normalizedDays,
+          reason: reason ? String(reason).trim().slice(0, 200) : null,
         },
       })
       .returning();
 
-    return { order, membership: granted.record, plan: granted.plan, actionType: granted.actionType };
+    return { order, record: granted.record, plan };
   });
 
   for (const fn of afterCommit) fn();
 
-  sendMembershipActivatedNotification(fastify, {
+  await sendMembershipActivatedNotice({
     userId,
-    orderId: result.order.id,
     planName: result.plan.name,
-    durationDays: parsedDays,
-    triggeredByUserId: operatorUserId || null,
-    isAdminGrant: true,
+    durationDays: normalizedDays,
+    source: 'admin_grant',
   });
 
-  return {
-    message: '授予成功',
-    order: result.order,
-    membership: result.membership,
-  };
+  return { message: '授予成功', order: result.order, record: result.record };
 }
 
 /**
- * 管理员撤销用户某条会员记录（持久化撤销原因/操作人/时间 + 自动顺延队列与同步角色 + 发送通知）
+ * 管理员撤销指定用户会员记录
  */
 export async function adminRevokeUserMembership(
   fastify,
-  { operatorUserId, userMembershipId, reason = '' }
+  { operatorUserId, userMembershipId, reason = null }
 ) {
-  const cleanReason = reason ? String(reason).trim().slice(0, 200) : '管理员手动撤销';
+  const safeReason = reason ? String(reason).trim().slice(0, 200) : '管理员手动撤销';
   const afterCommit = [];
 
   const result = await db.transaction(async (tx) => {
     const now = new Date();
     const [row] = await tx
-      .select({
-        record: userMemberships,
-        planName: membershipPlans.name,
-      })
+      .select({ record: userMemberships, plan: membershipPlans })
       .from(userMemberships)
       .innerJoin(membershipPlans, eq(userMemberships.planId, membershipPlans.id))
       .where(eq(userMemberships.id, userMembershipId))
+      .for('update')
       .limit(1);
 
-    if (!row) throw memberErr('会员记录不存在', 404);
-    const { record, planName } = row;
+    if (!row) throw memberErr('会员记录不存在', 404, 'RECORD_NOT_FOUND');
+    if (row.record.status === 'revoked') {
+      throw memberErr('该会员记录已被撤销', 400, 'ALREADY_REVOKED');
+    }
 
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${record.userId}`}))`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${row.record.userId}`}))`);
 
     const [updated] = await tx
       .update(userMemberships)
       .set({
         status: 'revoked',
-        expiresAt: now,
-        remainingSeconds: 0,
-        revokedReason: cleanReason,
-        revokedBy: operatorUserId || null,
+        revokedReason: safeReason,
+        revokedBy: operatorUserId,
         revokedAt: now,
+        updatedAt: now,
       })
-      .where(eq(userMemberships.id, record.id))
+      .where(eq(userMemberships.id, row.record.id))
       .returning();
 
-    await settleUserMembershipState(tx, record.userId, now);
-    await syncUserMembershipRole(tx, fastify, record.userId, (fn) => afterCommit.push(fn));
+    await syncUserPlanRole(tx, fastify, row.record.userId, row.plan.roleId, {
+      active: false,
+      onAfterCommit: (fn) => afterCommit.push(fn),
+    });
 
     return {
       record: updated,
-      userId: record.userId,
-      planName,
-      previousStatus: record.status,
+      previousStatus: row.record.status,
+      planName: row.plan.name,
+      reason: safeReason,
     };
   });
 
   for (const fn of afterCommit) fn();
 
-  notificationService
+  await notificationService
     .send({
-      userId: result.userId,
+      userId: result.record.userId,
       type: 'membership_expired',
-      triggeredByUserId: operatorUserId || null,
-      targetType: 'user_membership',
-      targetId: result.record.id,
       actionUrl: '/profile/membership',
-      message: `您的「${result.planName}」会员已被管理员撤销${cleanReason ? `（原因：${cleanReason}）` : ''}`,
-      metadata: { planName: result.planName, reason: cleanReason },
+      message: `您的「${result.planName}」已被管理员撤销（原因：${result.reason}）`,
+      metadata: { planName: result.planName, reason: result.reason },
     })
     .catch(() => {});
 
-  return {
-    message: '已撤销该会员记录并同步角色权限',
-    record: result.record,
-    previousStatus: result.previousStatus,
-    reason: cleanReason,
-    operatorUserId,
-  };
+  return { message: '已撤销该会员记录', ...result };
 }
 
+/**
+ * 分页查询用户会员列表（管理端）
+ */
 export async function listUserMemberships({
+  page = 1,
+  limit = 20,
   userId = null,
   planId = null,
   status = null,
-  page = 1,
-  limit = 20,
 } = {}) {
   const offset = (page - 1) * limit;
   const conditions = [];
@@ -857,42 +696,51 @@ export async function listUserMemberships({
   if (status) conditions.push(eq(userMemberships.status, status));
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-  const [rows, [{ count: total }]] = await Promise.all([
+  const [rows, [{ total }]] = await Promise.all([
     db
       .select({
-        id: userMemberships.id,
-        userId: userMemberships.userId,
-        username: users.username,
-        userName: users.name,
-        userAvatar: users.avatar,
-        planId: userMemberships.planId,
+        record: userMemberships,
         planName: membershipPlans.name,
         planSlug: membershipPlans.slug,
         planColor: membershipPlans.color,
         tierLevel: membershipPlans.tierLevel,
-        status: userMemberships.status,
-        startsAt: userMemberships.startsAt,
-        expiresAt: userMemberships.expiresAt,
-        remainingSeconds: userMemberships.remainingSeconds,
-        source: userMemberships.source,
-        lastOrderNo: userMemberships.lastOrderNo,
-        revokedReason: userMemberships.revokedReason,
-        revokedAt: userMemberships.revokedAt,
-        createdAt: userMemberships.createdAt,
+        username: users.username,
+        userName: users.name,
+        userAvatar: users.avatar,
       })
       .from(userMemberships)
       .innerJoin(membershipPlans, eq(userMemberships.planId, membershipPlans.id))
-      .leftJoin(users, eq(userMemberships.userId, users.id))
+      .innerJoin(users, eq(userMemberships.userId, users.id))
       .where(whereClause)
-      .orderBy(desc(userMemberships.createdAt), desc(userMemberships.id))
+      .orderBy(desc(userMemberships.updatedAt), desc(userMemberships.id))
       .limit(limit)
       .offset(offset),
-    db.select({ count: count() }).from(userMemberships).where(whereClause),
+    db.select({ total: count() }).from(userMemberships).where(whereClause),
   ]);
 
-  return { items: rows, total: Number(total), page, limit };
+  return {
+    items: rows.map((r) => ({
+      ...r.record,
+      planName: r.planName,
+      planSlug: r.planSlug,
+      planColor: r.planColor,
+      tierLevel: r.tierLevel,
+      user: {
+        id: r.record.userId,
+        username: r.username,
+        name: r.userName,
+        avatar: r.userAvatar,
+      },
+    })),
+    page,
+    limit,
+    total: Number(total || 0),
+  };
 }
 
+/**
+ * 分页查询会员订单列表（用户端 & 管理端共用）
+ */
 export async function listMembershipOrders({
   userId = null,
   status = null,
@@ -906,12 +754,13 @@ export async function listMembershipOrders({
   if (status) conditions.push(eq(membershipOrders.status, status));
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-  const [rows, [{ count: total }]] = await Promise.all([
+  const [rows, [{ total }]] = await Promise.all([
     db
       .select({
         order: membershipOrders,
         username: users.username,
         userName: users.name,
+        userAvatar: users.avatar,
       })
       .from(membershipOrders)
       .leftJoin(users, eq(membershipOrders.userId, users.id))
@@ -919,37 +768,35 @@ export async function listMembershipOrders({
       .orderBy(desc(membershipOrders.createdAt), desc(membershipOrders.id))
       .limit(limit)
       .offset(offset),
-    db.select({ count: count() }).from(membershipOrders).where(whereClause),
+    db.select({ total: count() }).from(membershipOrders).where(whereClause),
   ]);
 
-  let currencyMap = new Map();
-  if (rows.length > 0 && fastify?.ledger?.getCurrenciesMap) {
-    const codes = rows
-      .map((r) => r.order.settledCurrency)
-      .filter((c) => Boolean(c) && c !== 'CNY' && c !== 'FREE');
-    try {
-      currencyMap = await fastify.ledger.getCurrenciesMap(codes);
-    } catch {
-      currencyMap = new Map();
-    }
-  }
+  const ledgerCodes = rows
+    .filter((r) => r.order.paymentChannel === 'ledger' && r.order.settledCurrency)
+    .map((r) => r.order.settledCurrency);
+  const currencyMap = await loadLedgerCurrencyMetaMap(fastify?.ledger, ledgerCodes);
 
-  const items = rows.map((r) => {
-    const curr = currencyMap.get(r.order.settledCurrency);
-    return {
-      ...r.order,
-      username: r.username || null,
-      userName: r.userName || null,
-      settledCurrencyName:
-        r.order.settledCurrency === 'CNY'
-          ? '人民币'
-          : curr?.name || r.order.settledCurrency,
-      settledCurrencySymbol:
-        r.order.settledCurrency === 'CNY' ? '¥' : curr?.symbol || '',
-      settledCurrencyPrecision:
-        r.order.settledCurrency === 'CNY' ? 2 : (curr?.precision ?? 0),
-    };
-  });
-
-  return { items, total: Number(total), page, limit };
+  return {
+    items: rows.map((r) => {
+      const curr =
+        r.order.paymentChannel === 'ledger' ? currencyMap.get(r.order.settledCurrency) : null;
+      return {
+        ...r.order,
+        currencyName: curr?.name || r.order.settledCurrency,
+        currencySymbol: curr?.symbol || '',
+        currencyPrecision: curr?.precision ?? 0,
+        user: r.order.userId
+          ? {
+              id: r.order.userId,
+              username: r.username,
+              name: r.userName,
+              avatar: r.userAvatar,
+            }
+          : null,
+      };
+    }),
+    page,
+    limit,
+    total: Number(total || 0),
+  };
 }

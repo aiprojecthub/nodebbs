@@ -115,8 +115,12 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
             label: '用户',
             render: (_, row) => (
               <div className="text-sm">
-                <div className="font-medium">{row.userName || row.username || `#${row.userId}`}</div>
-                {row.username && <div className="text-xs text-muted-foreground">@{row.username}</div>}
+                <div className="font-medium">
+                  {row.user?.name || row.user?.username || `#${row.userId}`}
+                </div>
+                {row.user?.username && (
+                  <div className="text-xs text-muted-foreground">@{row.user.username}</div>
+                )}
               </div>
             ),
           },
@@ -155,9 +159,9 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
         }
         return (
           <span className="text-sm font-medium tabular-nums">
-            {formatAmount(val, row.settledCurrencyPrecision ?? 0)}{' '}
+            {formatAmount(val, row.currencyPrecision ?? 0)}{' '}
             <span className="text-xs text-muted-foreground">
-              {row.settledCurrencySymbol || row.settledCurrencyName || row.settledCurrency}
+              {row.currencySymbol || row.currencyName || row.settledCurrency}
             </span>
           </span>
         );
@@ -199,9 +203,7 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
           return null;
         }
 
-        const canRefund =
-          (row.status === 'fulfilled' || row.status === 'needs_manual_review') &&
-          row.paymentChannel !== 'admin_grant';
+        const canRefund = row.status === 'fulfilled' && row.paymentChannel !== 'admin_grant';
 
         if (!canRefund) return null;
 
@@ -250,7 +252,6 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
             <SelectItem value="all">全部状态</SelectItem>
             <SelectItem value="fulfilled">已完成</SelectItem>
             <SelectItem value="pending">待支付</SelectItem>
-            <SelectItem value="needs_manual_review">需人工复核</SelectItem>
             <SelectItem value="cancelled">已取消</SelectItem>
             <SelectItem value="refunded">已退款</SelectItem>
           </SelectContent>
