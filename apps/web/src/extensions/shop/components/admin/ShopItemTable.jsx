@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import UserAvatar from '@/components/user/UserAvatar';
 import { useAuth } from '@/contexts/AuthContext';
 
-import { Edit, Trash2, KeyRound, Gift } from 'lucide-react';
+import { Edit, Trash2, KeyRound, Gift, Eye, EyeOff } from 'lucide-react';
 import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
 import {
   ITEM_TYPES,
@@ -21,7 +21,18 @@ import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
 /**
  * 管理后台商品列表表格
  */
-export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, onManageCodes, onGrant }) {
+export function ShopItemTable({
+  items,
+  loading,
+  pagination,
+  filter,
+  onEdit,
+  onDelete,
+  onToggleActive,
+  togglingItemId = null,
+  onManageCodes,
+  onGrant,
+}) {
   const { user } = useAuth();
   const { currencies } = useLedger();
 
@@ -98,6 +109,13 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
               {row.isGiftable === false && (
                 <Badge variant="outline" className="text-[10px] px-1.5 py-0">
                   不可赠送
+                </Badge>
+              )}
+              {(row.holderCount > 0 || row.orderCount > 0) && (
+                <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-normal">
+                  {row.holderCount > 0 ? `持有 ${row.holderCount}` : ''}
+                  {row.holderCount > 0 && row.orderCount > 0 ? ' · ' : ''}
+                  {row.orderCount > 0 ? `订单 ${row.orderCount}` : ''}
                 </Badge>
               )}
             </div>
@@ -185,11 +203,12 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
         const canAdminGrant =
           (row.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY) === FULFILLMENT_MODES.INSTANT_INVENTORY ||
           row.fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT;
+        const canDelete = row.canDelete !== false;
         const actionItems = [
           ...(isCodePool && onManageCodes
             ? [
                 {
-                  label: '卡密池',
+                  label: '管理卡密池',
                   icon: KeyRound,
                   onClick: () => onManageCodes(row),
                 },
@@ -198,9 +217,20 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
           ...(canAdminGrant && onGrant
             ? [
                 {
-                  label: '发放',
+                  label: '手动发放',
                   icon: Gift,
                   onClick: () => onGrant(row),
+                },
+              ]
+            : []),
+          ...(onToggleActive
+            ? [
+                {
+                  label: row.isActive ? '下架商品' : '上架商品',
+                  icon: row.isActive ? EyeOff : Eye,
+                  onClick: () => onToggleActive(row),
+                  disabled: togglingItemId === row.id,
+                  variant: row.isActive ? 'warning' : 'default',
                 },
               ]
             : []),
@@ -209,14 +239,16 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
             icon: Edit,
             onClick: () => onEdit(row),
           },
+          { separator: true },
           {
-            label: '删除',
+            label: canDelete ? '删除' : '删除（已有发放/订单记录）',
             icon: Trash2,
             onClick: (e) => onDelete(e, row),
+            disabled: !canDelete,
             variant: 'destructive',
           },
         ];
-        return <ActionMenu mode="inline" items={actionItems} />;
+        return <ActionMenu mode="dropdown" items={actionItems} />;
       },
     },
   ];
@@ -227,6 +259,7 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
       data={items}
       loading={loading}
       pagination={pagination}
+      filter={filter}
     />
   );
 }

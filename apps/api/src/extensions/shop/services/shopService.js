@@ -486,12 +486,28 @@ export function parseMetadata(raw) {
 }
 
 /**
+ * 按商品 ID 批量统计关联表行数（零 N+1）
+ */
+async function countByItemIds(table, itemIds, extraCondition = null) {
+  const whereClause = extraCondition
+    ? and(inArray(table.itemId, itemIds), extraCondition)
+    : inArray(table.itemId, itemIds);
+  const rows = await db
+    .select({ itemId: table.itemId, total: count() })
+    .from(table)
+    .where(whereClause)
+    .groupBy(table.itemId);
+  return new Map(rows.map((r) => [r.itemId, Number(r.total || 0)]));
+}
+
+/**
  * 获取商店商品列表
  * @param {Object} options
  * @param {number} options.page - 页码
  * @param {number} options.limit - 每页数量
  * @param {string} [options.type] - 商品类型筛选
- * @param {boolean} [options.includeInactive] - 是否包含下架商品 (管理员用)
+ * @param {boolean|null} [options.isActive=true] - 上架状态筛选（true 仅在售 / false 仅下架 / null 全部）
+ * @param {boolean} [options.includeStats=false] - 是否附带管理端持有/订单统计与 canDelete
  * @param {number} [options.userId] - 当前登录用户 ID（用于查询 ownership 状态）
  * @returns {Promise<Object>}
  */
@@ -502,7 +518,8 @@ export async function getShopItems(options = {}) {
     type = null,
     category = null,
     fulfillmentMode = null,
-    includeInactive = false,
+    isActive = true,
+    includeStats = false,
     userId = null,
     shop = null,
   } = options;
@@ -512,8 +529,8 @@ export async function getShopItems(options = {}) {
     let query = db.select().from(shopItems);
 
     const conditions = [];
-    if (!includeInactive) {
-      conditions.push(eq(shopItems.isActive, true));
+    if (typeof isActive === 'boolean') {
+      conditions.push(eq(shopItems.isActive, isActive));
     }
     if (type) {
       conditions.push(eq(shopItems.type, type));
@@ -641,8 +658,29 @@ export async function getShopItems(options = {}) {
       purchasedMap = new Map(purchasedRecords.map((r) => [r.itemId, Number(r.totalQty || 0)]));
     }
 
+    // 管理端列表并行批量聚合有效持有数与关联记录数，精准计算 canDelete（零 N+1）
+    let holderCountMap = new Map();
+    let userItemTotalMap = new Map();
+    let orderCountMap = new Map();
+    let logCountMap = new Map();
+
+    if (includeStats && items.length > 0) {
+      const itemIds = items.map((i) => i.id);
+      const activeHolderCondition = and(eq(userItems.status, 'active'), notExpiredCondition(now));
+      [holderCountMap, userItemTotalMap, orderCountMap, logCountMap] = await Promise.all([
+        countByItemIds(userItems, itemIds, activeHolderCondition),
+        countByItemIds(userItems, itemIds),
+        countByItemIds(shopOrders, itemIds),
+        countByItemIds(userItemLogs, itemIds),
+      ]);
+    }
+
     const enrichedItems = items.map((item) => {
       const ownedInfo = ownedMap.get(item.id) || null;
+      const holderCount = holderCountMap.get(item.id) || 0;
+      const userItemTotal = userItemTotalMap.get(item.id) || 0;
+      const orderCount = orderCountMap.get(item.id) || 0;
+      const logCount = logCountMap.get(item.id) || 0;
       return {
         ...item,
         stock:
@@ -651,6 +689,13 @@ export async function getShopItems(options = {}) {
             : item.stock,
         fiatPriceFen: getEffectiveFiatPriceFen(item),
         saleStatus: getItemSaleStatus(item, now),
+        ...(includeStats
+          ? {
+              holderCount,
+              orderCount,
+              canDelete: userItemTotal === 0 && orderCount === 0 && logCount === 0,
+            }
+          : {}),
         ...(userId
           ? {
               owned: Boolean(ownedInfo),

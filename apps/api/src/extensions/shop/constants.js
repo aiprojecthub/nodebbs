@@ -31,6 +31,14 @@ export const SHOP_ORDER_STATUSES = {
 
 export const VALID_SHOP_ORDER_STATUSES = Object.values(SHOP_ORDER_STATUSES);
 
+export const SHOP_ITEM_STATUS_FILTERS = {
+  ALL: 'all',
+  ACTIVE: 'active',
+  INACTIVE: 'inactive',
+};
+
+export const VALID_SHOP_ITEM_STATUS_FILTERS = Object.values(SHOP_ITEM_STATUS_FILTERS);
+
 export const SHOP_CATEGORIES = {
   GENERAL: 'general',
   DECORATION: 'decoration',

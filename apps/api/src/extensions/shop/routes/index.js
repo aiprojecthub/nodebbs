@@ -21,6 +21,8 @@ import {
   VALID_FULFILLMENT_MODES,
   VALID_STOCK_MODES,
   VALID_SHOP_ORDER_STATUSES,
+  SHOP_ITEM_STATUS_FILTERS,
+  VALID_SHOP_ITEM_STATUS_FILTERS,
 } from '../constants.js';
 import {
   listItemCodes,
@@ -53,6 +55,7 @@ export default async function shopRoutes(fastify, options) {
           category: { type: 'string' },
           fulfillmentMode: { type: 'string', enum: VALID_FULFILLMENT_MODES },
           includeInactive: { type: 'boolean' },
+          status: { type: 'string', enum: VALID_SHOP_ITEM_STATUS_FILTERS },
         },
       },
     },
@@ -65,10 +68,22 @@ export default async function shopRoutes(fastify, options) {
         category,
         fulfillmentMode,
         includeInactive: includeInactiveParam,
+        status,
       } = request.query;
 
       const canManage = await fastify.permission.can(request, 'dashboard.extensions');
-      const includeInactive = canManage && (includeInactiveParam === true || includeInactiveParam === 'true');
+      const isAdminView =
+        canManage &&
+        (includeInactiveParam === true ||
+          includeInactiveParam === 'true' ||
+          status !== undefined);
+      const isActive = !isAdminView
+        ? true
+        : status === SHOP_ITEM_STATUS_FILTERS.ACTIVE
+          ? true
+          : status === SHOP_ITEM_STATUS_FILTERS.INACTIVE
+            ? false
+            : null;
 
       // 传递当前用户 ID 用于查询持有量与累计限购状态
       const userId = request.user?.id || null;
@@ -78,7 +93,8 @@ export default async function shopRoutes(fastify, options) {
         type,
         category,
         fulfillmentMode,
-        includeInactive,
+        isActive,
+        includeStats: isAdminView,
         userId,
         shop: fastify.shop,
       });

@@ -9,6 +9,7 @@ import { ShoppingCart, Plus, ReceiptText } from 'lucide-react';
 import { shopApi } from '@/lib/api';
 import { toast } from 'sonner';
 import { useShopItems } from '@/extensions/shop/hooks/useShopItems';
+import { ITEM_STATUS_FILTERS } from '@/extensions/shop/utils/itemTypes';
 import { ShopItemTable } from '@/extensions/shop/components/admin/ShopItemTable';
 import { ShopItemFormDialog } from '@/extensions/shop/components/admin/ShopItemFormDialog';
 import { ShopCodePoolDialog } from '@/extensions/shop/components/admin/ShopCodePoolDialog';
@@ -25,10 +26,17 @@ export default function AdminShopPage() {
   const [codePoolItem, setCodePoolItem] = useState(null);
   const [grantItem, setGrantItem] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [togglingItemId, setTogglingItemId] = useState(null);
+  const [statusFilter, setStatusFilter] = useState(ITEM_STATUS_FILTERS.ALL);
   const [page, setPage] = useState(1);
   const limit = 20;
 
-  const { items, total, loading, refetch } = useShopItems({ page, limit, isAdmin: true });
+  const { items, total, loading, refetch } = useShopItems({
+    status: statusFilter,
+    page,
+    limit,
+    isAdmin: true,
+  });
 
   const openCreateDialog = () => {
     setSelectedItem(null);
@@ -69,19 +77,25 @@ export default function AdminShopPage() {
     }
   };
 
+  const handleToggleActive = async (item) => {
+    setTogglingItemId(item.id);
+    try {
+      await shopApi.admin.updateItem(item.id, { isActive: !item.isActive });
+      toast.success(item.isActive ? `「${item.name}」已下架（老用户仍可正常持有与佩戴）` : `「${item.name}」已重新上架`);
+      refetch();
+    } catch (err) {
+      console.error('切换商品上下架状态失败:', err);
+      toast.error(err.message || '状态更新失败');
+    } finally {
+      setTogglingItemId(null);
+    }
+  };
+
   const handleDeleteClick = async (e, item) => {
     const confirmed = await confirm(e, {
-      title: '确认删除',
-      description: (
-        <>
-          确定要删除商品 "{item.name}" 吗？
-          <br />
-          <span className="text-destructive font-medium">
-            注意：如果已有用户购买该商品，将无法删除，建议下架而不是删除。
-          </span>
-        </>
-      ),
-      confirmText: '删除',
+      title: '确认删除商品',
+      description: `确定要永久删除「${item.name}」吗？该商品暂无任何用户持有或订单记录，删除后不可恢复。`,
+      confirmText: '确认删除',
       variant: 'destructive',
     });
 
@@ -135,8 +149,22 @@ export default function AdminShopPage() {
               limit,
               onPageChange: setPage,
             }}
+            filter={{
+              value: statusFilter,
+              onChange: (val) => {
+                setStatusFilter(val);
+                setPage(1);
+              },
+              options: [
+                { value: ITEM_STATUS_FILTERS.ALL, label: '全部状态' },
+                { value: ITEM_STATUS_FILTERS.ACTIVE, label: '在售中' },
+                { value: ITEM_STATUS_FILTERS.INACTIVE, label: '已下架' },
+              ],
+            }}
             onEdit={openEditDialog}
             onDelete={handleDeleteClick}
+            onToggleActive={handleToggleActive}
+            togglingItemId={togglingItemId}
             onManageCodes={(item) => setCodePoolItem(item)}
             onGrant={(item) => setGrantItem(item)}
           />

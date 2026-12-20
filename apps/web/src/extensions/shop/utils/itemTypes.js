@@ -20,6 +20,12 @@ export const STOCK_MODES = {
   UNLIMITED: 'unlimited',
 };
 
+export const ITEM_STATUS_FILTERS = {
+  ALL: 'all',
+  ACTIVE: 'active',
+  INACTIVE: 'inactive',
+};
+
 export const ITEM_CATEGORIES = {
   GENERAL: 'general',
   DECORATION: 'decoration',
