@@ -58,10 +58,11 @@ export default function AdminMembershipPage() {
     } catch {
       // 忽略权限不足或网络错误
     }
-    if (ledgerService?.api?.admin?.getCurrencies) {
+    if (ledgerService?.api?.getCurrencies) {
       try {
-        const currRes = await ledgerService.api.admin.getCurrencies();
-        setCurrencies((currRes?.items || currRes || []).filter((c) => c.isActive !== false));
+        const currRes = await ledgerService.api.getCurrencies();
+        const list = Array.isArray(currRes) ? currRes : currRes?.items || [];
+        setCurrencies(list);
       } catch {
         // 忽略
       }

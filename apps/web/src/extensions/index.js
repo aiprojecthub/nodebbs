@@ -217,6 +217,7 @@ const ALL_WEB_EXTENSIONS = new Map(
           href: '/profile/membership',
           icon: 'Crown',
           label: '会员中心',
+          requiredCapability: 'membership',
           order: 5,
         },
       ],

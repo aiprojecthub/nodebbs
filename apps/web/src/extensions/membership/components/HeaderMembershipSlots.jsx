@@ -26,7 +26,7 @@ export function HeaderMembershipSubtitle({ user }) {
         <span
           className={cn(
             'font-normal',
-            expiry.expiringSoon ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'
+            expiry.expiringSoon ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground',
           )}
         >
           · {expiry.label}
@@ -37,9 +37,11 @@ export function HeaderMembershipSubtitle({ user }) {
 }
 
 /**
- * Header 用户下拉菜单入口插槽（去除重复的等级徽章，仅提供清爽的会员中心直达项）
+ * Header 用户下拉菜单入口插槽（可见性由组合根 client.js 统一注入）
  */
-export function HeaderMembershipMenuItem() {
+export function HeaderMembershipMenuItem({ visible = false }) {
+  if (!visible) return null;
+
   return (
     <DropdownMenuItem asChild>
       <Link href="/profile/membership" className="cursor-pointer flex items-center gap-2">

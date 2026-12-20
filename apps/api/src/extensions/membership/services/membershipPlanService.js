@@ -15,66 +15,86 @@ import {
   clearUserPermissionCaches,
 } from './membershipStateService.js';
 
+const PUBLIC_PLANS_CACHE_KEY = 'membership:public_plans';
+const PUBLIC_PLANS_CACHE_TTL = 300;
+
+async function invalidatePublicPlansCache(fastify) {
+  if (fastify?.cache?.invalidate) {
+    await fastify.cache.invalidate(PUBLIC_PLANS_CACHE_KEY).catch(() => {});
+  }
+}
+
 /**
  * 查询会员等级与周期定价列表（按需通过 fastify.ledger 补齐币种展示元数据，不强依赖 ledger）
  */
 export async function listPlans({ includeInactive = false, fastify = null } = {}) {
-  const planRows = await db
-    .select({
-      plan: membershipPlans,
-      roleName: roles.name,
-      roleSlug: roles.slug,
-      roleColor: roles.color,
-    })
-    .from(membershipPlans)
-    .leftJoin(roles, eq(membershipPlans.roleId, roles.id))
-    .where(includeInactive ? undefined : eq(membershipPlans.isActive, true))
-    .orderBy(asc(membershipPlans.displayOrder), asc(membershipPlans.tierLevel), asc(membershipPlans.id));
+  const compute = async () => {
+    const planRows = await db
+      .select({
+        plan: membershipPlans,
+        roleName: roles.name,
+        roleSlug: roles.slug,
+        roleColor: roles.color,
+      })
+      .from(membershipPlans)
+      .leftJoin(roles, eq(membershipPlans.roleId, roles.id))
+      .where(includeInactive ? undefined : eq(membershipPlans.isActive, true))
+      .orderBy(asc(membershipPlans.displayOrder), asc(membershipPlans.tierLevel), asc(membershipPlans.id));
 
-  const planIds = planRows.map((r) => r.plan.id);
-  const skuRows =
-    planIds.length > 0
-      ? await db
-          .select()
-          .from(membershipSkus)
-          .where(
-            includeInactive
-              ? inArray(membershipSkus.planId, planIds)
-              : and(inArray(membershipSkus.planId, planIds), eq(membershipSkus.isActive, true))
-          )
-          .orderBy(asc(membershipSkus.displayOrder), asc(membershipSkus.id))
-      : [];
+    const planIds = planRows.map((r) => r.plan.id);
+    const skuRows =
+      planIds.length > 0
+        ? await db
+            .select()
+            .from(membershipSkus)
+            .where(
+              includeInactive
+                ? inArray(membershipSkus.planId, planIds)
+                : and(inArray(membershipSkus.planId, planIds), eq(membershipSkus.isActive, true))
+            )
+            .orderBy(asc(membershipSkus.displayOrder), asc(membershipSkus.id))
+        : [];
 
-  let currencyMap = new Map();
-  if (skuRows.length > 0 && fastify?.ledger?.getCurrenciesMap) {
-    const codes = skuRows.map((s) => s.currencyCode).filter(Boolean);
-    try {
-      currencyMap = await fastify.ledger.getCurrenciesMap(codes);
-    } catch {
-      currencyMap = new Map();
+    let currencyMap = new Map();
+    if (skuRows.length > 0 && fastify?.ledger?.getCurrenciesMap) {
+      const codes = skuRows.map((s) => s.currencyCode).filter(Boolean);
+      try {
+        currencyMap = await fastify.ledger.getCurrenciesMap(codes);
+      } catch {
+        currencyMap = new Map();
+      }
     }
-  }
 
-  const skusByPlan = new Map();
-  for (const sku of skuRows) {
-    const curr = currencyMap.get(sku.currencyCode);
-    const enrichedSku = {
-      ...sku,
-      currencyName: curr?.name || sku.currencyCode,
-      currencySymbol: curr?.symbol || '',
-      currencyPrecision: curr?.precision ?? 0,
-    };
-    if (!skusByPlan.has(sku.planId)) skusByPlan.set(sku.planId, []);
-    skusByPlan.get(sku.planId).push(enrichedSku);
-  }
+    const skusByPlan = new Map();
+    for (const sku of skuRows) {
+      const curr = currencyMap.get(sku.currencyCode);
+      const enrichedSku = {
+        ...sku,
+        currencyName: curr?.name || sku.currencyCode,
+        currencySymbol: curr?.symbol || '',
+        currencyPrecision: curr?.precision ?? 0,
+      };
+      if (!skusByPlan.has(sku.planId)) skusByPlan.set(sku.planId, []);
+      skusByPlan.get(sku.planId).push(enrichedSku);
+    }
 
-  return planRows.map((r) => ({
-    ...r.plan,
-    roleName: r.roleName || null,
-    roleSlug: r.roleSlug || null,
-    roleColor: r.roleColor || null,
-    skus: skusByPlan.get(r.plan.id) || [],
-  }));
+    return planRows.map((r) => ({
+      ...r.plan,
+      roleName: r.roleName || null,
+      roleSlug: r.roleSlug || null,
+      roleColor: r.roleColor || null,
+      skus: skusByPlan.get(r.plan.id) || [],
+    }));
+  };
+
+  if (!includeInactive && fastify?.cache?.remember) {
+    return await fastify.cache.remember(
+      PUBLIC_PLANS_CACHE_KEY,
+      PUBLIC_PLANS_CACHE_TTL,
+      compute,
+    );
+  }
+  return await compute();
 }
 
 /**
@@ -226,6 +246,7 @@ export async function createPlan(fastify, data) {
   if (roleCreated && fastify?.permission?.invalidateRolesDisplayCache) {
     fastify.permission.invalidateRolesDisplayCache().catch(() => {});
   }
+  await invalidatePublicPlansCache(fastify);
 
   return plan;
 }
@@ -323,12 +344,13 @@ export async function updatePlan(fastify, planId, data) {
   if (affectedUserIds.length > 0 && afterCommit.length === 0) {
     clearUserPermissionCaches(fastify, affectedUserIds);
   }
+  await invalidatePublicPlansCache(fastify);
 
   return updated;
 }
 
-export async function deletePlan(planId) {
-  return await db.transaction(async (tx) => {
+export async function deletePlan(planId, fastify = null) {
+  const result = await db.transaction(async (tx) => {
     const [[{ count: memberCount }], [{ count: orderCount }]] = await Promise.all([
       tx.select({ count: count() }).from(userMemberships).where(eq(userMemberships.planId, planId)),
       tx.select({ count: count() }).from(membershipOrders).where(eq(membershipOrders.planId, planId)),
@@ -348,6 +370,8 @@ export async function deletePlan(planId) {
     if (deleted.length === 0) throw memberErr('会员等级不存在', 404);
     return { message: '删除成功' };
   });
+  await invalidatePublicPlansCache(fastify);
+  return result;
 }
 
 async function sanitizeSkuData(data, existing = null, fastify = null) {
@@ -454,6 +478,7 @@ export async function createSku(planId, data, fastify = null) {
       displayOrder: sanitized.displayOrder ?? 0,
     })
     .returning();
+  await invalidatePublicPlansCache(fastify);
   return created;
 }
 
@@ -471,14 +496,16 @@ export async function updateSku(skuId, data, fastify = null) {
     .set(patch)
     .where(eq(membershipSkus.id, skuId))
     .returning();
+  await invalidatePublicPlansCache(fastify);
   return updated;
 }
 
-export async function deleteSku(skuId) {
+export async function deleteSku(skuId, fastify = null) {
   const deleted = await db
     .delete(membershipSkus)
     .where(eq(membershipSkus.id, skuId))
     .returning({ id: membershipSkus.id });
   if (deleted.length === 0) throw memberErr('周期规格不存在', 404);
+  await invalidatePublicPlansCache(fastify);
   return { message: '删除成功' };
 }

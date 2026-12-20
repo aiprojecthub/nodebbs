@@ -23,9 +23,11 @@ import {
   Wallet,
   Crown,
 } from 'lucide-react';
+import { useAuth } from '@/contexts/AuthContext';
 import { useLedger, useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
 import { useProfileCapabilities } from '@/extensions/ProfileCapabilitiesContext';
 import { extensionRegistry } from '@/extensions';
+import { clientExtensionRegistry } from '@/extensions/client';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
@@ -43,11 +45,17 @@ const PROFILE_EXT_ICON_MAP = {
   Crown,
 };
 
+const useFallbackFalse = () => false;
+
 export default function ProfileSidebar() {
   const pathname = usePathname();
+  const { user } = useAuth();
   const { isWalletEnabled } = useLedger();
   const profileCapabilities = useProfileCapabilities();
   const currencyName = useDefaultCurrencyName();
+  const membershipService = clientExtensionRegistry.getService('membership');
+  const useMembershipEntryVisible = membershipService?.useEntryVisible || useFallbackFalse;
+  const canShowMembership = useMembershipEntryVisible(user);
   const [openMenus, setOpenMenus] = useState({
     'content': true,
     'messages': true,
@@ -66,13 +74,17 @@ export default function ProfileSidebar() {
   const extProfileNavByGroup = useMemo(() => {
     const grouped = {};
     const hasPaymentEnabled = extensionRegistry.has('payment');
+    const runtimeCapabilities = {
+      ...profileCapabilities,
+      membership: canShowMembership,
+    };
     const items = extensionRegistry
       .getNavItems('profileNav')
       .filter(
         (item) =>
           (!item.requiresWallet || isWalletEnabled) &&
           (!item.requiresWalletOrPayment || isWalletEnabled || hasPaymentEnabled) &&
-          (!item.requiredCapability || Boolean(profileCapabilities[item.requiredCapability])),
+          (!item.requiredCapability || Boolean(runtimeCapabilities[item.requiredCapability])),
       );
 
     for (const item of items) {
@@ -93,7 +105,7 @@ export default function ProfileSidebar() {
       }));
     }
     return mapped;
-  }, [isWalletEnabled, profileCapabilities, currencyName]);
+  }, [isWalletEnabled, profileCapabilities, canShowMembership, currencyName]);
 
   const rewardsShopChildren = extProfileNavByGroup['rewards-shop'] || [];
   const messageExtChildren = extProfileNavByGroup.messages || [];

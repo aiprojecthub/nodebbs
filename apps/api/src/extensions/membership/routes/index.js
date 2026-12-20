@@ -268,7 +268,7 @@ export default async function membershipRoutes(fastify) {
       params: PLAN_ID_PARAMS,
     },
   }, async (request) => {
-    const res = await deletePlan(request.params.planId);
+    const res = await deletePlan(request.params.planId, fastify);
     recordOplog(fastify, request, {
       action: OPLOG_ACTIONS.MEMBERSHIP_PLAN_UPDATE,
       targetType: OPLOG_TARGET_TYPES.SETTING,
@@ -340,7 +340,7 @@ export default async function membershipRoutes(fastify) {
       params: SKU_ID_PARAMS,
     },
   }, async (request) => {
-    const res = await deleteSku(request.params.skuId);
+    const res = await deleteSku(request.params.skuId, fastify);
     recordOplog(fastify, request, {
       action: OPLOG_ACTIONS.MEMBERSHIP_PLAN_UPDATE,
       targetType: OPLOG_TARGET_TYPES.SETTING,

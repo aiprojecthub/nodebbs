@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
 import { FormDialog } from '@/components/common/FormDialog';
 import { Input } from '@/components/ui/input';
@@ -60,9 +60,29 @@ export function MembershipSkuDialog({
   const [saving, setSaving] = useState(false);
 
   const isEdit = Boolean(editingSku);
+  const activeCurrencies = useMemo(
+    () => currencies.filter((c) => c.isActive !== false),
+    [currencies],
+  );
+  const selectableCurrencies = useMemo(() => {
+    if (!editingSku?.currencyCode) return activeCurrencies;
+    if (activeCurrencies.some((c) => c.code === editingSku.currencyCode)) {
+      return activeCurrencies;
+    }
+    const disabledCurr = currencies.find((c) => c.code === editingSku.currencyCode);
+    const fallbackItem = disabledCurr || {
+      code: editingSku.currencyCode,
+      name: editingSku.currencyName || editingSku.currencyCode,
+      symbol: editingSku.currencySymbol || '',
+      precision: editingSku.currencyPrecision ?? 0,
+      isActive: false,
+    };
+    return [...activeCurrencies, fallbackItem];
+  }, [activeCurrencies, currencies, editingSku]);
+
   const getPrecision = (code) => {
     const found = currencies.find((c) => c.code === code);
-    return found?.precision ?? 0;
+    return found?.precision ?? (editingSku?.currencyCode === code ? editingSku.currencyPrecision ?? 0 : 0);
   };
 
   useEffect(() => {
@@ -103,7 +123,7 @@ export function MembershipSkuDialog({
         durationDays: '30',
         payMode: hasLedger ? 'ledger' : 'fiat',
         priceInput: '100',
-        currencyCode: currencies[0]?.code || defaultCurrencyCode,
+        currencyCode: activeCurrencies[0]?.code || defaultCurrencyCode,
         fiatYuanInput: hasPayment ? '19.90' : '',
         originalFiatYuanInput: '',
         isActive: true,
@@ -294,10 +314,11 @@ export function MembershipSkuDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {currencies.length > 0 ? (
-                    currencies.map((c) => (
+                  {selectableCurrencies.length > 0 ? (
+                    selectableCurrencies.map((c) => (
                       <SelectItem key={c.code} value={c.code}>
                         {c.symbol} {c.name}
+                        {c.isActive === false ? '（已停用）' : ''}
                       </SelectItem>
                     ))
                   ) : (
