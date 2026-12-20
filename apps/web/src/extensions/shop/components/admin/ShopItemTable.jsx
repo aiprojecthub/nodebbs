@@ -1,23 +1,28 @@
 import { DataTable } from '@/components/common/DataTable';
 import { ActionMenu } from '@/components/common/ActionMenu';
 import { Badge } from '@/components/ui/badge';
+import UserAvatar from '@/components/user/UserAvatar';
+import { useAuth } from '@/contexts/AuthContext';
 
-import { Edit, Trash2, KeyRound } from 'lucide-react';
-import { ItemTypeIcon } from '../shared/ItemTypeIcon';
+import { Edit, Trash2, KeyRound, Gift } from 'lucide-react';
+import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
 import {
+  ITEM_TYPES,
   getItemTypeLabel,
   getFulfillmentModeLabel,
   resolveItemFiatPriceFen,
+  itemSupportsDuration,
   FULFILLMENT_MODES,
   STOCK_MODES,
-} from '../../utils/itemTypes';
-import { useLedger } from '../../../ledger/contexts/LedgerContext';
-import { formatCurrencyAmount } from '../../../ledger/utils/formatters';
+} from '@/extensions/shop/utils/itemTypes';
+import { useLedger } from '@/extensions/ledger/contexts/LedgerContext';
+import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
 
 /**
  * 管理后台商品列表表格
  */
-export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, onManageCodes }) {
+export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, onManageCodes, onGrant }) {
+  const { user } = useAuth();
   const { currencies } = useLedger();
 
   const getCurrency = (code) => currencies.find((c) => c.code === code);
@@ -54,7 +59,16 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
       key: 'name',
       render: (value, row) => (
         <div className="flex items-center gap-3">
-          {row.imageUrl && (
+          {row.type === ITEM_TYPES.AVATAR_FRAME ? (
+            <div className="w-12 h-12 shrink-0 flex items-center justify-center rounded bg-muted/20">
+              <UserAvatar
+                url={user?.avatar}
+                name={user?.name || user?.username || row.name}
+                size="md"
+                frameMetadata={row.metadata}
+              />
+            </div>
+          ) : row.imageUrl ? (
             <div className="relative w-12 h-12 shrink-0 rounded bg-muted/30 overflow-hidden">
               <img
                 src={row.imageUrl}
@@ -62,7 +76,7 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
                 className="object-contain w-full h-full"
               />
             </div>
-          )}
+          ) : null}
           <div className="min-w-0">
             <div className="font-medium truncate max-w-52">{row.name}</div>
             {row.description && (
@@ -71,6 +85,11 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
               </div>
             )}
             <div className="flex flex-wrap gap-1 mt-1">
+              {itemSupportsDuration(row.type) && (
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                  {row.durationDays ? `${row.durationDays}天` : '永久'}
+                </Badge>
+              )}
               {row.maxPurchasePerUser && (
                 <Badge variant="outline" className="text-[10px] px-1.5 py-0">
                   限购 {row.maxPurchasePerUser}
@@ -163,6 +182,9 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
         const isCodePool =
           row.stockMode === STOCK_MODES.CODE_POOL ||
           row.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
+        const canAdminGrant =
+          (row.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY) === FULFILLMENT_MODES.INSTANT_INVENTORY ||
+          row.fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT;
         const actionItems = [
           ...(isCodePool && onManageCodes
             ? [
@@ -170,6 +192,15 @@ export function ShopItemTable({ items, loading, pagination, onEdit, onDelete, on
                   label: '卡密池',
                   icon: KeyRound,
                   onClick: () => onManageCodes(row),
+                },
+              ]
+            : []),
+          ...(canAdminGrant && onGrant
+            ? [
+                {
+                  label: '发放',
+                  icon: Gift,
+                  onClick: () => onGrant(row),
                 },
               ]
             : []),

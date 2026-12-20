@@ -15,6 +15,7 @@ import {
   getShopOrders,
   shipOrder,
   confirmOrderReceipt,
+  adminGrantShopItem,
 } from '../services/shopService.js';
 import {
   VALID_FULFILLMENT_MODES,
@@ -79,6 +80,7 @@ export default async function shopRoutes(fastify, options) {
         fulfillmentMode,
         includeInactive,
         userId,
+        shop: fastify.shop,
       });
       return result;
     } catch (error) {
@@ -139,6 +141,7 @@ export default async function shopRoutes(fastify, options) {
           stock: { type: ['integer', 'string', 'null'] },
           maxOwn: { type: ['integer', 'string', 'null'] },
           maxPurchasePerUser: { type: ['integer', 'string', 'null'] },
+          durationDays: { type: ['integer', 'string', 'null'] },
           isGiftable: { type: 'boolean' },
           saleStartAt: { type: ['string', 'null'] },
           saleEndAt: { type: ['string', 'null'] },
@@ -152,7 +155,7 @@ export default async function shopRoutes(fastify, options) {
     },
   }, async (request, reply) => {
     try {
-      const item = await createShopItem(request.body);
+      const item = await createShopItem(request.body, { shop: fastify.shop });
       return item;
     } catch (error) {
       if (error.statusCode) {
@@ -194,6 +197,7 @@ export default async function shopRoutes(fastify, options) {
           stock: { type: ['integer', 'string', 'null'] },
           maxOwn: { type: ['integer', 'string', 'null'] },
           maxPurchasePerUser: { type: ['integer', 'string', 'null'] },
+          durationDays: { type: ['integer', 'string', 'null'] },
           isGiftable: { type: 'boolean' },
           saleStartAt: { type: ['string', 'null'] },
           saleEndAt: { type: ['string', 'null'] },
@@ -208,7 +212,7 @@ export default async function shopRoutes(fastify, options) {
   }, async (request, reply) => {
     try {
       const { itemId } = request.params;
-      const item = await updateShopItem(itemId, request.body);
+      const item = await updateShopItem(itemId, request.body, { shop: fastify.shop });
       return item;
     } catch (error) {
       if (error.statusCode) {
@@ -535,6 +539,53 @@ export default async function shopRoutes(fastify, options) {
     } catch (error) {
       fastify.log.error(error, '[商城] 获取订单列表失败');
       return reply.code(500).send({ error: '查询失败' });
+    }
+  });
+
+  // 管理员手动发放物品给指定用户（支持下架/非卖品头像框、勋章及背包道具）
+  fastify.post('/admin/items/:itemId/grant', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['shop', 'admin'],
+      description: '管理员手动发放商城物品给指定用户（支持非卖品与自定义有效天数）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['itemId'],
+        properties: {
+          itemId: { type: 'integer' },
+        },
+      },
+      body: {
+        type: 'object',
+        required: ['userId'],
+        properties: {
+          userId: { type: 'integer' },
+          durationDays: { type: ['integer', 'string', 'null'] },
+          quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
+          reason: { type: 'string', maxLength: 200 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    try {
+      const { itemId } = request.params;
+      const { userId, durationDays, quantity = 1, reason = '' } = request.body;
+      return await adminGrantShopItem({
+        operatorUserId: request.user.id,
+        userId,
+        itemId,
+        durationDays,
+        quantity,
+        reason,
+        shop: fastify.shop,
+      });
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+      }
+      fastify.log.error(error, '[商城管理] 手动发放商品失败');
+      return reply.code(500).send({ error: '发放失败' });
     }
   });
 

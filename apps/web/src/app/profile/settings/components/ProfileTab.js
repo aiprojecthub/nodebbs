@@ -22,6 +22,7 @@ import { UsernameChangeDialog } from './UsernameChangeDialog';
 import { AvatarUpload } from './AvatarUpload';
 import { LinkedAccountsCard } from './LinkedAccountsCard';
 import { usePermission } from '@/hooks/usePermission';
+import { ExtensionSlot } from '@/extensions/ExtensionSlot';
 
 /**
  * 个人资料 Tab
@@ -67,21 +68,29 @@ export function ProfileTab({ onGoToSecurity }) {
           </div>
           <div className='p-4 sm:p-6 space-y-6'>
             {/* 头像 */}
-            <div className='flex flex-col sm:flex-row sm:items-center gap-4'>
-              <UserAvatar url={formData.avatar} name={user.name || user.username} size="xl" />
-              {canUploadAvatar ? (
-                <div className='flex-1 min-w-0'>
-                  <Label className='text-sm font-medium text-card-foreground block mb-2'>
-                    头像
-                  </Label>
-                  <AvatarUpload
-                    onUpload={updateAvatar}
-                  />
-                  {pending?.avatar && (
-                    <p className='text-xs text-amber-600 dark:text-amber-400 mt-1'>头像审核中，通过后生效</p>
-                  )}
-                </div>
-              ) : null}
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <UserAvatar
+                url={formData.avatar}
+                name={user.name || user.username}
+                size="xl"
+                frameMetadata={user.avatarFrame?.itemMetadata}
+              />
+              <div className="flex-1 min-w-0">
+                {canUploadAvatar ? (
+                  <>
+                    <Label className="text-sm font-medium text-card-foreground block mb-2">
+                      头像
+                    </Label>
+                    <AvatarUpload
+                      onUpload={updateAvatar}
+                    />
+                    {pending?.avatar && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">头像审核中，通过后生效</p>
+                    )}
+                  </>
+                ) : null}
+                <ExtensionSlot name="profile.avatar.actions" />
+              </div>
             </div>
 
             {/* 用户名 */}

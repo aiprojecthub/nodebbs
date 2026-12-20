@@ -12,6 +12,7 @@ import { useShopItems } from '@/extensions/shop/hooks/useShopItems';
 import { ShopItemTable } from '@/extensions/shop/components/admin/ShopItemTable';
 import { ShopItemFormDialog } from '@/extensions/shop/components/admin/ShopItemFormDialog';
 import { ShopCodePoolDialog } from '@/extensions/shop/components/admin/ShopCodePoolDialog';
+import { ShopGrantDialog } from '@/extensions/shop/components/admin/ShopGrantDialog';
 import { ShopOrdersTable } from '@/extensions/shop/components/shared/ShopOrdersTable';
 import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
 
@@ -22,6 +23,7 @@ export default function AdminShopPage() {
   const [dialogMode, setDialogMode] = useState('create'); // 'create' or 'edit'
   const [selectedItem, setSelectedItem] = useState(null);
   const [codePoolItem, setCodePoolItem] = useState(null);
+  const [grantItem, setGrantItem] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [page, setPage] = useState(1);
   const limit = 20;
@@ -98,29 +100,30 @@ export default function AdminShopPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title='商城管理'
+        title="商城管理"
         description={`管理${currencyName}商城的商品与订单记录`}
-        actions={
-          activeTab === 'items' ? (
-            <Button onClick={openCreateDialog}>
-              <Plus className="h-4 w-4" />
-              新建商品
-            </Button>
-          ) : null
-        }
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList>
-          <TabsTrigger value="items" className="gap-1.5">
-            <ShoppingCart className="h-4 w-4" />
-            商品管理
-          </TabsTrigger>
-          <TabsTrigger value="orders" className="gap-1.5">
-            <ReceiptText className="h-4 w-4" />
-            订单记录
-          </TabsTrigger>
-        </TabsList>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="items" className="gap-1.5">
+              <ShoppingCart className="h-4 w-4" />
+              商品管理
+            </TabsTrigger>
+            <TabsTrigger value="orders" className="gap-1.5">
+              <ReceiptText className="h-4 w-4" />
+              订单记录
+            </TabsTrigger>
+          </TabsList>
+
+          {activeTab === 'items' && (
+            <Button size="sm" onClick={openCreateDialog}>
+              <Plus className="h-4 w-4" />
+              新建商品
+            </Button>
+          )}
+        </div>
 
         <TabsContent value="items" className="mt-4">
           <ShopItemTable
@@ -135,6 +138,7 @@ export default function AdminShopPage() {
             onEdit={openEditDialog}
             onDelete={handleDeleteClick}
             onManageCodes={(item) => setCodePoolItem(item)}
+            onGrant={(item) => setGrantItem(item)}
           />
         </TabsContent>
 
@@ -159,6 +163,14 @@ export default function AdminShopPage() {
         onOpenChange={(open) => !open && setCodePoolItem(null)}
         item={codePoolItem}
         onChanged={refetch}
+      />
+
+      {/* Admin Grant Item Dialog */}
+      <ShopGrantDialog
+        open={!!grantItem}
+        onOpenChange={(open) => !open && setGrantItem(null)}
+        item={grantItem}
+        onGranted={refetch}
       />
     </div>
   );

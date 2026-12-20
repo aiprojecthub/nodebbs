@@ -75,16 +75,33 @@ export function listBadgeMetrics() {
   ];
 }
 
+const SECONDS_PER_DAY = 86400;
+
 /**
- * 检查用户是否已拥有指定有效（未过期）勋章
+ * 根据 ID 获取单枚勋章定义
+ * @param {number} badgeId
+ * @param {object} [tx=db]
+ * @returns {Promise<object|null>}
+ */
+export async function getBadgeById(badgeId, tx = db) {
+  const [badge] = await tx
+    .select()
+    .from(badges)
+    .where(eq(badges.id, badgeId))
+    .limit(1);
+  return badge || null;
+}
+
+/**
+ * 查询用户对某枚勋章的有效持有态（含是否永久与到期时间）
  * @param {number} userId
  * @param {number} badgeId
  * @param {object} [tx=db]
- * @returns {Promise<boolean>}
+ * @returns {Promise<{ owned: boolean, isPermanent: boolean, expiresAt: Date|null }>}
  */
-export async function hasUserBadge(userId, badgeId, tx = db) {
+export async function getUserBadgeOwnership(userId, badgeId, tx = db) {
   const [existing] = await tx
-    .select({ id: userBadges.id })
+    .select({ id: userBadges.id, expiresAt: userBadges.expiresAt })
     .from(userBadges)
     .where(
       and(
@@ -94,26 +111,86 @@ export async function hasUserBadge(userId, badgeId, tx = db) {
       )
     )
     .limit(1);
-  return !!existing;
+  if (!existing) {
+    return { owned: false, isPermanent: false, expiresAt: null };
+  }
+  return {
+    owned: true,
+    isPermanent: existing.expiresAt === null,
+    expiresAt: existing.expiresAt || null,
+  };
 }
 
 /**
- * 授予用户徽章（基于唯一索引 ON CONFLICT DO NOTHING 保证并发幂等，支持外部事务透传、原因与过期时间）
- * 若用户曾拥有但已过期，则自动续期/重新激活并视为新获得。
+ * 批量查询用户对一组勋章的有效持有态
+ * @param {number} userId
+ * @param {number[]} badgeIds
+ * @param {object} [tx=db]
+ * @returns {Promise<Map<number, { owned: boolean, isPermanent: boolean, expiresAt: Date|null }>>}
+ */
+export async function getUserOwnedBadgesMap(userId, badgeIds, tx = db) {
+  const result = new Map();
+  if (!userId || !Array.isArray(badgeIds) || badgeIds.length === 0) return result;
+  const rows = await tx
+    .select({ badgeId: userBadges.badgeId, expiresAt: userBadges.expiresAt })
+    .from(userBadges)
+    .where(
+      and(
+        eq(userBadges.userId, userId),
+        inArray(userBadges.badgeId, badgeIds),
+        notExpiredBadgeCondition()
+      )
+    );
+  for (const row of rows) {
+    result.set(row.badgeId, {
+      owned: true,
+      isPermanent: row.expiresAt === null,
+      expiresAt: row.expiresAt || null,
+    });
+  }
+  return result;
+}
+
+/**
+ * 检查用户是否已拥有指定有效（未过期）勋章
+ * @param {number} userId
+ * @param {number} badgeId
+ * @param {object} [tx=db]
+ * @returns {Promise<boolean>}
+ */
+export async function hasUserBadge(userId, badgeId, tx = db) {
+  const ownership = await getUserBadgeOwnership(userId, badgeId, tx);
+  return ownership.owned;
+}
+
+/**
+ * 授予用户徽章（基于唯一索引 ON CONFLICT DO NOTHING 保证并发幂等，支持外部事务透传、原因与过期时间/有效天数叠加）
+ * 若用户曾拥有但已过期，则自动重新激活；若用户正持有有限期徽章，则顺延天数或升级为永久。
  * @param {number} userId - 用户 ID
  * @param {number} badgeId - 徽章 ID
  * @param {string} [source='system'] - 徽章来源
- * @param {{ tx?: object, reason?: string|null, expiresAt?: Date|string|null, cache?: object }} [options]
- * @returns {Promise<object>} 徽章记录及 isNew 标记
+ * @param {{ tx?: object, reason?: string|null, expiresAt?: Date|string|null, durationDays?: number|null, cache?: object }} [options]
+ * @returns {Promise<object>} 徽章记录及 isNew / previousExpiresAt 标记
  */
 export async function grantBadge(
   userId,
   badgeId,
   source = 'system',
-  { tx = db, reason = null, expiresAt = null, cache = null } = {}
+  { tx = db, reason = null, expiresAt = null, durationDays = undefined, cache = null } = {}
 ) {
   const now = new Date();
-  const parsedExpiresAt = expiresAt ? new Date(expiresAt) : null;
+  const normalizedDays =
+    durationDays !== undefined && durationDays !== null
+      ? Math.max(1, Math.floor(Number(durationDays)))
+      : durationDays;
+  const parsedExpiresAt =
+    normalizedDays && normalizedDays > 0
+      ? new Date(now.getTime() + normalizedDays * SECONDS_PER_DAY * 1000)
+      : normalizedDays === null
+        ? null
+        : expiresAt
+          ? new Date(expiresAt)
+          : null;
 
   const inserted = await tx
     .insert(userBadges)
@@ -132,17 +209,22 @@ export async function grantBadge(
 
   if (inserted.length > 0) {
     await invalidateBadgeEffectsCache(cache, userId);
-    return { ...inserted[0], isNew: true };
+    return { ...inserted[0], isNew: true, previousExpiresAt: null };
   }
 
   const [existing] = await tx
     .select()
     .from(userBadges)
     .where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, badgeId)))
+    .for('update')
     .limit(1);
 
+  if (!existing) {
+    return { isNew: false, previousExpiresAt: null };
+  }
+
   // 若旧记录已过期，允许重新激活并刷新过期时间与来源
-  if (existing && existing.expiresAt && new Date(existing.expiresAt) <= now) {
+  if (existing.expiresAt && new Date(existing.expiresAt) <= now) {
     const [reactivated] = await tx
       .update(userBadges)
       .set({
@@ -155,23 +237,94 @@ export async function grantBadge(
       .returning();
 
     await invalidateBadgeEffectsCache(cache, userId);
-    return { ...reactivated, isNew: true };
+    return { ...reactivated, isNew: true, previousExpiresAt: null };
   }
 
-  return { ...existing, isNew: false };
+  // 若当前为有限期有效徽章，支持顺延天数或升级为永久
+  if (existing.expiresAt && new Date(existing.expiresAt) > now) {
+    const previousExpiresAt = new Date(existing.expiresAt).toISOString();
+    const isUpgradePermanent =
+      normalizedDays === null || (normalizedDays === undefined && expiresAt === null);
+    const nextExp = isUpgradePermanent
+      ? null
+      : normalizedDays > 0
+        ? new Date(new Date(existing.expiresAt).getTime() + normalizedDays * SECONDS_PER_DAY * 1000)
+        : undefined;
+
+    if (nextExp !== undefined) {
+      const [updated] = await tx
+        .update(userBadges)
+        .set({
+          source,
+          reason: reason || existing.reason,
+          expiresAt: nextExp,
+        })
+        .where(eq(userBadges.id, existing.id))
+        .returning();
+      await invalidateBadgeEffectsCache(cache, userId);
+      return { ...updated, isNew: false, extended: true, previousExpiresAt };
+    }
+  }
+
+  return { ...existing, isNew: false, previousExpiresAt: null };
 }
 
 /**
- * 撤销用户的徽章（支持外部事务透传）
+ * 撤销用户的徽章（支持外部事务透传、多笔限时续期按天数无损扣减，以及限时升永久退款恢复原到期时间）
  * @param {number} userId - 用户 ID
  * @param {number} badgeId - 徽章 ID
- * @param {{ tx?: object, cache?: object }} [options]
- * @returns {Promise<boolean>} 是否成功撤销
+ * @param {{ tx?: object, cache?: object, deductDays?: number|null, restoreExpiresAt?: Date|string|null }} [options]
+ * @returns {Promise<boolean>} 是否成功撤销或调整
  */
-export async function revokeUserBadge(userId, badgeId, { tx = db, cache = null } = {}) {
+export async function revokeUserBadge(
+  userId,
+  badgeId,
+  { tx = db, cache = null, deductDays = null, restoreExpiresAt = null } = {}
+) {
+  const now = new Date();
+  const [current] = await tx
+    .select()
+    .from(userBadges)
+    .where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, badgeId)))
+    .for('update')
+    .limit(1);
+
+  if (!current) return false;
+
+  const parsedDeductDays = deductDays && Number(deductDays) > 0 ? Math.floor(Number(deductDays)) : null;
+
+  // 场景 A：退款的是限时订单 -> 按订单授予天数扣减（不吞掉后续续期，也不撤销已升级为永久的勋章）
+  if (parsedDeductDays) {
+    if (current.expiresAt === null) {
+      return false;
+    }
+    const nextExp = new Date(
+      new Date(current.expiresAt).getTime() - parsedDeductDays * SECONDS_PER_DAY * 1000
+    );
+    if (nextExp > now) {
+      await tx
+        .update(userBadges)
+        .set({ expiresAt: nextExp })
+        .where(eq(userBadges.id, current.id));
+      await invalidateBadgeEffectsCache(cache, userId);
+      return true;
+    }
+  } else if (restoreExpiresAt) {
+    // 场景 B：退款的是永久升级订单 -> 若升级前仍有未过期剩余时间则无损恢复
+    const prevDate = new Date(restoreExpiresAt);
+    if (!Number.isNaN(prevDate.getTime()) && prevDate > now) {
+      await tx
+        .update(userBadges)
+        .set({ expiresAt: prevDate })
+        .where(eq(userBadges.id, current.id));
+      await invalidateBadgeEffectsCache(cache, userId);
+      return true;
+    }
+  }
+
   const result = await tx
     .delete(userBadges)
-    .where(and(eq(userBadges.userId, userId), eq(userBadges.badgeId, badgeId)))
+    .where(eq(userBadges.id, current.id))
     .returning();
 
   if (result.length > 0) {

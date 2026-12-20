@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
-import { Button } from '@/components/ui/button';
+import { useState, useEffect, useMemo, useImperativeHandle } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { DataTable } from '@/components/common/DataTable';
 import { ActionMenu } from '@/components/common/ActionMenu';
@@ -19,11 +18,11 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { confirm } from '@/components/common/ConfirmPopover';
-import { Key, Pencil, Trash2, Plus } from 'lucide-react';
+import { Key, Pencil, Trash2 } from 'lucide-react';
 import { rbacApi } from '@/lib/api';
 import { toast } from 'sonner';
 
-export function PermissionsTab() {
+export function PermissionsTab({ ref } = {}) {
   const [permissions, setPermissions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showDialog, setShowDialog] = useState(false);
@@ -209,15 +208,12 @@ export function PermissionsTab() {
   // 当前模块的特殊操作
   const currentSpecialActions = rbacConfig.moduleSpecialActions[form.module] || [];
 
+  useImperativeHandle(ref, () => ({
+    openCreate: openCreateDialog,
+  }));
+
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <Button onClick={openCreateDialog}>
-          <Plus className="h-4 w-4" />
-          创建权限
-        </Button>
-      </div>
-
       <DataTable
         columns={[
           {

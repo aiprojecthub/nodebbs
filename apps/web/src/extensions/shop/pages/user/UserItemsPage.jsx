@@ -7,8 +7,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useUserItems } from '@/extensions/shop/hooks/useUserItems';
 import { useItemActions } from '@/extensions/shop/hooks/useItemActions';
 import { ItemTypeSelector } from '@/extensions/shop/components/shared/ItemTypeSelector';
-import { ItemInventoryGrid } from '../../components/user/ItemInventoryGrid';
-import { ShopOrdersTable } from '../../components/shared/ShopOrdersTable';
+import { ItemInventoryGrid } from '@/extensions/shop/components/user/ItemInventoryGrid';
+import { ShopOrdersTable } from '@/extensions/shop/components/shared/ShopOrdersTable';
 import { FormDialog } from '@/components/common/FormDialog';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -71,6 +71,10 @@ export default function UserItemsPage() {
     const tabParam = params.get('tab');
     if (tabParam === 'orders' || tabParam === 'inventory') {
       setActiveTab(tabParam);
+    }
+    const typeParam = params.get('type');
+    if (typeParam && [ITEM_TYPES.AVATAR_FRAME, ITEM_TYPES.CUSTOM].includes(typeParam)) {
+      setItemType(typeParam);
     }
   }, []);
 
@@ -171,7 +175,7 @@ export default function UserItemsPage() {
           <ItemTypeSelector
             value={itemType}
             onChange={setItemType}
-            excludedTypes={[ITEM_TYPES.DIGITAL_CODE, ITEM_TYPES.PHYSICAL, ITEM_TYPES.PRIZE]}
+            excludedTypes={[ITEM_TYPES.BADGE, ITEM_TYPES.DIGITAL_CODE, ITEM_TYPES.PHYSICAL, ITEM_TYPES.PRIZE]}
           >
             <ItemInventoryGrid
               items={items}

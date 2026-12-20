@@ -1,25 +1,27 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Loader2, Check, Gift, X, Minus, Plus } from 'lucide-react';
+import { Loader2, Check, Gift, Minus, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { DialogFooter } from '@/components/ui/dialog';
 import { FormDialog } from '@/components/common/FormDialog';
-import { SearchSelect } from '@/components/common/SearchSelect';
+import { UserSearchSelect } from '@/components/common/UserSearchSelect';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Separator } from '@/components/ui/separator';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { cn } from '@/lib/utils';
 import { CreditsBadge } from '@/extensions/ledger/components/common/CreditsBadge';
 import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
 import {
+  ITEM_TYPES,
   FULFILLMENT_MODES,
   getItemTypeLabel,
   resolveItemFiatPriceFen,
+  itemSupportsDuration,
+  isItemAlreadyOwned,
 } from '@/extensions/shop/utils/itemTypes';
 import UserAvatar from '@/components/user/UserAvatar';
-import { searchApi } from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext';
 
 const SAVED_FORM_STORAGE_PREFIX = 'nodebbs_shop_buyer_form_';
 
@@ -59,6 +61,7 @@ export function PurchaseDialog({
   purchasing,
   initialMode = 'buy',
 }) {
+  const { user } = useAuth();
   const [mode, setMode] = useState('buy');
   const [receiver, setReceiver] = useState(null);
   const [message, setMessage] = useState('');
@@ -113,55 +116,6 @@ export function PurchaseDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialMode, item?.id]);
 
-  // 搜索用户
-  const searchUsers = async (query) => {
-    const res = await searchApi.search(query, 'users', 1, 5);
-    return res?.items || [];
-  };
-
-  const transformUser = (user) => ({
-    id: user.id,
-    label: user.name || user.username,
-    description: user.username,
-    avatar: user.avatar,
-  });
-
-  const renderUserItem = (user, transformed, onSelect, isHighlighted) => (
-    <div
-      key={transformed.id}
-      className={cn(
-        'flex items-center gap-3 p-3 cursor-pointer transition-colors',
-        isHighlighted ? 'bg-accent' : 'hover:bg-muted'
-      )}
-      onClick={onSelect}
-    >
-      <UserAvatar url={transformed.avatar} name={transformed.label} size="sm" />
-      <div>
-        <div className="text-sm font-medium">{transformed.label}</div>
-        {transformed.description && (
-          <div className="text-xs text-muted-foreground">{transformed.description}</div>
-        )}
-      </div>
-    </div>
-  );
-
-  const renderSelectedUser = (user, transformed, onClear) => (
-    <div className="flex items-center justify-between p-3 border rounded-lg bg-card">
-      <div className="flex items-center gap-3">
-        <UserAvatar url={transformed.avatar} name={transformed.label} size="sm" />
-        <div>
-          <div className="font-medium text-sm">{transformed.label}</div>
-          {transformed.description && (
-            <div className="text-xs text-muted-foreground">{transformed.description}</div>
-          )}
-        </div>
-      </div>
-      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onClear}>
-        <X className="h-4 w-4" />
-      </Button>
-    </div>
-  );
-
   if (!item) return null;
 
   const account = accounts.find((a) => a.currency.code === item.currencyCode) || null;
@@ -170,8 +124,9 @@ export function PurchaseDialog({
   const isGiftable = item.isGiftable !== false;
   const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
   const isInventoryMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY;
+  const isGrantMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT;
   const consumeType = item.consumeType || 'non_consumable';
-  const isQuantifiable = !isInventoryMode || consumeType !== 'non_consumable';
+  const isQuantifiable = !(isInventoryMode || isGrantMode) || consumeType !== 'non_consumable';
   const effectiveQty = isQuantifiable ? (parseInt(quantity, 10) || 1) : 1;
   const totalPrice = Number(item.price || 0) * effectiveQty;
   const canAfford = allowLedgerPay && balance >= totalPrice;
@@ -182,10 +137,10 @@ export function PurchaseDialog({
   const isExternalPay = supportsDirectFiat && (payMethod !== 'ledger' || !allowLedgerPay);
   const totalFiatFen = fiatUnitFen * effectiveQty;
 
-  // 自用购买资格
+  // 自用购买资格（仅永久拥有时禁止自购，限时持有允许再次购买续期）
   const ownedCount = item.ownedCount || 0;
   const purchasedCount = item.purchasedCount || 0;
-  const isAlreadyOwned = isInventoryMode && consumeType === 'non_consumable' && item.owned === true;
+  const isAlreadyOwned = isItemAlreadyOwned(item);
   const isMaxOwned =
     isInventoryMode && consumeType !== 'non_consumable' && item.maxOwn !== null && ownedCount >= item.maxOwn;
   const isMaxPurchased =
@@ -317,14 +272,28 @@ export function PurchaseDialog({
 
         {/* 商品信息：固定显示单价 */}
         <div className="flex items-center gap-3 p-3 bg-muted/50 rounded-lg">
-          {item.imageUrl && (
+          {item.type === ITEM_TYPES.AVATAR_FRAME ? (
+            <div className="shrink-0 p-1">
+              <UserAvatar
+                url={user?.avatar}
+                name={user?.name || user?.username || item.name}
+                size="md"
+                frameMetadata={item.metadata}
+              />
+            </div>
+          ) : item.imageUrl ? (
             <div className="w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-background">
               <img src={item.imageUrl} alt={item.name} className="object-cover w-full h-full" />
             </div>
-          )}
+          ) : null}
           <div className="flex-1 min-w-0">
             <div className="font-medium text-sm truncate">{item.name}</div>
-            <div className="text-xs text-muted-foreground">{getItemTypeLabel(item.type)}</div>
+            <div className="text-xs text-muted-foreground">
+              {getItemTypeLabel(item.type)}
+              {itemSupportsDuration(item.type) && (
+                <span> · {item.durationDays ? `有效期 ${item.durationDays} 天` : '永久有效'}</span>
+              )}
+            </div>
           </div>
           <div className="text-right shrink-0">
             {allowLedgerPay ? (
@@ -338,21 +307,14 @@ export function PurchaseDialog({
           </div>
         </div>
 
-        {/* 赠送对象（仅赠送模式） */}
+        {/* 赠送对象（仅赠送模式，调用前台公开用户搜索接口） */}
         {mode === 'gift' && isGiftable && (
           <div className="space-y-2">
-            <SearchSelect
+            <UserSearchSelect
+              mode="public"
               value={receiver}
               onChange={setReceiver}
-              searchFn={searchUsers}
-              transformData={transformUser}
-              renderItem={renderUserItem}
-              renderSelected={renderSelectedUser}
               label="赠送给"
-              placeholder="输入用户名搜索..."
-              autoSearch={true}
-              debounceMs={500}
-              emptyText="未找到相关用户"
             />
             {receiver && (
               <div className="space-y-1.5">

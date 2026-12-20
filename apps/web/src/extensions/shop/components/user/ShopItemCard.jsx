@@ -1,12 +1,17 @@
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import UserAvatar from '@/components/user/UserAvatar';
+import { useAuth } from '@/contexts/AuthContext';
 import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
-import { CreditsBadge } from '../../../ledger/components/common/CreditsBadge';
+import { CreditsBadge } from '@/extensions/ledger/components/common/CreditsBadge';
 import {
+  ITEM_TYPES,
   FULFILLMENT_MODES,
   resolveItemFiatPriceFen,
   getItemSaleStatus,
+  itemSupportsDuration,
+  isItemAlreadyOwned,
 } from '@/extensions/shop/utils/itemTypes';
 
 /**
@@ -20,6 +25,7 @@ export function ShopItemCard({
   onPurchase,
   isAuthenticated,
 }) {
+  const { user } = useAuth();
   const isOutOfStock = item.stock !== null && item.stock <= 0;
   const saleStatus = getItemSaleStatus(item);
   const isUpcoming = saleStatus === 'upcoming';
@@ -27,9 +33,11 @@ export function ShopItemCard({
 
   const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
   const isInventoryMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY;
+  const isGrantMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT;
   const consumeType = item.consumeType || 'non_consumable';
-  const isNonConsumable = isInventoryMode && consumeType === 'non_consumable';
+  const isNonConsumable = (isInventoryMode || isGrantMode) && consumeType === 'non_consumable';
   const isOwned = item.owned === true;
+  const isOwnedTimed = isOwned && item.ownedPermanent === false;
   const ownedCount = item.ownedCount || 0;
   const purchasedCount = item.purchasedCount || 0;
 
@@ -40,8 +48,8 @@ export function ShopItemCard({
   const canAffordLedger = allowLedgerPay && userBalance !== null && userBalance >= item.price;
   const hasAnyPayChannel = canAffordLedger || supportsDirectFiat;
 
-  // 持有/限购资格判断
-  const isAlreadyOwned = isNonConsumable && isOwned;
+  // 持有/限购资格判断（仅永久拥有时阻止重复自购，限时持有允许再次购买续期）
+  const isAlreadyOwned = isItemAlreadyOwned(item);
   const isMaxOwned =
     isInventoryMode && !isNonConsumable && item.maxOwn !== null && ownedCount >= item.maxOwn;
   const isMaxPurchased =
@@ -78,6 +86,7 @@ export function ShopItemCard({
     if (isAlreadyOwned) return '已拥有';
     if (isMaxOwned) return '持有上限';
     if (!allowLedgerPay && !hasExternalPayment) return '暂不可购';
+    if (isOwnedTimed) return item.durationDays ? '续期' : '升级永久';
     return '购买';
   };
 
@@ -109,6 +118,16 @@ export function ShopItemCard({
                 已拥有
               </Badge>
             )}
+            {isOwnedTimed && (
+              <Badge variant="outline" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
+                限时持有中
+              </Badge>
+            )}
+            {itemSupportsDuration(item.type) && item.durationDays && (
+              <Badge variant="outline" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
+                {item.durationDays}天
+              </Badge>
+            )}
             {isInventoryMode && !isNonConsumable && ownedCount > 0 && (
               <Badge variant="secondary" className="text-[10px] md:text-xs px-1 h-5 md:h-auto whitespace-nowrap">
                 已有 ×{ownedCount}
@@ -132,7 +151,19 @@ export function ShopItemCard({
       </CardHeader>
 
       <CardContent className="flex-1 p-3 md:p-6 pt-2 md:pt-0 flex items-center justify-center">
-        {item.imageUrl ? (
+        {item.type === ITEM_TYPES.AVATAR_FRAME ? (
+          <div className="relative w-full aspect-square flex flex-col items-center justify-center gap-2 rounded-lg bg-muted/20">
+            <UserAvatar
+              url={user?.avatar}
+              name={user?.name || user?.username || item.name}
+              size="xl"
+              frameMetadata={item.metadata}
+            />
+            <span className="text-[11px] text-muted-foreground">
+              {user ? '实时试戴预览' : '头像框预览'}
+            </span>
+          </div>
+        ) : item.imageUrl ? (
           <div className="relative w-full aspect-square flex items-center justify-center rounded-lg bg-muted/20">
             <img
               src={item.imageUrl}

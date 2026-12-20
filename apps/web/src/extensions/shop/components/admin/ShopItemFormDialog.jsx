@@ -25,43 +25,27 @@ import {
   getRegisteredShopItemTypes,
   getShopItemTypeConfig,
   resolveItemFiatPriceFen,
+  itemSupportsDuration,
 } from '@/extensions/shop/utils/itemTypes';
+import { shopApi } from '@/extensions/shop/api';
 import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
-import { badgesApi } from '@/extensions/badges/api';
+import { AvatarFrameVisualEditor } from '@/extensions/shop/components/admin/AvatarFrameVisualEditor';
+import { clientExtensionRegistry } from '@/extensions/client';
 import { ledgerApi } from '@/extensions/ledger/api';
 import { DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/constants';
 import { parseCurrencyInput, toEditableCurrencyValue } from '@/extensions/ledger/utils/formatters';
-import UserAvatar from '@/components/user/UserAvatar';
 import { useAuth } from '@/contexts/AuthContext';
 import { FormDialog } from '@/components/common/FormDialog';
 import { ImageUpload } from '@/components/common/ImageUpload';
-import CopyButton from '@/components/common/CopyButton';
 import { JsonFormatActions, getJsonStatus } from '@/components/common/JsonFormatActions';
 
-const CSS_FRAME_EXAMPLE = JSON.stringify(
-  {
-    border: '2px solid gold',
-    shadow: '0 0 10px gold',
-    animation: 'glow',
-  },
-  null,
-  2
-);
-
-const IMAGE_FRAME_EXAMPLE = JSON.stringify(
-  {
-    type: 'image',
-    imageUrl: '/uploads/frames/xxx.png',
-    scale: 1.35,
-    xOffset: '0px',
-    yOffset: '0px',
-    rotation: 0,
-    opacity: 1,
-    blendMode: 'normal',
-  },
-  null,
-  2
-);
+const DURATION_PRESETS = [
+  { label: '永久', value: '' },
+  { label: '7天', value: '7' },
+  { label: '30天', value: '30' },
+  { label: '90天', value: '90' },
+  { label: '365天', value: '365' },
+];
 
 const PAY_MODES = [
   { value: 'ledger', label: '站内货币' },
@@ -130,6 +114,7 @@ export function ShopItemFormDialog({
     stock: null,
     maxOwn: null,
     maxPurchasePerUser: null,
+    durationDays: '',
     isGiftable: true,
     saleStartAt: '',
     saleEndAt: '',
@@ -143,23 +128,63 @@ export function ShopItemFormDialog({
   const { user } = useAuth();
   const [currencies, setCurrencies] = useState([]);
   const [badges, setBadges] = useState([]);
+  const [occupiedBadgeIds, setOccupiedBadgeIds] = useState(new Set());
   const [loadingBadges, setLoadingBadges] = useState(false);
   const [fiatPriceInput, setFiatPriceInput] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const registeredTypes = useMemo(() => getRegisteredShopItemTypes(), []);
+  const badgesService = clientExtensionRegistry.getService('badges');
+
+  // 若站点未启用 badges 扩展，自动隐藏「勋章」类型卡片
+  const registeredTypes = useMemo(() => {
+    const list = getRegisteredShopItemTypes();
+    if (badgesService) return list;
+    return list.filter((entry) => entry.type !== ITEM_TYPES.BADGE);
+  }, [badgesService]);
+
+  // 仅允许上架 manual（非自动成就）勋章
+  const manualBadges = useMemo(() => {
+    return badges.filter((b) => {
+      if (!b.unlockCondition) return true;
+      try {
+        const cond = typeof b.unlockCondition === 'string'
+          ? JSON.parse(b.unlockCondition)
+          : b.unlockCondition;
+        return !cond?.type || cond.type === 'manual';
+      } catch {
+        return true;
+      }
+    });
+  }, [badges]);
 
   useEffect(() => {
-    if (open && formData.type === ITEM_TYPES.BADGE) {
+    if (open && formData.type === ITEM_TYPES.BADGE && badgesService?.api) {
       fetchBadges();
     }
-  }, [open, formData.type]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, formData.type, badgesService]);
 
   const fetchBadges = async () => {
+    if (!badgesService?.api) return;
     try {
       setLoadingBadges(true);
-      const data = await badgesApi.getAll();
-      setBadges(data.items || []);
+      const [badgeRes, badgeShopRes] = await Promise.all([
+        badgesService.api.getAll({ limit: 500 }),
+        shopApi.admin.getItems({ type: ITEM_TYPES.BADGE, limit: 200 }).catch(() => ({ items: [] })),
+      ]);
+      setBadges(badgeRes.items || []);
+      const occupied = new Set();
+      for (const item of badgeShopRes?.items || []) {
+        if (!item.isActive) continue;
+        if (mode === 'edit' && initialData?.id && item.id === initialData.id) continue;
+        try {
+          const meta = typeof item.metadata === 'string' ? JSON.parse(item.metadata) : (item.metadata || {});
+          if (meta?.badgeId) occupied.add(Number(meta.badgeId));
+        } catch {
+          // ignore
+        }
+      }
+      setOccupiedBadgeIds(occupied);
     } catch (error) {
       console.error('Failed to fetch badges:', error);
     } finally {
@@ -226,6 +251,7 @@ export function ShopItemFormDialog({
         stock: initialData.stock,
         maxOwn: initialData.maxOwn,
         maxPurchasePerUser: initialData.maxPurchasePerUser ?? null,
+        durationDays: initialData.durationDays ? String(initialData.durationDays) : '',
         isGiftable: initialData.isGiftable !== false,
         saleStartAt: toDateTimeLocalValue(initialData.saleStartAt),
         saleEndAt: toDateTimeLocalValue(initialData.saleEndAt),
@@ -253,6 +279,7 @@ export function ShopItemFormDialog({
         stock: null,
         maxOwn: null,
         maxPurchasePerUser: null,
+        durationDays: '',
         isGiftable: def?.defaultGiftable !== false,
         saleStartAt: '',
         saleEndAt: '',
@@ -313,10 +340,9 @@ export function ShopItemFormDialog({
     () => getJsonStatus(formData.metadata),
     [formData.metadata]
   );
-  const previewMetadata = metadataJsonStatus === 'valid' ? formData.metadata : null;
-
   const isAvatarFrame = formData.type === ITEM_TYPES.AVATAR_FRAME;
   const isBadge = formData.type === ITEM_TYPES.BADGE;
+  const supportsDuration = itemSupportsDuration(formData.type);
   const isCodeDelivery = formData.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
   const isAsyncManual = formData.fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL;
   const isCustomProp = formData.type === ITEM_TYPES.CUSTOM;
@@ -342,6 +368,16 @@ export function ShopItemFormDialog({
 
   const handleSubmit = () => {
     if (!formData.name.trim()) return;
+    if (isBadge) {
+      if (!selectedBadgeId) {
+        toast.error('请选择要关联的勋章');
+        return;
+      }
+      if (formData.isActive && occupiedBadgeIds.has(Number(selectedBadgeId))) {
+        toast.error('该勋章已关联其他在售商品，每枚勋章最多上架 1 个在售商品');
+        return;
+      }
+    }
     if (metadataJsonStatus === 'invalid') {
       toast.error('元数据 JSON 格式有误，请修正后再保存');
       return;
@@ -388,14 +424,25 @@ export function ShopItemFormDialog({
     }
 
     const effectiveStockMode = isCodeDelivery ? STOCK_MODES.CODE_POOL : STOCK_MODES.COUNTER;
-    const isInventoryMode = formData.fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY;
+    const effectiveFulfillmentMode = isBadge
+      ? FULFILLMENT_MODES.INSTANT_GRANT
+      : formData.fulfillmentMode;
+    const isInventoryMode = effectiveFulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY;
+    const parsedDurationDays =
+      supportsDuration && formData.durationDays !== '' && formData.durationDays !== null
+        ? parseInt(formData.durationDays, 10)
+        : null;
+    if (supportsDuration && formData.durationDays !== '' && (!parsedDurationDays || parsedDurationDays <= 0)) {
+      toast.error('有效天数必须为正整数（留空表示永久）');
+      return;
+    }
 
     onSubmit({
       type: formData.type,
       category: formData.category,
-      fulfillmentMode: formData.fulfillmentMode,
+      fulfillmentMode: effectiveFulfillmentMode,
       stockMode: effectiveStockMode,
-      consumeType: isInventoryMode ? formData.consumeType : 'consumable',
+      consumeType: isBadge ? 'non_consumable' : (isInventoryMode ? formData.consumeType : 'consumable'),
       name: formData.name.trim(),
       description: formData.description,
       allowLedgerPay,
@@ -415,6 +462,7 @@ export function ShopItemFormDialog({
         formData.maxPurchasePerUser === null || formData.maxPurchasePerUser === ''
           ? null
           : Number(formData.maxPurchasePerUser),
+      durationDays: supportsDuration ? parsedDurationDays : null,
       isGiftable: formData.isGiftable,
       saleStartAt: saleStartIso,
       saleEndAt: saleEndIso,
@@ -479,28 +527,43 @@ export function ShopItemFormDialog({
         {/* 2. 类型专属快捷配置（仅在对应类型下出现） */}
         {isBadge && (
           <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3">
-            <Label htmlFor="shopItemBadge">关联勋章 *</Label>
+            <Label htmlFor="shopItemBadge">关联勋章 *（仅限人工/商城专属勋章）</Label>
             <Select value={selectedBadgeId} onValueChange={handleBadgeSelect}>
               <SelectTrigger id="shopItemBadge" className="w-full bg-background">
-                <SelectValue placeholder="选择一个现有勋章（将自动填充名称与图标）" />
+                <SelectValue placeholder="选择一个 manual 类型勋章（自动填充名称与图标）" />
               </SelectTrigger>
               <SelectContent>
                 {loadingBadges ? (
                   <div className="p-2 text-center text-sm text-muted-foreground">加载中...</div>
-                ) : badges.length > 0 ? (
-                  badges.map((badge) => (
-                    <SelectItem key={badge.id} value={badge.id.toString()}>
-                      <div className="flex items-center gap-2">
-                        <img src={badge.iconUrl} className="w-4 h-4 object-contain" alt="" />
-                        <span>{badge.name}</span>
-                      </div>
-                    </SelectItem>
-                  ))
+                ) : manualBadges.length > 0 ? (
+                  manualBadges.map((badge) => {
+                    const isOccupied = occupiedBadgeIds.has(Number(badge.id));
+                    return (
+                      <SelectItem
+                        key={badge.id}
+                        value={badge.id.toString()}
+                        disabled={isOccupied}
+                      >
+                        <div className="flex items-center gap-2">
+                          <img src={badge.iconUrl} className="w-4 h-4 object-contain" alt="" />
+                          <span>{badge.name}</span>
+                          {isOccupied && (
+                            <span className="text-[11px] text-muted-foreground">（已上架）</span>
+                          )}
+                        </div>
+                      </SelectItem>
+                    );
+                  })
                 ) : (
-                  <div className="p-2 text-center text-sm text-muted-foreground">暂无可用勋章</div>
+                  <div className="p-2 text-center text-sm text-muted-foreground">
+                    暂无可上架的人工/商城勋章（请先在「勋章管理」创建解锁方式为「人工发放」的勋章）
+                  </div>
                 )}
               </SelectContent>
             </Select>
+            <p className="text-[11px] text-muted-foreground">
+              购买后直接写入用户勋章库（不占道具背包）；自动成就类勋章不可售卖，同一勋章最多上架 1 个在售商品。
+            </p>
           </div>
         )}
 
@@ -693,74 +756,82 @@ export function ShopItemFormDialog({
           </div>
         </div>
 
-        {/* 5. 商品图片 */}
-        <div className="space-y-2">
-          <Label htmlFor="shopItemImageUrl">商品图片（选填）</Label>
-          <ImageUpload
-            value={formData.imageUrl}
-            onChange={(url) => setFormData((prev) => ({ ...prev, imageUrl: url }))}
-            category={isAvatarFrame ? 'frames' : 'items'}
-            placeholder="点击或拖拽上传商品图片"
-          />
-          <Input
-            id="shopItemImageUrl"
-            value={formData.imageUrl}
-            onChange={(e) => setFormData((prev) => ({ ...prev, imageUrl: e.target.value }))}
-            placeholder="或直接粘贴图片 URL"
-            className="text-xs h-8"
-            spellCheck={false}
-          />
-        </div>
-
-        {/* 头像框专属：样式 JSON + 实时预览（仅头像框在主区域显示） */}
-        {isAvatarFrame && (
-          <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="text-sm font-medium">头像框样式与实时预览</div>
-                <p className="text-xs text-muted-foreground">填写 CSS 或图片框 JSON 配置即可实时查看</p>
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                <UserAvatar
-                  name={user?.name || user?.username || 'Preview'}
-                  size="lg"
-                  url={user?.avatar}
-                  frameMetadata={previewMetadata}
-                />
-                <UserAvatar
-                  name={user?.name || user?.username || 'Preview'}
-                  size="md"
-                  url={user?.avatar}
-                  frameMetadata={previewMetadata}
-                />
+        {/* 4.5 有效天数（头像框 / 勋章支持限时或永久） */}
+        {supportsDuration && (
+          <div className="space-y-2 rounded-lg border border-border p-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <Label htmlFor="shopItemDurationDays" className="text-sm font-medium">
+                有效时长（留空为永久）
+              </Label>
+              <div className="flex flex-wrap gap-1">
+                {DURATION_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() =>
+                      setFormData((prev) => ({ ...prev, durationDays: preset.value }))
+                    }
+                    className={cn(
+                      'px-2 py-0.5 rounded border text-xs transition-colors cursor-pointer',
+                      String(formData.durationDays) === preset.value
+                        ? 'border-primary bg-primary/10 text-primary font-medium'
+                        : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
               </div>
             </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5">
-                  <CopyButton value={CSS_FRAME_EXAMPLE} variant="outline" size="sm" className="h-7 text-xs">
-                    {({ copied }) => (copied ? '已复制' : 'CSS 示例')}
-                  </CopyButton>
-                  <CopyButton value={IMAGE_FRAME_EXAMPLE} variant="outline" size="sm" className="h-7 text-xs">
-                    {({ copied }) => (copied ? '已复制' : '图片框示例')}
-                  </CopyButton>
-                </div>
-                <JsonFormatActions
-                  value={formData.metadata}
-                  onFormat={(formatted) => setFormData((prev) => ({ ...prev, metadata: formatted }))}
-                />
-              </div>
-              <Textarea
-                id="shopItemMetadata"
-                value={formData.metadata}
-                onChange={(e) => setFormData((prev) => ({ ...prev, metadata: e.target.value }))}
-                placeholder="输入头像框样式 JSON..."
-                rows={4}
-                spellCheck={false}
-                className="font-mono text-xs resize-y bg-background"
+            <div className="flex items-center gap-2">
+              <Input
+                id="shopItemDurationDays"
+                type="number"
+                min="1"
+                value={formData.durationDays}
+                onChange={(e) =>
+                  setFormData((prev) => ({ ...prev, durationDays: e.target.value }))
+                }
+                placeholder="永久有效"
+                className="w-36 h-8 text-sm tabular-nums"
               />
+              <span className="text-xs text-muted-foreground">
+                天（限时期间再次购买将自动顺延天数）
+              </span>
             </div>
+          </div>
+        )}
+
+        {/* 5. 头像框可视化样式编辑器 或 普通商品图片上传 */}
+        {isAvatarFrame ? (
+          <AvatarFrameVisualEditor
+            metadata={formData.metadata}
+            imageUrl={formData.imageUrl}
+            onMetadataChange={(nextMeta) =>
+              setFormData((prev) => ({ ...prev, metadata: nextMeta }))
+            }
+            onImageUrlChange={(nextUrl) =>
+              setFormData((prev) => ({ ...prev, imageUrl: nextUrl }))
+            }
+            previewUser={user}
+          />
+        ) : (
+          <div className="space-y-2">
+            <Label htmlFor="shopItemImageUrl">商品图片（选填）</Label>
+            <ImageUpload
+              value={formData.imageUrl}
+              onChange={(url) => setFormData((prev) => ({ ...prev, imageUrl: url }))}
+              category="items"
+              placeholder="点击或拖拽上传商品图片"
+            />
+            <Input
+              id="shopItemImageUrl"
+              value={formData.imageUrl}
+              onChange={(e) => setFormData((prev) => ({ ...prev, imageUrl: e.target.value }))}
+              placeholder="或直接粘贴图片 URL"
+              className="text-xs h-8"
+              spellCheck={false}
+            />
           </div>
         )}
 

@@ -48,42 +48,68 @@ export function SearchSelect({
   const anchorRef = useRef(null);
   const inputRef = useRef(null);
   const searchingRef = useRef(false);
+  const searchFnRef = useRef(searchFn);
+  const requestSeqRef = useRef(0);
+  const debounceTimerRef = useRef(null);
 
-  // 执行搜索
+  useEffect(() => {
+    searchFnRef.current = searchFn;
+  }, [searchFn]);
+
+  // 执行搜索（带请求序号防并发乱序覆盖）
   const executeSearch = useCallback(async (query) => {
-    if (!query.trim()) {
+    const trimmed = String(query || '').trim();
+    if (!trimmed) {
+      requestSeqRef.current += 1;
       setSearchResults([]);
       setOpen(false);
       setHighlightedIndex(-1);
+      setSearching(false);
+      searchingRef.current = false;
       return;
     }
 
+    const reqSeq = ++requestSeqRef.current;
     searchingRef.current = true;
     setSearching(true);
     try {
-      const results = await searchFn(query);
+      const results = await searchFnRef.current(trimmed);
+      if (reqSeq !== requestSeqRef.current) return;
       const items = Array.isArray(results) ? results : [];
       setSearchResults(items);
-      setOpen(items.length > 0);
+      setOpen(true);
       setHighlightedIndex(items.length > 0 ? 0 : -1);
     } catch (error) {
+      if (reqSeq !== requestSeqRef.current) return;
       console.error('搜索失败:', error);
       setSearchResults([]);
+      setOpen(false);
     } finally {
-      searchingRef.current = false;
-      setSearching(false);
+      if (reqSeq === requestSeqRef.current) {
+        searchingRef.current = false;
+        setSearching(false);
+      }
     }
-  }, [searchFn]);
+  }, []);
 
-  // 自动搜索模式：防抖
+  // 自动搜索模式：防抖（仅依赖用户输入，不因父组件内联 searchFn 重建而误触发）
   useEffect(() => {
     if (!autoSearch) return;
-    
-    const timer = setTimeout(() => {
+    if (!searchQuery.trim()) {
+      executeSearch('');
+      return;
+    }
+
+    debounceTimerRef.current = setTimeout(() => {
       executeSearch(searchQuery);
     }, debounceMs);
 
-    return () => clearTimeout(timer);
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
   }, [searchQuery, autoSearch, debounceMs, executeSearch]);
 
   // 高亮项滚动到可视区域
@@ -96,9 +122,12 @@ export function SearchSelect({
     }
   }, [highlightedIndex]);
 
-  // 手动搜索
+  // 手动搜索 / 回车立即搜索（executeSearch 内部已通过 requestSeqRef 保证仅最新请求生效）
   const handleManualSearch = () => {
-    if (searchingRef.current) return;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
     // 读取最新输入值（兼容中文 IME 失焦刚上屏的文本），并将焦点归位到输入框，
     // 避免外层 Dialog 的 FocusScope 在 DOM 变更时把焦点拉回容器导致 Popover 立刻关闭
     const latestQuery = inputRef.current?.value ?? searchQuery;
@@ -133,8 +162,8 @@ export function SearchSelect({
     if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
 
     if (!open || searchResults.length === 0) {
-      // 手动模式：Enter 触发搜索
-      if (!autoSearch && e.key === 'Enter') {
+      // 未展开或尚无结果时，按 Enter 立即触发搜索（兼容自动模式跳过防抖与手动模式）
+      if (e.key === 'Enter') {
         e.preventDefault();
         handleManualSearch();
       }
@@ -206,7 +235,7 @@ export function SearchSelect({
   const transformedValue = value ? transformData(value) : null;
 
   return (
-    <div className={`space-y-2 ${className}`}>
+    <div className={cn('space-y-2', className)}>
       {label && <Label>{label}</Label>}
       
       {value ? (
@@ -222,6 +251,7 @@ export function SearchSelect({
                 <div className="relative flex-1">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
+                    ref={inputRef}
                     placeholder={placeholder}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}

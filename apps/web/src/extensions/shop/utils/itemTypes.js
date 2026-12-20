@@ -142,6 +142,7 @@ const shopItemTypeRegistry = new Map([
       defaultConsumeType: 'non_consumable',
       defaultGiftable: true,
       defaultCheckoutPreset: 'none',
+      supportsDuration: true,
     },
   ],
   [
@@ -151,11 +152,12 @@ const shopItemTypeRegistry = new Map([
       label: '勋章',
       description: '购买即自动解锁对应荣誉勋章',
       defaultCategory: ITEM_CATEGORIES.DECORATION,
-      defaultFulfillmentMode: FULFILLMENT_MODES.INSTANT_INVENTORY,
+      defaultFulfillmentMode: FULFILLMENT_MODES.INSTANT_GRANT,
       defaultStockMode: STOCK_MODES.COUNTER,
       defaultConsumeType: 'non_consumable',
       defaultGiftable: true,
       defaultCheckoutPreset: 'none',
+      supportsDuration: true,
     },
   ],
   [
@@ -248,6 +250,31 @@ export function getItemTypeLabel(type) {
 
 export function getItemCategoryLabel(category) {
   return ITEM_CATEGORY_LABELS[category] || category || '综合';
+}
+
+/**
+ * 判断商品类型是否支持有效天数（限时/永久）配置
+ */
+export function itemSupportsDuration(type) {
+  return Boolean(shopItemTypeRegistry.get(type)?.supportsDuration);
+}
+
+/**
+ * 判断非消耗品商品是否已被当前用户「永久拥有」（限时持有允许继续购买续期）
+ */
+export function isItemAlreadyOwned(item) {
+  if (!item) return false;
+  const mode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+  const isOwnable =
+    mode === FULFILLMENT_MODES.INSTANT_INVENTORY ||
+    mode === FULFILLMENT_MODES.INSTANT_GRANT;
+  const consumeType = item.consumeType || 'non_consumable';
+  return (
+    isOwnable &&
+    consumeType === 'non_consumable' &&
+    item.owned === true &&
+    item.ownedPermanent !== false
+  );
 }
 
 export function getFulfillmentModeLabel(mode) {

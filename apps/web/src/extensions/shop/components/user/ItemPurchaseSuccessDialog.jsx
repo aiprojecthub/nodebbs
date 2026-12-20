@@ -6,8 +6,10 @@ import { Button } from '@/components/ui/button';
 import { motion } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { useEffect } from 'react';
-import { ArrowRight, ShoppingBag } from 'lucide-react';
-import { FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
+import { ArrowRight, ShoppingBag, Sparkles, Loader2 } from 'lucide-react';
+import UserAvatar from '@/components/user/UserAvatar';
+import { useAuth } from '@/contexts/AuthContext';
+import { ITEM_TYPES, FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
 
 /**
  * 道具购买成功动画对话框
@@ -17,14 +19,19 @@ import { FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
  * @param {Object} props.item - 购买的商品对象
  * @param {Function} props.onView - 点击"去查看"的回调
  * @param {Function} props.onStay - 点击"留在本页"的回调
+ * @param {Function} [props.onEquipNow] - 头像框购买成功后一键佩戴回调
+ * @param {boolean} [props.equipping] - 正在佩戴状态
  */
 export function ItemPurchaseSuccessDialog({ 
   open, 
   onOpenChange, 
   item,
   onView,
-  onStay 
+  onStay,
+  onEquipNow,
+  equipping = false,
 }) {
+  const { user } = useAuth();
   useEffect(() => {
     if (open) {
       const timer = setTimeout(() => {
@@ -68,6 +75,7 @@ export function ItemPurchaseSuccessDialog({
 
   const isAsyncManual = item.fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL;
   const isCodeDelivery = item.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
+  const isAvatarFrame = item.type === ITEM_TYPES.AVATAR_FRAME;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -92,7 +100,16 @@ export function ItemPurchaseSuccessDialog({
             {/* 道具背后的发光 */}
             <div className="absolute inset-0 bg-white/20 blur-3xl rounded-full" />
             
-            {item.imageUrl ? (
+            {isAvatarFrame ? (
+              <div className="relative w-full h-full flex items-center justify-center">
+                <UserAvatar
+                  url={user?.avatar}
+                  name={user?.name || user?.username || item.name}
+                  size="xl"
+                  frameMetadata={item.metadata}
+                />
+              </div>
+            ) : item.imageUrl ? (
               <img
                 src={item.imageUrl}
                 alt={item.name}
@@ -134,13 +151,39 @@ export function ItemPurchaseSuccessDialog({
             transition={{ delay: 0.6 }}
             className="mt-8 z-10 flex flex-col gap-3 w-full max-w-xs"
           >
-             <Button 
-               className="w-full bg-white text-emerald-600 hover:bg-emerald-50 font-bold border-0 shadow-lg"
-               onClick={onView}
-             >
-               {isCodeDelivery ? '去查看卡密 / 订单' : isAsyncManual ? '查看我的订单' : '去查看我的道具'}
-               <ArrowRight className="ml-2 h-4 w-4" />
-             </Button>
+             {isAvatarFrame && onEquipNow ? (
+               <Button
+                 className="w-full bg-white text-emerald-600 hover:bg-emerald-50 font-bold border-0 shadow-lg"
+                 onClick={onEquipNow}
+                 disabled={equipping}
+               >
+                 {equipping ? (
+                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                 ) : (
+                   <Sparkles className="mr-2 h-4 w-4" />
+                 )}
+                 {equipping ? '佩戴中...' : '立即佩戴'}
+               </Button>
+             ) : (
+               <Button 
+                 className="w-full bg-white text-emerald-600 hover:bg-emerald-50 font-bold border-0 shadow-lg"
+                 onClick={onView}
+               >
+                 {isCodeDelivery ? '去查看卡密 / 订单' : isAsyncManual ? '查看我的订单' : '去查看我的道具'}
+                 <ArrowRight className="ml-2 h-4 w-4" />
+               </Button>
+             )}
+
+             {isAvatarFrame && onEquipNow && (
+               <Button
+                 variant="ghost"
+                 className="w-full text-emerald-50 hover:text-white hover:bg-white/10"
+                 onClick={onView}
+               >
+                 去我的头像框查看
+                 <ArrowRight className="ml-1.5 h-4 w-4" />
+               </Button>
+             )}
              
              <Button 
                 variant="ghost" 

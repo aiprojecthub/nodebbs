@@ -14,9 +14,8 @@ import {
 } from '@/components/ui/select';
 import { badgesApi } from '@/extensions/badges/api';
 import { toast } from 'sonner';
-import { SearchSelect } from '@/components/common/SearchSelect';
+import { UserSearchSelect } from '@/components/common/UserSearchSelect';
 import { FormDialog } from '@/components/common/FormDialog';
-import { userApi } from '@/lib/api';
 
 export function BadgeAssignmentDialog({ open, onOpenChange, badgeList = [] }) {
   const [mode, setMode] = useState('grant'); // 'grant' or 'revoke'
@@ -78,16 +77,11 @@ export function BadgeAssignmentDialog({ open, onOpenChange, badgeList = [] }) {
 
         <div className="grid gap-4 py-2">
           <div className="grid gap-2">
-            <SearchSelect
+            <UserSearchSelect
+              mode="admin"
               value={selectedUser}
               onChange={setSelectedUser}
-              searchFn={async (query) => {
-                const data = await userApi.getList({ search: query, limit: 10 });
-                return data.items || [];
-              }}
-              transformData={(user) => ({ id: user.id, label: user.name || user.username, description: user.username })}
               label="选择用户"
-              placeholder="搜索用户名或邮箱"
             />
           </div>
 

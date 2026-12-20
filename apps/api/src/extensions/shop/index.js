@@ -10,6 +10,7 @@ import {
   shipOrder,
   confirmOrderReceipt,
   autoCompleteShippedOrders,
+  resolveShopItemActionUrl,
 } from './services/shopService.js';
 import { registerShopPaymentHandler } from './services/shopPaymentService.js';
 import { EVENTS } from '../../constants/events.js';
@@ -140,6 +141,21 @@ async function shopPlugin(fastify, options) {
             : item.message || '您的商城订单已发货',
           actionUrl: item.actionUrl || '/profile/items?tab=orders',
           actionLabel: '查看订单',
+        };
+      },
+    });
+
+    fastify.notification.registerType('shop_item_granted', {
+      category: 'reward',
+      icon: 'gift',
+      tone: 'warning',
+      actorMode: 'system',
+      format(item) {
+        const itemType = item.metadata?.itemType;
+        return {
+          text: item.message || '你收到了一份系统发放的专属物品',
+          actionUrl: item.actionUrl || resolveShopItemActionUrl(itemType),
+          actionLabel: itemType === 'badge' ? '查看勋章' : '立即查看',
         };
       },
     });

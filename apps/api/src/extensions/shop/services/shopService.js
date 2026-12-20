@@ -38,6 +38,156 @@ import {
   revokeOrderDeliverables,
 } from './codePoolService.js';
 
+const MS_PER_DAY = 86400 * 1000;
+
+/**
+ * 统一推导物品类型对应的用户侧查看链接（供发奖通知与路由复用）
+ * @param {string} itemType
+ * @returns {string}
+ */
+export function resolveShopItemActionUrl(itemType) {
+  if (itemType === 'badge') return '/profile/badges';
+  if (itemType === 'avatar_frame') return '/profile/items?type=avatar_frame';
+  return '/profile/items';
+}
+
+/**
+ * 计算发放背包道具后的新到期时间（支持首次定时、续期顺延、或升级永久；绝不将已永久记录降级为限时）
+ */
+function computeNextItemExpiry(existingItem, hasActiveExisting, durationDays, quantity, now) {
+  const days = durationDays && Number(durationDays) > 0 ? Math.floor(Number(durationDays)) : null;
+  const grantedDays = days ? days * Math.max(1, Number(quantity) || 1) : null;
+  const previousExpiresAt =
+    hasActiveExisting && existingItem?.expiresAt
+      ? new Date(existingItem.expiresAt).toISOString()
+      : null;
+
+  // 若用户已持有永久记录（expiresAt === null），绝不被后续限时订单降级覆盖
+  if (hasActiveExisting && existingItem?.expiresAt === null) {
+    return { expiresAt: null, previousExpiresAt: null, grantedDays };
+  }
+
+  if (!grantedDays) {
+    return { expiresAt: null, previousExpiresAt, grantedDays: null };
+  }
+
+  const addMs = grantedDays * MS_PER_DAY;
+  if (hasActiveExisting && existingItem?.expiresAt && new Date(existingItem.expiresAt) > now) {
+    return {
+      expiresAt: new Date(new Date(existingItem.expiresAt).getTime() + addMs),
+      previousExpiresAt,
+      grantedDays,
+    };
+  }
+  return {
+    expiresAt: new Date(now.getTime() + addMs),
+    previousExpiresAt,
+    grantedDays,
+  };
+}
+
+/**
+ * 统一发放背包道具并执行扩展履约处理器（buyItem / giftItem / fulfillOrder / adminGrantShopItem 共用）
+ */
+async function grantInventoryAndFulfill(
+  tx,
+  {
+    userId,
+    recipientUserId,
+    item,
+    itemMeta,
+    existingItem = null,
+    hasActiveExisting = false,
+    quantity = 1,
+    durationDaysOverride = undefined,
+    itemMetadataStr = null,
+    orderNo,
+    buyerFormData = null,
+    reason = null,
+    source,
+    shop = null,
+    now = new Date(),
+  }
+) {
+  const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+  const consumeType = item.consumeType || 'non_consumable';
+  const effectiveDurationDays =
+    durationDaysOverride !== undefined ? durationDaysOverride : (item.durationDays ?? null);
+
+  let userItem = null;
+  let receipt = null;
+
+  if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
+    const expiryInfo = computeNextItemExpiry(
+      existingItem,
+      hasActiveExisting,
+      effectiveDurationDays,
+      quantity,
+      now
+    );
+    receipt = {
+      durationDays: expiryInfo.grantedDays,
+      ...(expiryInfo.previousExpiresAt ? { previousExpiresAt: expiryInfo.previousExpiresAt } : {}),
+    };
+
+    if (existingItem) {
+      const nextQuantity =
+        consumeType !== 'non_consumable' && hasActiveExisting
+          ? existingItem.quantity + quantity
+          : quantity;
+      const [updated] = await tx
+        .update(userItems)
+        .set({
+          quantity: nextQuantity,
+          status: 'active',
+          expiresAt: expiryInfo.expiresAt,
+          ...(itemMetadataStr !== null ? { metadata: itemMetadataStr } : {}),
+        })
+        .where(eq(userItems.id, existingItem.id))
+        .returning();
+      userItem = updated;
+    } else {
+      const [created] = await tx
+        .insert(userItems)
+        .values({
+          userId: recipientUserId,
+          itemId: item.id,
+          isEquipped: false,
+          quantity,
+          status: 'active',
+          expiresAt: expiryInfo.expiresAt,
+          ...(itemMetadataStr !== null ? { metadata: itemMetadataStr } : {}),
+        })
+        .returning();
+      userItem = created;
+    }
+  }
+
+  const handler = shop?.getFulfillmentHandler?.(item.type);
+  if (handler?.fulfill) {
+    const rawReceipt = await handler.fulfill({
+      tx,
+      userId,
+      recipientUserId,
+      item,
+      itemMeta,
+      userItem,
+      quantity,
+      orderNo,
+      durationDaysOverride,
+      buyerFormData,
+      reason,
+      source,
+    });
+    const normalized = normalizeFulfillmentReceipt(rawReceipt);
+    if (normalized) {
+      receipt = { ...(receipt || {}), ...normalized };
+    }
+  }
+
+  return { userItem, fulfillmentReceipt: receipt };
+}
+
 /**
  * 生成业务订单号（SO + 时间戳 + 12位随机hex）
  */
@@ -74,6 +224,7 @@ function buildItemSnapshot(item) {
     stockMode: item.stockMode || STOCK_MODES.COUNTER,
     consumeType: item.consumeType || 'non_consumable',
     allowLedgerPay: item.allowLedgerPay !== false,
+    durationDays: item.durationDays ?? null,
     unitPrice: Number(item.price || 0),
     currencyCode: item.currencyCode,
     fiatPriceFen: getEffectiveFiatPriceFen(item),
@@ -172,7 +323,7 @@ async function lockAndCheckPurchaseQuota(trx, { buyerUserId, recipientUserId, it
     await trx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
   }
 
-  // 1. 历史累计限购检查（基于买家，统计所有非取消/非退款订单，含待支付）
+  // 1. 历史累计限购检查（基于买家，统计所有非取消/非退款且非管理员免费发放的订单，含待支付）
   if (item.maxPurchasePerUser !== null && item.maxPurchasePerUser !== undefined) {
     const [{ purchasedQty }] = await trx
       .select({
@@ -183,6 +334,7 @@ async function lockAndCheckPurchaseQuota(trx, { buyerUserId, recipientUserId, it
         and(
           eq(shopOrders.buyerUserId, buyerUserId),
           eq(shopOrders.itemId, item.id),
+          ne(shopOrders.paymentChannel, 'admin_grant'),
           notInArray(shopOrders.status, [SHOP_ORDER_STATUSES.CANCELLED, SHOP_ORDER_STATUSES.REFUNDED])
         )
       );
@@ -200,11 +352,13 @@ async function lockAndCheckPurchaseQuota(trx, { buyerUserId, recipientUserId, it
   }
 
   const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
-  if (fulfillmentMode !== FULFILLMENT_MODES.INSTANT_INVENTORY) {
+  const isInventoryMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY;
+  const isGrantMode = fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT;
+  if (!isInventoryMode && !isGrantMode) {
     return { existingItem: null, hasActiveExisting: false, pendingQty: 0 };
   }
 
-  // 2. 背包型商品：统计受赠人待支付订单并锁定 user_items 校验持有上限
+  // 2. 背包型与授权型（如勋章 instant_grant）：统一统计受赠人待支付订单并校验非消耗品防重/数量约束
   const [{ pendingQty: rawPending }] = await trx
     .select({
       pendingQty: sql`COALESCE(SUM(${shopOrders.quantity}), 0)::int`,
@@ -219,22 +373,27 @@ async function lockAndCheckPurchaseQuota(trx, { buyerUserId, recipientUserId, it
     );
   const pendingQty = Number(rawPending || 0);
 
-  const [existingItem] = await trx
-    .select()
-    .from(userItems)
-    .where(and(eq(userItems.userId, recipientUserId), eq(userItems.itemId, item.id)))
-    .for('update')
-    .limit(1);
+  let existingItem = null;
+  let hasActiveExisting = false;
+  if (isInventoryMode) {
+    const [found] = await trx
+      .select()
+      .from(userItems)
+      .where(and(eq(userItems.userId, recipientUserId), eq(userItems.itemId, item.id)))
+      .for('update')
+      .limit(1);
+    existingItem = found || null;
+    hasActiveExisting = isItemRecordActive(existingItem, now);
+  }
 
-  const hasActiveExisting = isItemRecordActive(existingItem, now);
   const consumeType = item.consumeType || 'non_consumable';
 
   if (consumeType === 'non_consumable') {
     if (quantity > 1) {
       throw shopErr(orderType === 'gift' ? '非消耗品每次只能赠送 1 个' : '非消耗品每次只能购买 1 个', 400);
     }
-    if (hasActiveExisting) {
-      throw shopErr(orderType === 'gift' ? '对方已经拥有该商品' : '您已经拥有该商品', 400);
+    if (isInventoryMode && hasActiveExisting && !existingItem.expiresAt) {
+      throw shopErr(orderType === 'gift' ? '对方已经永久拥有该商品' : '您已经永久拥有该商品', 400);
     }
     if (pendingQty > 0) {
       throw shopErr(
@@ -244,7 +403,7 @@ async function lockAndCheckPurchaseQuota(trx, { buyerUserId, recipientUserId, it
         400
       );
     }
-  } else if (item.maxOwn !== null && item.maxOwn !== undefined) {
+  } else if (isInventoryMode && item.maxOwn !== null && item.maxOwn !== undefined) {
     const currentQuantity = hasActiveExisting ? existingItem.quantity : 0;
     if (currentQuantity + pendingQty + quantity > item.maxOwn) {
       const canBuy = Math.max(0, item.maxOwn - currentQuantity - pendingQty);
@@ -345,6 +504,7 @@ export async function getShopItems(options = {}) {
     fulfillmentMode = null,
     includeInactive = false,
     userId = null,
+    shop = null,
   } = options;
   const offset = (page - 1) * limit;
 
@@ -398,21 +558,34 @@ export async function getShopItems(options = {}) {
 
     if (userId && items.length > 0) {
       const itemIds = items.map((i) => i.id);
+      // 仅对背包履约型且无外部持有态钩子的商品查询 user_items，避免历史迁移残留的勋章行污染真实持有态
+      const inventoryItemIds = items
+        .filter((i) => {
+          const mode = i.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+          if (mode !== FULFILLMENT_MODES.INSTANT_INVENTORY) return false;
+          const handler = shop?.getFulfillmentHandler?.(i.type);
+          return !handler?.getOwnershipMap;
+        })
+        .map((i) => i.id);
+
       const [ownedRecords, purchasedRecords] = await Promise.all([
-        db
-          .select({
-            itemId: userItems.itemId,
-            quantity: userItems.quantity,
-          })
-          .from(userItems)
-          .where(
-            and(
-              eq(userItems.userId, userId),
-              inArray(userItems.itemId, itemIds),
-              eq(userItems.status, 'active'),
-              notExpiredCondition(now)
-            )
-          ),
+        inventoryItemIds.length > 0
+          ? db
+              .select({
+                itemId: userItems.itemId,
+                quantity: userItems.quantity,
+                expiresAt: userItems.expiresAt,
+              })
+              .from(userItems)
+              .where(
+                and(
+                  eq(userItems.userId, userId),
+                  inArray(userItems.itemId, inventoryItemIds),
+                  eq(userItems.status, 'active'),
+                  notExpiredCondition(now)
+                )
+              )
+          : Promise.resolve([]),
         db
           .select({
             itemId: shopOrders.itemId,
@@ -423,32 +596,72 @@ export async function getShopItems(options = {}) {
             and(
               eq(shopOrders.buyerUserId, userId),
               inArray(shopOrders.itemId, itemIds),
+              ne(shopOrders.paymentChannel, 'admin_grant'),
               notInArray(shopOrders.status, [SHOP_ORDER_STATUSES.CANCELLED, SHOP_ORDER_STATUSES.REFUNDED])
             )
           )
           .groupBy(shopOrders.itemId),
       ]);
 
-      ownedMap = new Map(ownedRecords.map((r) => [r.itemId, r.quantity]));
+      for (const r of ownedRecords) {
+        ownedMap.set(r.itemId, {
+          count: r.quantity,
+          isPermanent: r.expiresAt === null,
+          expiresAt: r.expiresAt || null,
+        });
+      }
+
+      // 对于非背包授权型商品（如勋章 instant_grant），通过履约处理器查询真实持有态
+      if (shop?.getFulfillmentHandler) {
+        const itemsByType = new Map();
+        for (const item of items) {
+          const handler = shop.getFulfillmentHandler(item.type);
+          if (handler?.getOwnershipMap) {
+            if (!itemsByType.has(item.type)) itemsByType.set(item.type, []);
+            itemsByType.get(item.type).push(item);
+          }
+        }
+        for (const [itemType, group] of itemsByType.entries()) {
+          const handler = shop.getFulfillmentHandler(itemType);
+          const externalMap = await handler.getOwnershipMap({ userId, items: group });
+          if (externalMap instanceof Map) {
+            for (const [itemId, info] of externalMap.entries()) {
+              if (info?.owned) {
+                ownedMap.set(itemId, {
+                  count: 1,
+                  isPermanent: info.isPermanent !== false,
+                  expiresAt: info.expiresAt || null,
+                });
+              }
+            }
+          }
+        }
+      }
+
       purchasedMap = new Map(purchasedRecords.map((r) => [r.itemId, Number(r.totalQty || 0)]));
     }
 
-    const enrichedItems = items.map((item) => ({
-      ...item,
-      stock:
-        item.stockMode === STOCK_MODES.CODE_POOL
-          ? (poolStockMap.has(item.id) ? poolStockMap.get(item.id) : 0)
-          : item.stock,
-      fiatPriceFen: getEffectiveFiatPriceFen(item),
-      saleStatus: getItemSaleStatus(item, now),
-      ...(userId
-        ? {
-            owned: ownedMap.has(item.id),
-            ownedCount: ownedMap.get(item.id) || 0,
-            purchasedCount: purchasedMap.get(item.id) || 0,
-          }
-        : {}),
-    }));
+    const enrichedItems = items.map((item) => {
+      const ownedInfo = ownedMap.get(item.id) || null;
+      return {
+        ...item,
+        stock:
+          item.stockMode === STOCK_MODES.CODE_POOL
+            ? (poolStockMap.has(item.id) ? poolStockMap.get(item.id) : 0)
+            : item.stock,
+        fiatPriceFen: getEffectiveFiatPriceFen(item),
+        saleStatus: getItemSaleStatus(item, now),
+        ...(userId
+          ? {
+              owned: Boolean(ownedInfo),
+              ownedPermanent: Boolean(ownedInfo?.isPermanent),
+              ownedExpiresAt: ownedInfo?.expiresAt || null,
+              ownedCount: ownedInfo?.count || 0,
+              purchasedCount: purchasedMap.get(item.id) || 0,
+            }
+          : {}),
+      };
+    });
 
     return {
       items: enrichedItems,
@@ -628,55 +841,21 @@ export async function buyItem(userId, itemId, quantity = 1, { ledger, shop, idem
         newBalance = Number(account?.balance || 0);
       }
 
-      // 4. 仅背包型商品发放进 user_items
-      let userItem = null;
-      if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
-        if (existingItem) {
-          const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
-            ? existingItem.quantity + quantity
-            : quantity;
-          const [updated] = await tx
-            .update(userItems)
-            .set({
-              quantity: nextQuantity,
-              status: 'active',
-              expiresAt: null,
-            })
-            .where(eq(userItems.id, existingItem.id))
-            .returning();
-          userItem = updated;
-        } else {
-          const [created] = await tx
-            .insert(userItems)
-            .values({
-              userId,
-              itemId,
-              isEquipped: false,
-              quantity,
-              status: 'active',
-            })
-            .returning();
-          userItem = created;
-        }
-      }
-
-      // 5. 执行商品类型履约动作并保留回执（同一事务内，失败整体回滚）
-      let fulfillmentReceipt = null;
-      if (fulfillmentHandler?.fulfill) {
-        const rawReceipt = await fulfillmentHandler.fulfill({
-          tx,
-          userId,
-          recipientUserId: userId,
-          item,
-          itemMeta,
-          userItem,
-          quantity,
-          orderNo,
-          buyerFormData: sanitizedBuyerForm,
-          source: 'shop_buy',
-        });
-        fulfillmentReceipt = normalizeFulfillmentReceipt(rawReceipt);
-      }
+      // 4 & 5. 发放背包道具并执行扩展履约处理器（同一事务内，失败整体回滚）
+      const { userItem, fulfillmentReceipt } = await grantInventoryAndFulfill(tx, {
+        userId,
+        recipientUserId: userId,
+        item,
+        itemMeta,
+        existingItem,
+        hasActiveExisting,
+        quantity,
+        orderNo,
+        buyerFormData: sanitizedBuyerForm,
+        source: 'shop_buy',
+        shop,
+        now,
+      });
 
       // 6. 原子扣减数字库存（卡密池商品在落单后原子分配卡密）
       if (stockMode !== STOCK_MODES.CODE_POOL && item.stock !== null) {
@@ -781,6 +960,7 @@ export async function getUserItems(userId, options = {}) {
     const conditions = [
       eq(userItems.userId, userId),
       ne(userItems.status, 'exhausted'),
+      ne(shopItems.type, 'badge'),
       notExpiredCondition(),
     ];
 
@@ -1033,6 +1213,13 @@ function sanitizeShopItemPayload(data, existing = null) {
   if (payload.maxPurchasePerUser !== undefined) {
     payload.maxPurchasePerUser = parseNullableInt(payload.maxPurchasePerUser);
   }
+  if (payload.durationDays !== undefined) {
+    const parsedDays = parseNullableInt(payload.durationDays);
+    if (parsedDays !== null && parsedDays <= 0) {
+      throw shopErr('有效天数必须为正整数（留空表示永久）', 400, 'INVALID_DURATION_DAYS');
+    }
+    payload.durationDays = parsedDays;
+  }
   if (payload.fiatPriceFen !== undefined) {
     const parsedFiat = parseNullableInt(payload.fiatPriceFen);
     payload.fiatPriceFen = parsedFiat !== null && parsedFiat > 0 ? parsedFiat : null;
@@ -1111,6 +1298,12 @@ function sanitizeShopItemPayload(data, existing = null) {
     throw shopErr('停售时间必须晚于开售时间', 400, 'INVALID_SALE_WINDOW');
   }
 
+  const effectiveType = payload.type !== undefined ? payload.type : existing?.type;
+  if (effectiveType === 'badge') {
+    payload.fulfillmentMode = FULFILLMENT_MODES.INSTANT_GRANT;
+    payload.consumeType = 'non_consumable';
+  }
+
   if (payload.price === undefined && !existing) {
     payload.price = 0;
   }
@@ -1119,51 +1312,115 @@ function sanitizeShopItemPayload(data, existing = null) {
 }
 
 /**
+ * 校验商品类型专属配置（如勋章必须为 manual 类型且同一勋章最多关联 1 个在售商品）
+ */
+async function validateItemTypeConstraints(tx, { type, isActive, metadata, excludeItemId = null, shop = null }) {
+  const itemMeta = parseMetadata(metadata);
+  const handler = shop?.getFulfillmentHandler?.(type);
+  if (handler?.validateItemConfig) {
+    await handler.validateItemConfig({ tx, itemMeta, itemId: excludeItemId });
+  }
+
+  if (type === 'badge' && isActive !== false) {
+    const badgeId = itemMeta?.badgeId ? Number(itemMeta.badgeId) : null;
+    if (badgeId) {
+      // 加勋章维度事务咨询锁，防止并发创建/上架同一勋章时绕过唯一性校验
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`shop_badge:${badgeId}`}))`);
+      const activeBadgeItems = await tx
+        .select({ id: shopItems.id, metadata: shopItems.metadata })
+        .from(shopItems)
+        .where(and(eq(shopItems.type, 'badge'), eq(shopItems.isActive, true)));
+
+      const duplicate = activeBadgeItems.find((row) => {
+        if (excludeItemId && row.id === excludeItemId) return false;
+        const rowMeta = parseMetadata(row.metadata);
+        return Number(rowMeta?.badgeId) === badgeId;
+      });
+      if (duplicate) {
+        throw shopErr(
+          '该勋章已关联其他在售商品，每枚勋章最多上架 1 个在售商品',
+          409,
+          'DUPLICATE_BADGE_ITEM'
+        );
+      }
+    }
+  }
+}
+
+/**
  * 创建商品
  * @param {Object} data
+ * @param {{ shop?: object }} [deps]
  * @returns
  */
-export async function createShopItem(data) {
+export async function createShopItem(data, { shop = null } = {}) {
   const sanitized = sanitizeShopItemPayload(data);
 
-  const [item] = await db
-    .insert(shopItems)
-    .values({
-      ...sanitized,
-      stock: sanitized.stock === undefined ? null : sanitized.stock,
-      maxOwn: sanitized.maxOwn === undefined ? null : sanitized.maxOwn,
-      maxPurchasePerUser: sanitized.maxPurchasePerUser === undefined ? null : sanitized.maxPurchasePerUser,
-      fiatPriceFen: sanitized.fiatPriceFen === undefined ? null : sanitized.fiatPriceFen,
-    })
-    .returning();
-  return item;
+  return await db.transaction(async (tx) => {
+    await validateItemTypeConstraints(tx, {
+      type: sanitized.type,
+      isActive: sanitized.isActive !== false,
+      metadata: sanitized.metadata,
+      shop,
+    });
+
+    const [item] = await tx
+      .insert(shopItems)
+      .values({
+        ...sanitized,
+        stock: sanitized.stock === undefined ? null : sanitized.stock,
+        maxOwn: sanitized.maxOwn === undefined ? null : sanitized.maxOwn,
+        maxPurchasePerUser: sanitized.maxPurchasePerUser === undefined ? null : sanitized.maxPurchasePerUser,
+        durationDays: sanitized.durationDays === undefined ? null : sanitized.durationDays,
+        fiatPriceFen: sanitized.fiatPriceFen === undefined ? null : sanitized.fiatPriceFen,
+      })
+      .returning();
+    return item;
+  });
 }
 
 /**
  * 更新商品
  * @param {number} id
  * @param {Object} data
+ * @param {{ shop?: object }} [deps]
  * @returns
  */
-export async function updateShopItem(id, data) {
-  const [existing] = await db
-    .select()
-    .from(shopItems)
-    .where(eq(shopItems.id, id))
-    .limit(1);
+export async function updateShopItem(id, data, { shop = null } = {}) {
+  return await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(shopItems)
+      .where(eq(shopItems.id, id))
+      .for('update')
+      .limit(1);
 
-  if (!existing) {
-    throw shopErr('商品不存在', 404, 'ITEM_NOT_FOUND');
-  }
+    if (!existing) {
+      throw shopErr('商品不存在', 404, 'ITEM_NOT_FOUND');
+    }
 
-  const updateData = sanitizeShopItemPayload(data, existing);
+    const updateData = sanitizeShopItemPayload(data, existing);
+    const effectiveType = updateData.type !== undefined ? updateData.type : existing.type;
+    const effectiveIsActive =
+      updateData.isActive !== undefined ? updateData.isActive : existing.isActive;
+    const effectiveMetadata =
+      updateData.metadata !== undefined ? updateData.metadata : existing.metadata;
 
-  const [item] = await db
-    .update(shopItems)
-    .set({ ...updateData })
-    .where(eq(shopItems.id, id))
-    .returning();
-  return item;
+    await validateItemTypeConstraints(tx, {
+      type: effectiveType,
+      isActive: effectiveIsActive,
+      metadata: effectiveMetadata,
+      excludeItemId: id,
+      shop,
+    });
+
+    const [item] = await tx
+      .update(shopItems)
+      .set({ ...updateData })
+      .where(eq(shopItems.id, id))
+      .returning();
+    return item;
+  });
 }
 
 /**
@@ -1391,7 +1648,7 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
         newBalance = Number(account?.balance || 0);
       }
 
-      // 4. 仅背包型商品发放进接收者 user_items
+      // 4 & 5. 发放给受赠人并执行扩展履约处理器（同一事务内，失败则整体回滚）
       const giftMeta = JSON.stringify({
         fromUserId: senderId,
         fromUsername: sender?.username,
@@ -1400,55 +1657,21 @@ export async function giftItem(senderId, receiverId, itemId, message, quantity =
         giftedAt: now.toISOString(),
       });
 
-      let userItem = null;
-      if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
-        if (existingItem) {
-          const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
-            ? existingItem.quantity + quantity
-            : quantity;
-          const [updated] = await tx
-            .update(userItems)
-            .set({
-              quantity: nextQuantity,
-              status: 'active',
-              expiresAt: null,
-              metadata: giftMeta,
-            })
-            .where(eq(userItems.id, existingItem.id))
-            .returning();
-          userItem = updated;
-        } else {
-          const [created] = await tx
-            .insert(userItems)
-            .values({
-              userId: receiverId,
-              itemId: item.id,
-              quantity,
-              status: 'active',
-              metadata: giftMeta,
-            })
-            .returning();
-          userItem = created;
-        }
-      }
-
-      // 5. 执行商品类型履约动作并保留回执（同一事务内，失败则整体回滚）
-      let fulfillmentReceipt = null;
-      if (fulfillmentHandler?.fulfill) {
-        const rawReceipt = await fulfillmentHandler.fulfill({
-          tx,
-          userId: senderId,
-          recipientUserId: receiverId,
-          item,
-          itemMeta,
-          userItem,
-          quantity,
-          orderNo,
-          buyerFormData: sanitizedBuyerForm,
-          source: 'shop_gift',
-        });
-        fulfillmentReceipt = normalizeFulfillmentReceipt(rawReceipt);
-      }
+      const { fulfillmentReceipt } = await grantInventoryAndFulfill(tx, {
+        userId: senderId,
+        recipientUserId: receiverId,
+        item,
+        itemMeta,
+        existingItem,
+        hasActiveExisting,
+        quantity,
+        itemMetadataStr: giftMeta,
+        orderNo,
+        buyerFormData: sanitizedBuyerForm,
+        source: 'shop_gift',
+        shop,
+        now,
+      });
 
       // 6. 原子扣减数字库存（卡密池商品在落单后原子分配卡密）
       if (stockMode !== STOCK_MODES.CODE_POOL && item.stock !== null) {
@@ -1987,19 +2210,21 @@ export async function fulfillOrder(orderNo, { tx = null, paymentOrderNo = null, 
 
     const recipientUserId = order.recipientUserId || order.buyerUserId;
     const fulfillmentMode = order.fulfillmentMode || item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
-    const consumeType = item.consumeType || 'non_consumable';
+    const itemMeta = parseMetadata(item.metadata);
 
-    let userItem = null;
+    let existingItem = null;
+    let hasActiveExisting = false;
+    let giftMeta = null;
     if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
-      const [existingItem] = await trx
+      const [foundExisting] = await trx
         .select()
         .from(userItems)
         .where(and(eq(userItems.userId, recipientUserId), eq(userItems.itemId, order.itemId)))
         .for('update')
         .limit(1);
+      existingItem = foundExisting || null;
+      hasActiveExisting = isItemRecordActive(existingItem, now);
 
-      const hasActiveExisting = isItemRecordActive(existingItem, now);
-      let giftMeta = null;
       if (order.orderType === 'gift') {
         const [sender] = order.buyerUserId
           ? await trx
@@ -2016,56 +2241,23 @@ export async function fulfillOrder(orderNo, { tx = null, paymentOrderNo = null, 
           giftedAt: now.toISOString(),
         });
       }
-
-      if (existingItem) {
-        const nextQuantity = consumeType !== 'non_consumable' && hasActiveExisting
-          ? existingItem.quantity + order.quantity
-          : order.quantity;
-        const [updated] = await trx
-          .update(userItems)
-          .set({
-            quantity: nextQuantity,
-            status: 'active',
-            expiresAt: null,
-            ...(giftMeta ? { metadata: giftMeta } : {}),
-          })
-          .where(eq(userItems.id, existingItem.id))
-          .returning();
-        userItem = updated;
-      } else {
-        const [created] = await trx
-          .insert(userItems)
-          .values({
-            userId: recipientUserId,
-            itemId: order.itemId,
-            isEquipped: false,
-            quantity: order.quantity,
-            status: 'active',
-            ...(giftMeta ? { metadata: giftMeta } : {}),
-          })
-          .returning();
-        userItem = created;
-      }
     }
 
-    const itemMeta = parseMetadata(item.metadata);
-    const handler = shop?.getFulfillmentHandler?.(item.type);
-    let fulfillmentReceipt = null;
-    if (handler?.fulfill) {
-      const rawReceipt = await handler.fulfill({
-        tx: trx,
-        userId: order.buyerUserId,
-        recipientUserId,
-        item,
-        itemMeta,
-        userItem,
-        quantity: order.quantity,
-        orderNo: order.orderNo,
-        buyerFormData: order.buyerFormData || null,
-        source: order.orderType === 'gift' ? 'shop_gift' : 'shop_buy',
-      });
-      fulfillmentReceipt = normalizeFulfillmentReceipt(rawReceipt);
-    }
+    let { userItem, fulfillmentReceipt } = await grantInventoryAndFulfill(trx, {
+      userId: order.buyerUserId,
+      recipientUserId,
+      item,
+      itemMeta,
+      existingItem,
+      hasActiveExisting,
+      quantity: order.quantity,
+      itemMetadataStr: giftMeta,
+      orderNo: order.orderNo,
+      buyerFormData: order.buyerFormData || null,
+      source: order.orderType === 'gift' ? 'shop_gift' : 'shop_buy',
+      shop,
+      now,
+    });
 
     // 若为卡密池交付商品，在支付回调履约时原子分配卡密并落库交付物明细
     let deliverables = [];
@@ -2227,6 +2419,9 @@ export async function refundOrder(
     if (!refundableStatuses.includes(order.status)) {
       throw shopErr(`订单状态 '${order.status}' 不允许退款`, 400);
     }
+    if (order.paymentChannel === 'admin_grant') {
+      throw shopErr('管理员手动发放的记录不支持订单退款', 400, 'ADMIN_GRANT_NOT_REFUNDABLE');
+    }
 
     const [item] = await trx.select().from(shopItems).where(eq(shopItems.id, order.itemId)).limit(1);
     const recipientUserId = order.recipientUserId || order.buyerUserId;
@@ -2269,15 +2464,60 @@ export async function refundOrder(
       }
 
       if (owned) {
-        const nextQty = Math.max(0, owned.quantity - order.quantity);
-        await trx
-          .update(userItems)
-          .set({
-            quantity: nextQty,
-            status: nextQty <= 0 ? 'exhausted' : 'active',
-            ...(nextQty <= 0 ? { isEquipped: false } : {}),
-          })
-          .where(eq(userItems.id, owned.id));
+        const orderSnap = parseMetadata(order.itemSnapshot);
+        const receiptDays = order.fulfillmentReceipt?.durationDays;
+        const deductDays =
+          receiptDays !== undefined
+            ? (receiptDays && Number(receiptDays) > 0 ? Math.floor(Number(receiptDays)) : null)
+            : orderSnap?.durationDays && Number(orderSnap.durationDays) > 0
+              ? Math.floor(Number(orderSnap.durationDays)) * order.quantity
+              : null;
+
+        if (!isConsumable && deductDays) {
+          // 限时订单退款：仅按该订单授予天数扣减（不吞掉后续续期，也不回收已升级为永久的道具）
+          if (owned.expiresAt !== null) {
+            const nextExp = new Date(new Date(owned.expiresAt).getTime() - deductDays * MS_PER_DAY);
+            if (nextExp > now) {
+              await trx
+                .update(userItems)
+                .set({
+                  expiresAt: nextExp,
+                  status: 'active',
+                  quantity: Math.max(1, owned.quantity),
+                })
+                .where(eq(userItems.id, owned.id));
+            } else {
+              await trx
+                .update(userItems)
+                .set({ quantity: 0, status: 'exhausted', isEquipped: false })
+                .where(eq(userItems.id, owned.id));
+            }
+          }
+        } else {
+          const prevExpRaw = order.fulfillmentReceipt?.previousExpiresAt;
+          const prevExp = prevExpRaw ? new Date(prevExpRaw) : null;
+          if (!isConsumable && prevExp && !Number.isNaN(prevExp.getTime()) && prevExp > now) {
+            // 限时升级永久后退款：无损恢复升级前的有效到期时间
+            await trx
+              .update(userItems)
+              .set({
+                expiresAt: prevExp,
+                status: 'active',
+                quantity: Math.max(1, owned.quantity),
+              })
+              .where(eq(userItems.id, owned.id));
+          } else {
+            const nextQty = Math.max(0, owned.quantity - order.quantity);
+            await trx
+              .update(userItems)
+              .set({
+                quantity: nextQty,
+                status: nextQty <= 0 ? 'exhausted' : 'active',
+                ...(nextQty <= 0 ? { isEquipped: false } : {}),
+              })
+              .where(eq(userItems.id, owned.id));
+          }
+        }
       }
     }
 
@@ -2514,5 +2754,210 @@ export async function autoCompleteShippedOrders(days = 14) {
     .returning({ id: shopOrders.id });
 
   return completed.length;
+}
+
+/**
+ * 管理员手动发放商城物品给指定用户（支持下架/非卖品头像框、勋章与背包道具，支持自定义有效天数或永久）
+ * @param {object} params
+ * @param {number} params.operatorUserId
+ * @param {number} params.userId
+ * @param {number} params.itemId
+ * @param {number|null|undefined} [params.durationDays] - undefined=沿用商品默认有效天数，null=永久，>0=指定天数
+ * @param {number} [params.quantity=1]
+ * @param {string} [params.reason='']
+ * @param {object} [params.shop=null]
+ */
+export async function adminGrantShopItem({
+  operatorUserId,
+  userId,
+  itemId,
+  durationDays = undefined,
+  quantity = 1,
+  reason = '',
+  shop = null,
+}) {
+  const safeQuantity = Math.max(1, Math.floor(Number(quantity) || 1));
+  const normalizedReason = reason ? String(reason).trim().slice(0, 200) : null;
+
+  let parsedDurationDaysOverride = undefined;
+  if (durationDays !== undefined) {
+    if (durationDays === null || durationDays === '') {
+      parsedDurationDaysOverride = null;
+    } else {
+      const parsed = Number(durationDays);
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw shopErr('有效天数必须为正整数（留空表示永久）', 400, 'INVALID_DURATION_DAYS');
+      }
+      parsedDurationDaysOverride = parsed;
+    }
+  }
+
+  const result = await db.transaction(async (tx) => {
+    const now = new Date();
+    const [targetUser] = await tx
+      .select({ id: users.id, username: users.username, name: users.name })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+
+    if (!targetUser) {
+      throw shopErr('目标用户不存在', 404, 'USER_NOT_FOUND');
+    }
+
+    const [item] = await tx
+      .select()
+      .from(shopItems)
+      .where(eq(shopItems.id, itemId))
+      .limit(1);
+
+    if (!item) {
+      throw shopErr('商品不存在', 404, 'ITEM_NOT_FOUND');
+    }
+
+    const fulfillmentMode = item.fulfillmentMode || FULFILLMENT_MODES.INSTANT_INVENTORY;
+    if (
+      fulfillmentMode !== FULFILLMENT_MODES.INSTANT_INVENTORY &&
+      fulfillmentMode !== FULFILLMENT_MODES.INSTANT_GRANT
+    ) {
+      throw shopErr('手动发放仅支持头像框、勋章及背包道具类商品', 400, 'GRANT_UNSUPPORTED_MODE');
+    }
+
+    const effectiveDurationDays =
+      parsedDurationDaysOverride === undefined
+        ? (item.durationDays ?? null)
+        : parsedDurationDaysOverride;
+
+    const consumeType = item.consumeType || 'non_consumable';
+    if (consumeType === 'non_consumable' && safeQuantity > 1) {
+      throw shopErr('非消耗品每次只能发放 1 个', 400, 'NON_CONSUMABLE_SINGLE_GRANT');
+    }
+    const itemMeta = parseMetadata(item.metadata);
+    const handler = shop?.getFulfillmentHandler?.(item.type);
+
+    // 与购买/赠送对齐加接收人维度事务咨询锁，防止并发首次发放/购买撞 user_items 唯一键
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`shop_own:${userId}:${item.id}`}))`);
+
+    const orderNo = generateOrderNo();
+    let existingItem = null;
+    let hasActiveExisting = false;
+
+    if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY) {
+      const [foundExisting] = await tx
+        .select()
+        .from(userItems)
+        .where(and(eq(userItems.userId, userId), eq(userItems.itemId, item.id)))
+        .for('update')
+        .limit(1);
+      existingItem = foundExisting || null;
+      hasActiveExisting = isItemRecordActive(existingItem, now);
+      if (consumeType === 'non_consumable' && hasActiveExisting && !existingItem.expiresAt) {
+        throw shopErr(`该用户已永久拥有「${item.name}」`, 400, 'ITEM_ALREADY_OWNED');
+      }
+    } else if (handler?.validateBeforeOrder) {
+      await handler.validateBeforeOrder({
+        tx,
+        userId: operatorUserId || userId,
+        recipientUserId: userId,
+        item,
+        itemMeta,
+        quantity: safeQuantity,
+        source: 'admin_grant',
+      });
+    }
+
+    const grantMeta = JSON.stringify({
+      grantedByAdmin: true,
+      operatorUserId: operatorUserId || null,
+      reason: normalizedReason,
+      grantedAt: now.toISOString(),
+    });
+
+    const { userItem, fulfillmentReceipt } = await grantInventoryAndFulfill(tx, {
+      userId: operatorUserId || userId,
+      recipientUserId: userId,
+      item,
+      itemMeta,
+      existingItem,
+      hasActiveExisting,
+      quantity: safeQuantity,
+      durationDaysOverride: effectiveDurationDays,
+      itemMetadataStr: grantMeta,
+      orderNo,
+      reason: normalizedReason || '管理员手动发放',
+      source: 'admin_grant',
+      shop,
+      now,
+    });
+
+    const [order] = await tx
+      .insert(shopOrders)
+      .values({
+        orderNo,
+        buyerUserId: operatorUserId || userId,
+        recipientUserId: userId,
+        orderType: 'gift',
+        itemId: item.id,
+        itemSnapshot: buildItemSnapshot(item),
+        quantity: safeQuantity,
+        unitPrice: 0,
+        totalAmount: 0,
+        currencyCode: item.currencyCode,
+        fulfillmentMode,
+        paymentChannel: 'admin_grant',
+        settledCurrency: 'FREE',
+        settledUnitAmount: 0,
+        settledTotalAmount: 0,
+        status: SHOP_ORDER_STATUSES.FULFILLED,
+        giftMessage: normalizedReason,
+        fulfillmentReceipt,
+        fulfilledAt: now,
+        completedAt: now,
+        metadata: JSON.stringify({
+          operatorUserId: operatorUserId || null,
+          reason: normalizedReason || '管理员手动发放',
+          durationDays: effectiveDurationDays,
+        }),
+      })
+      .returning();
+
+    return {
+      order,
+      userItem,
+      item,
+      effectiveDurationDays,
+      targetUser,
+    };
+  });
+
+  // 事务成功后异步通知目标用户
+  const actionUrl = resolveShopItemActionUrl(result.item.type);
+  const durationLabel = result.effectiveDurationDays
+    ? `（有效期 ${result.effectiveDurationDays} 天）`
+    : '（永久有效）';
+
+  notificationService
+    .send({
+      userId,
+      type: 'shop_item_granted',
+      triggeredByUserId: operatorUserId || null,
+      targetType: 'item',
+      targetId: result.item.id,
+      actionUrl,
+      message: `管理员向你发放了「${result.item.name}」${durationLabel}`,
+      metadata: {
+        itemId: result.item.id,
+        itemName: result.item.name,
+        itemType: result.item.type,
+        durationDays: result.effectiveDurationDays,
+        reason: normalizedReason,
+      },
+    })
+    .catch((err) => console.error('[商城] 发送发放通知失败:', err));
+
+  return {
+    message: `已向 ${result.targetUser.name || result.targetUser.username} 发放「${result.item.name}」`,
+    order: result.order,
+    item: result.userItem,
+  };
 }
 

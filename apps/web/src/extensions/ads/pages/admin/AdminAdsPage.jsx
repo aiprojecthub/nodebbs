@@ -357,26 +357,33 @@ export default function AdminAdsPage() {
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList>
-          <TabsTrigger value="ads" className="gap-2">
-            广告列表
-            {adsTotal > 0 && <Badge variant="secondary">{adsTotal}</Badge>}
-          </TabsTrigger>
-          <TabsTrigger value="slots" className="gap-2">
-            广告位管理
-            {slots.length > 0 && <Badge variant="secondary">{slots.length}</Badge>}
-          </TabsTrigger>
-        </TabsList>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="ads" className="gap-2">
+              广告列表
+              {adsTotal > 0 && <Badge variant="secondary">{adsTotal}</Badge>}
+            </TabsTrigger>
+            <TabsTrigger value="slots" className="gap-2">
+              广告位管理
+              {slots.length > 0 && <Badge variant="secondary">{slots.length}</Badge>}
+            </TabsTrigger>
+          </TabsList>
 
-        {/* 广告列表 Tab */}
-        <TabsContent value="ads" className="mt-4 space-y-4">
-          <div className="flex justify-end">
-            <Button onClick={openCreateAdDialog} disabled={slots.length === 0}>
+          {activeTab === 'ads' ? (
+            <Button size="sm" onClick={openCreateAdDialog} disabled={slots.length === 0}>
               <Plus className="h-4 w-4" />
               新建广告
             </Button>
-          </div>
+          ) : (
+            <Button size="sm" onClick={openCreateSlotDialog}>
+              <Plus className="h-4 w-4" />
+              新建广告位
+            </Button>
+          )}
+        </div>
 
+        {/* 广告列表 Tab */}
+        <TabsContent value="ads" className="mt-4 space-y-4">
           {slots.length === 0 && !slotsLoading && (
             <div className="text-center py-8 text-muted-foreground">
               请先创建广告位后再添加广告
@@ -506,13 +513,6 @@ export default function AdminAdsPage() {
 
         {/* 广告位管理 Tab */}
         <TabsContent value="slots" className="mt-4 space-y-4">
-          <div className="flex justify-end">
-            <Button onClick={openCreateSlotDialog}>
-              <Plus className="h-4 w-4" />
-              新建广告位
-            </Button>
-          </div>
-
           <DataTable
             columns={[
               {

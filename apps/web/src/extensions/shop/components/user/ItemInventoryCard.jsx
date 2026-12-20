@@ -3,8 +3,10 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Loader2, Check, X, Medal, Gift, Zap } from 'lucide-react';
+import UserAvatar from '@/components/user/UserAvatar';
+import { useAuth } from '@/contexts/AuthContext';
 import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
-import { getItemTypeLabel, isItemExpired } from '@/extensions/shop/utils/itemTypes';
+import { ITEM_TYPES, getItemTypeLabel, isItemExpired } from '@/extensions/shop/utils/itemTypes';
 import Time from '@/components/common/Time';
 
 /**
@@ -17,6 +19,7 @@ import Time from '@/components/common/Time';
  * @param {boolean} props.actioning - 操作进行中
  */
 export function ItemInventoryCard({ item, onEquip, onUnequip, onUse, actioning }) {
+  const { user } = useAuth();
   const expired = isItemExpired(item.expiresAt);
   const consumeType = item.consumeType || 'non_consumable';
   const isConsumable = consumeType === 'consumable';
@@ -138,7 +141,16 @@ export function ItemInventoryCard({ item, onEquip, onUnequip, onUse, actioning }
       </CardHeader>
 
       <CardContent className="flex-1 p-3 md:p-6 pt-2 md:pt-0 flex items-center justify-center">
-         {item.itemImageUrl ? (
+        {item.itemType === ITEM_TYPES.AVATAR_FRAME ? (
+          <div className="relative w-full aspect-square flex items-center justify-center rounded-lg bg-muted/20">
+            <UserAvatar
+              url={user?.avatar}
+              name={user?.name || user?.username || item.itemName}
+              size="xl"
+              frameMetadata={item.itemMetadata}
+            />
+          </div>
+        ) : item.itemImageUrl ? (
           <div className="relative w-full aspect-square flex items-center justify-center rounded-lg bg-muted/20">
             <img
               src={item.itemImageUrl}

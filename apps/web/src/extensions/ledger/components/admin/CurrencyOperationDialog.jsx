@@ -3,9 +3,8 @@ import { Loader2, Plus, Minus } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { SearchSelect } from '@/components/common/SearchSelect';
+import { UserSearchSelect } from '@/components/common/UserSearchSelect';
 import { FormDialog } from '@/components/common/FormDialog';
-import { userApi } from '@/lib/api';
 import { parseCurrencyInput } from '@/extensions/ledger/utils/formatters';
 import {
     Select,
@@ -101,17 +100,12 @@ export function CurrencyOperationDialog({ open, onOpenChange, onSubmit, submitti
             submitClassName={currentConfig.buttonVariant === 'destructive' ? 'bg-destructive hover:bg-destructive/90' : ''}
         >
             <div className="space-y-4">
-                <SearchSelect
+                <UserSearchSelect
+                    mode="admin"
                     value={formData.user}
                     onChange={(user) => setFormData((prev) => ({ ...prev, user }))}
-                    searchFn={async (query) => {
-                      const data = await userApi.getList({ search: query, limit: 10 });
-                      return data.items || [];
-                    }}
-                    transformData={(user) => ({ id: user.id, label: user.name || user.username, description: user.username })}
                     label="选择用户"
-                    placeholder="搜索用户名或邮箱"
-                  />
+                />
 
                 <div className="space-y-2">
                     <Label htmlFor="currency">选择货币</Label>

@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { motion, AnimatePresence } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { useEffect } from 'react';
+import { ArrowRight } from 'lucide-react';
 
 /**
  * 徽章解锁动画对话框
@@ -15,8 +16,9 @@ import { useEffect } from 'react';
  * @param {boolean} props.open
  * @param {Function} props.onOpenChange
  * @param {Object} props.badgeItem - 徽章商品对象
+ * @param {Function} [props.onViewBadges] - 点击「查看我的勋章」的回调
  */
-export function BadgeUnlockDialog({ open, onOpenChange, badgeItem }) {
+export function BadgeUnlockDialog({ open, onOpenChange, badgeItem, onViewBadges }) {
   useEffect(() => {
     if (open) {
       const timer = setTimeout(() => {
@@ -119,14 +121,33 @@ export function BadgeUnlockDialog({ open, onOpenChange, badgeItem }) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ delay: 0.6 }}
-            className="mt-8 z-10"
+            className="mt-8 z-10 flex flex-col gap-2.5 w-full max-w-xs"
           >
-             <Button 
-               className="bg-linear-to-r from-yellow-500 to-amber-600 hover:from-yellow-400 hover:to-amber-500 text-black font-semibold border-0 shadow-[0_0_20px_rgba(234,179,8,0.4)] hover:shadow-[0_0_30px_rgba(234,179,8,0.6)]"
-               onClick={() => onOpenChange(false)}
-             >
-               太棒了！
-             </Button>
+            {onViewBadges ? (
+              <>
+                <Button
+                  className="w-full bg-linear-to-r from-yellow-500 to-amber-600 hover:from-yellow-400 hover:to-amber-500 text-black font-semibold border-0 shadow-[0_0_20px_rgba(234,179,8,0.4)] hover:shadow-[0_0_30px_rgba(234,179,8,0.6)]"
+                  onClick={onViewBadges}
+                >
+                  去查看我的勋章
+                  <ArrowRight className="ml-1.5 h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="w-full text-yellow-100 hover:text-white hover:bg-white/10"
+                  onClick={() => onOpenChange(false)}
+                >
+                  太棒了，留在本页
+                </Button>
+              </>
+            ) : (
+              <Button
+                className="bg-linear-to-r from-yellow-500 to-amber-600 hover:from-yellow-400 hover:to-amber-500 text-black font-semibold border-0 shadow-[0_0_20px_rgba(234,179,8,0.4)] hover:shadow-[0_0_30px_rgba(234,179,8,0.6)]"
+                onClick={() => onOpenChange(false)}
+              >
+                太棒了！
+              </Button>
+            )}
           </motion.div>
         
         </div>

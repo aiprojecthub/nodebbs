@@ -13,14 +13,13 @@ import {
   RefreshCw,
   Ban,
   Shield,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { PageHeader } from '@/components/common/PageHeader';
 import { DataTable } from '@/components/common/DataTable';
 import { FormDialog } from '@/components/common/FormDialog';
-import { SearchSelect } from '@/components/common/SearchSelect';
+import { UserSearchSelect } from '@/components/common/UserSearchSelect';
 import { confirm } from '@/components/common/ConfirmPopover';
 import Time from '@/components/common/Time';
 import Link from '@/components/common/Link';
@@ -42,7 +41,7 @@ import {
 } from '@/components/ui/select';
 import { membershipApi } from '@/extensions/membership/api';
 import { clientExtensionRegistry } from '@/extensions/client';
-import { rbacApi, searchApi } from '@/lib/api';
+import { rbacApi } from '@/lib/api';
 
 const FALLBACK_CURRENCY_CODE = 'credits';
 
@@ -469,11 +468,6 @@ export default function AdminMembershipPage() {
   };
 
   // ---------- 手动授予与撤销 ----------
-  const searchUsers = async (query) => {
-    const res = await searchApi.search(query, 'users', 1, 5);
-    return res?.items || [];
-  };
-
   const handleGrant = async () => {
     if (!grantUser || !grantPlanId) {
       toast.error('请选择目标用户与会员等级');
@@ -715,14 +709,33 @@ export default function AdminMembershipPage() {
       <PageHeader
         title="会员管理"
         description="配置多等级会员计划（如高级会员 / 尊享会员）、周期定价，自动联动 RBAC 临时角色"
-        actions={
-          activeTab === 'plans' ? (
-            <Button onClick={openCreatePlan}>
+      />
+
+      <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <TabsList>
+            <TabsTrigger value="plans" className="gap-1.5">
+              <Crown className="h-4 w-4" />
+              等级与定价
+            </TabsTrigger>
+            <TabsTrigger value="members" className="gap-1.5">
+              <Users className="h-4 w-4" />
+              用户会员
+            </TabsTrigger>
+            <TabsTrigger value="orders" className="gap-1.5">
+              <ReceiptText className="h-4 w-4" />
+              会员订单
+            </TabsTrigger>
+          </TabsList>
+
+          {activeTab === 'plans' ? (
+            <Button size="sm" onClick={openCreatePlan}>
               <Plus className="h-4 w-4 mr-1" />
               新建会员等级
             </Button>
           ) : activeTab === 'members' ? (
             <Button
+              size="sm"
               onClick={() => {
                 setGrantUser(null);
                 setGrantPlanId(plans[0]?.id ? String(plans[0].id) : '');
@@ -736,25 +749,8 @@ export default function AdminMembershipPage() {
               <UserPlus className="h-4 w-4 mr-1" />
               手动授予会员
             </Button>
-          ) : null
-        }
-      />
-
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <TabsList>
-          <TabsTrigger value="plans" className="gap-1.5">
-            <Crown className="h-4 w-4" />
-            等级与定价
-          </TabsTrigger>
-          <TabsTrigger value="members" className="gap-1.5">
-            <Users className="h-4 w-4" />
-            用户会员
-          </TabsTrigger>
-          <TabsTrigger value="orders" className="gap-1.5">
-            <ReceiptText className="h-4 w-4" />
-            会员订单
-          </TabsTrigger>
-        </TabsList>
+          ) : null}
+        </div>
 
         {/* Tab 1: 等级与定价 */}
         <TabsContent value="plans" className="mt-4 space-y-4">
@@ -1320,48 +1316,11 @@ export default function AdminMembershipPage() {
         onSubmit={handleGrant}
       >
         <div className="space-y-4 py-1">
-          <SearchSelect
+          <UserSearchSelect
+            mode="admin"
             value={grantUser}
             onChange={setGrantUser}
-            searchFn={searchUsers}
-            transformData={(u) => ({
-              id: u.id,
-              label: u.name || u.username,
-              description: u.username,
-              avatar: u.avatar,
-            })}
-            renderItem={(u, t, onSelect, highlighted) => (
-              <div
-                key={t.id}
-                className={cn(
-                  'flex items-center gap-3 p-2.5 cursor-pointer',
-                  highlighted ? 'bg-accent' : 'hover:bg-muted'
-                )}
-                onClick={onSelect}
-              >
-                <UserAvatar url={t.avatar} name={t.label} size="sm" />
-                <div>
-                  <div className="text-sm font-medium">{t.label}</div>
-                  <div className="text-xs text-muted-foreground">@{t.description}</div>
-                </div>
-              </div>
-            )}
-            renderSelected={(u, t, onClear) => (
-              <div className="flex items-center justify-between p-2.5 border rounded-lg bg-card">
-                <div className="flex items-center gap-2.5">
-                  <UserAvatar url={t.avatar} name={t.label} size="sm" />
-                  <div className="text-sm font-medium">{t.label}</div>
-                </div>
-                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onClear}>
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-            )}
             label="目标用户 *"
-            placeholder="输入用户名搜索..."
-            autoSearch={true}
-            debounceMs={400}
-            emptyText="未找到用户"
           />
 
           <div className="space-y-1.5">

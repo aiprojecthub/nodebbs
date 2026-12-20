@@ -50,6 +50,8 @@ export const shopItems = pgTable(
     maxOwn: integer('max_own'),
     // 单用户历史累计限购总量（null=不限，统计非取消/非退款订单）
     maxPurchasePerUser: integer('max_purchase_per_user'),
+    // 有效天数（null=永久有效，>0=限时天数，适用于头像框、勋章等装饰/荣誉类商品）
+    durationDays: integer('duration_days'),
     // 是否允许赠送好友（实物/限量奖品等可关闭）
     isGiftable: boolean('is_giftable').notNull().default(true),
     // 上架销售时间窗（null 表示不限制）
@@ -72,6 +74,7 @@ export const shopItems = pgTable(
     check('shop_items_stock_non_negative', sql`${table.stock} IS NULL OR ${table.stock} >= 0`),
     check('shop_items_fiat_price_positive', sql`${table.fiatPriceFen} IS NULL OR ${table.fiatPriceFen} > 0`),
     check('shop_items_max_purchase_positive', sql`${table.maxPurchasePerUser} IS NULL OR ${table.maxPurchasePerUser} > 0`),
+    check('shop_items_duration_days_positive', sql`${table.durationDays} IS NULL OR ${table.durationDays} > 0`),
     check('shop_items_has_pay_channel', sql`${table.allowLedgerPay} = true OR ${table.fiatPriceFen} IS NOT NULL`),
   ]
 );

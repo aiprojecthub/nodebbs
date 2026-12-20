@@ -1,4 +1,4 @@
-import apiClient from '../../../lib/api';
+import apiClient from '@/lib/api';
 
 // ============= 商城系统 API =============
 export const shopApi = {
@@ -105,6 +105,11 @@ export const shopApi = {
     // 删除商品 (Admin Only)
     async deleteItem(itemId) {
       return apiClient.delete(`/shop/items/${itemId}`);
+    },
+
+    // 管理员手动发放物品给指定用户 (Admin Only)
+    async grantItem(itemId, data) {
+      return apiClient.post(`/shop/admin/items/${itemId}/grant`, data);
     },
 
     // 管理员发货 / 人工履约 (Admin Only)

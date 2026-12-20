@@ -49,6 +49,7 @@ const ORDER_STATUS_META = {
 const CHANNEL_LABELS = {
   ledger: '站内余额',
   external_payment: '在线支付',
+  admin_grant: '后台发放',
 };
 
 const FORM_FIELD_LABELS = {
@@ -307,13 +308,16 @@ export function ShopOrdersTable({ isAdmin = false }) {
       key: 'settledTotalAmount',
       label: '实付金额',
       render: (val, row) => {
+        const isFreeGrant = row.paymentChannel === 'admin_grant' || row.settledCurrency === 'FREE';
         const isFiat = row.settledCurrency === 'CNY';
         const amount = val ?? row.totalAmount ?? 0;
         const precision = isFiat ? 2 : (row.settledCurrencyPrecision ?? row.currencyPrecision ?? 0);
         return (
           <div className="space-y-0.5">
             <div className="text-sm font-medium tabular-nums">
-              {isFiat ? (
+              {isFreeGrant ? (
+                <span className="text-xs text-muted-foreground">免费发放</span>
+              ) : isFiat ? (
                 <span>¥{formatCurrencyAmount(amount, 2)}</span>
               ) : (
                 <>
@@ -366,6 +370,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
             ['fulfilled', 'refunded'].includes(row.status));
         const canAdminRefund =
           isAdmin &&
+          row.paymentChannel !== 'admin_grant' &&
           ['paid', 'awaiting_fulfillment', 'shipped', 'fulfilled'].includes(row.status);
         const canShip =
           isAdmin &&

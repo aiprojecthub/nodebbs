@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useImperativeHandle } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -16,7 +16,6 @@ import {
 import { DataTable } from '@/components/common/DataTable';
 import { FormDialog } from '@/components/common/FormDialog';
 import { CurrencyOperationDialog } from './CurrencyOperationDialog';
-import { Plus, ArrowUpCircle, ArrowDownCircle } from 'lucide-react';
 import { ledgerApi } from '../../api';
 import { DEFAULT_CURRENCY_CODE } from '../../constants';
 import { toast } from 'sonner';
@@ -27,7 +26,7 @@ const CURRENCY_KIND_LABELS = {
     fiat_balance: '法币余额',
 };
 
-export function LedgerCurrencies() {
+export function LedgerCurrencies({ ref } = {}) {
     const [currencies, setCurrencies] = useState([]);
     const [loading, setLoading] = useState(true);
     const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -200,23 +199,20 @@ export function LedgerCurrencies() {
         }
     };
 
+    useImperativeHandle(ref, () => ({
+        openGrant: () => {
+            setOperationMode('grant');
+            setOperationOpen(true);
+        },
+        openDeduct: () => {
+            setOperationMode('deduct');
+            setOperationOpen(true);
+        },
+        openCreate: handleCreateClick,
+    }));
+
     return (
         <div className="space-y-6">
-            <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => { setOperationMode('grant'); setOperationOpen(true); }}>
-                    <ArrowUpCircle className="h-4 w-4" />
-                    充值
-                </Button>
-                <Button variant="outline" onClick={() => { setOperationMode('deduct'); setOperationOpen(true); }}>
-                    <ArrowDownCircle className="h-4 w-4" />
-                    扣除
-                </Button>
-                <Button onClick={handleCreateClick}>
-                    <Plus className="h-4 w-4" />
-                    添加货币
-                </Button>
-            </div>
-
             <CurrencyOperationDialog 
                 open={operationOpen}
                 onOpenChange={setOperationOpen}

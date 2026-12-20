@@ -19,6 +19,8 @@ import { AdsProvider } from '@/extensions/ads/components';
 import { EmojiProvider } from '@/components/common/Emoji/EmojiProvider';
 import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
 import { paymentApi } from '@/extensions/payment/api';
+import { badgesApi } from '@/extensions/badges/api';
+import { AvatarFrameSettingsLink } from '@/extensions/shop/components/user/AvatarFrameSettingsLink';
 import { PaymentCheckoutDialog } from '@/extensions/payment/components/user/PaymentCheckoutDialog';
 import {
   PAYMENT_ORDER_STATUS_META,
@@ -63,8 +65,18 @@ const CLIENT_BINDINGS = {
   rewards: {
     globalWidgets: [AutoCheckIn],
   },
-  shop: {},
-  badges: {},
+  shop: {
+    slots: {
+      'profile.avatar.actions': [
+        { key: 'avatar-frame-link', order: 10, component: AvatarFrameSettingsLink },
+      ],
+    },
+  },
+  badges: {
+    service: {
+      api: badgesApi,
+    },
+  },
   membership: {},
   payment: {
     service: {

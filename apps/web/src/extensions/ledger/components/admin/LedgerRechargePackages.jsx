@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { Plus } from 'lucide-react';
+import { useState, useEffect, useCallback, useImperativeHandle } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -28,7 +27,7 @@ import {
 /**
  * 管理员：法币充值虚拟币套餐管理（归属 ledger 扩展，需配合可选 payment 扩展）
  */
-export function LedgerRechargePackages() {
+export function LedgerRechargePackages({ ref } = {}) {
   const [packages, setPackages] = useState([]);
   const [currencies, setCurrencies] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -183,15 +182,12 @@ export function LedgerRechargePackages() {
     }
   };
 
+  useImperativeHandle(ref, () => ({
+    openCreate,
+  }));
+
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <Button onClick={openCreate} className="gap-1.5">
-          <Plus className="h-4 w-4" />
-          新建套餐
-        </Button>
-      </div>
-
       <DataTable
         loading={loading}
         data={packages}
