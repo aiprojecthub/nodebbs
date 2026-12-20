@@ -65,11 +65,13 @@ export default function ProfileSidebar() {
   // 从已启用扩展清单按分组动态收集个人中心菜单项
   const extProfileNavByGroup = useMemo(() => {
     const grouped = {};
+    const hasPaymentEnabled = extensionRegistry.has('payment');
     const items = extensionRegistry
       .getNavItems('profileNav')
       .filter(
         (item) =>
           (!item.requiresWallet || isWalletEnabled) &&
+          (!item.requiresWalletOrPayment || isWalletEnabled || hasPaymentEnabled) &&
           (!item.requiredCapability || Boolean(profileCapabilities[item.requiredCapability])),
       );
 

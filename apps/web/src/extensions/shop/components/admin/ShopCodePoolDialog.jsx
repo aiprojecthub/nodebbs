@@ -42,7 +42,7 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
 
   const limit = 15;
 
-  const fetchCodes = useCallback(async (targetPage = page) => {
+  const fetchCodes = useCallback(async (targetPage = 1) => {
     if (!item?.id) return;
     setLoading(true);
     try {
@@ -55,8 +55,9 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
     } finally {
       setLoading(false);
     }
-  }, [item?.id, page]);
+  }, [item?.id]);
 
+  // 仅在弹窗打开或切换商品时重置到第 1 页并加载，避免翻页时循环重置回第 1 页
   useEffect(() => {
     if (open && item?.id) {
       setPage(1);

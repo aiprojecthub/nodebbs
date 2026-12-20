@@ -21,6 +21,10 @@ import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
 import { paymentApi } from '@/extensions/payment/api';
 import { badgesApi } from '@/extensions/badges/api';
 import { AvatarFrameSettingsLink } from '@/extensions/shop/components/user/AvatarFrameSettingsLink';
+import {
+  HeaderMembershipSubtitle,
+  HeaderMembershipMenuItem,
+} from '@/extensions/membership/components/HeaderMembershipSlots';
 import { PaymentCheckoutDialog } from '@/extensions/payment/components/user/PaymentCheckoutDialog';
 import {
   PAYMENT_ORDER_STATUS_META,
@@ -77,7 +81,16 @@ const CLIENT_BINDINGS = {
       api: badgesApi,
     },
   },
-  membership: {},
+  membership: {
+    slots: {
+      'header.userMenu.subtitle': [
+        { key: 'membership-subtitle', order: 10, component: HeaderMembershipSubtitle },
+      ],
+      'header.userMenu.items': [
+        { key: 'membership-center', order: 20, component: HeaderMembershipMenuItem },
+      ],
+    },
+  },
   payment: {
     service: {
       api: paymentApi,

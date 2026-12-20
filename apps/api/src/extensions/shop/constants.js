@@ -14,14 +14,12 @@ export const VALID_FULFILLMENT_MODES = Object.values(FULFILLMENT_MODES);
 export const STOCK_MODES = {
   COUNTER: 'counter', // 数字库存（null 表示无限）
   CODE_POOL: 'code_pool', // 由 shop_code_pool 实时计算
-  UNLIMITED: 'unlimited', // 无限库存
 };
 
 export const VALID_STOCK_MODES = Object.values(STOCK_MODES);
 
 export const SHOP_ORDER_STATUSES = {
   PENDING: 'pending',
-  PAID: 'paid',
   AWAITING_FULFILLMENT: 'awaiting_fulfillment',
   SHIPPED: 'shipped',
   FULFILLED: 'fulfilled',

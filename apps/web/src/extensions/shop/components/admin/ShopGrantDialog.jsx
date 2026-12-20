@@ -9,13 +9,7 @@ import { Switch } from '@/components/ui/switch';
 import { FormDialog } from '@/components/common/FormDialog';
 import { UserSearchSelect } from '@/components/common/UserSearchSelect';
 import { shopApi } from '@/extensions/shop/api';
-
-const DURATION_PRESETS = [
-  { label: '7 天', days: 7 },
-  { label: '30 天', days: 30 },
-  { label: '90 天', days: 90 },
-  { label: '365 天', days: 365 },
-];
+import { DURATION_PRESETS } from '@/lib/commerce';
 
 /**
  * 管理员手动发放商城物品弹窗（支持下架/非卖品头像框、勋章及背包道具）

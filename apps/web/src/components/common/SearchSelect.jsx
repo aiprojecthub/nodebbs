@@ -3,7 +3,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverAnchor } from '@/components/ui/popover';
-import { Loader2, Search, X } from 'lucide-react';
+import { Loader2, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 /**
@@ -47,7 +47,6 @@ export function SearchSelect({
   const listRef = useRef(null);
   const anchorRef = useRef(null);
   const inputRef = useRef(null);
-  const searchingRef = useRef(false);
   const searchFnRef = useRef(searchFn);
   const requestSeqRef = useRef(0);
   const debounceTimerRef = useRef(null);
@@ -65,12 +64,10 @@ export function SearchSelect({
       setOpen(false);
       setHighlightedIndex(-1);
       setSearching(false);
-      searchingRef.current = false;
       return;
     }
 
     const reqSeq = ++requestSeqRef.current;
-    searchingRef.current = true;
     setSearching(true);
     try {
       const results = await searchFnRef.current(trimmed);
@@ -86,7 +83,6 @@ export function SearchSelect({
       setOpen(false);
     } finally {
       if (reqSeq === requestSeqRef.current) {
-        searchingRef.current = false;
         setSearching(false);
       }
     }

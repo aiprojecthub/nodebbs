@@ -330,13 +330,20 @@ export default async function rolesRoutes(fastify, options) {
         return reply.code(400).send({ error: '系统角色不能删除' });
       }
 
-      // 删除前先清除拥有该角色的用户的权限缓存
-      await permission.clearRolePermissionCache(id);
-
-      // 删除前通知扩展执行关联清理（如 invitations 清理对应角色规则）
+      // 删除前通知扩展执行关联校验或清理（如 membership 拦截删除绑定角色、invitations 清理对应角色规则）
       if (fastify.roleLifecycle) {
-        await fastify.roleLifecycle.runBeforeDelete(role);
+        try {
+          await fastify.roleLifecycle.runBeforeDelete(role);
+        } catch (error) {
+          if (error.statusCode) {
+            return reply.code(error.statusCode).send({ error: error.message });
+          }
+          throw error;
+        }
       }
+
+      // 校验通过后再清除拥有该角色的用户的权限缓存
+      await permission.clearRolePermissionCache(id);
 
       await db.delete(roles).where(eq(roles.id, id));
 

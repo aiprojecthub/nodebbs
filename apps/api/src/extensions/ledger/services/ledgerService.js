@@ -1,6 +1,6 @@
 import db from '../../../db/index.js';
 import { sysCurrencies, sysAccounts, sysTransactions } from '../schema.js';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, inArray } from 'drizzle-orm';
 import { DEFAULT_CURRENCY_CODE, TRANSACTION_DIRECTIONS } from '../constants.js';
 
 /**
@@ -954,5 +954,30 @@ export class LedgerService {
       console.error(`[Ledger] Error getting currency name for ${currencyCode}:`, error);
       return currencyCode;
     }
+  }
+
+  /**
+   * 批量获取货币展示元数据（供零依赖扩展如 membership 通过 fastify.ledger 按需读取）
+   * @param {string[]} codes
+   * @returns {Promise<Map<string, { code: string, name: string, symbol: string, precision: number, isActive: boolean }>>}
+   */
+  async getCurrenciesMap(codes = []) {
+    const uniqueCodes = [...new Set((codes || []).filter(Boolean))];
+    const map = new Map();
+    if (uniqueCodes.length === 0) return map;
+    const rows = await db
+      .select({
+        code: sysCurrencies.code,
+        name: sysCurrencies.name,
+        symbol: sysCurrencies.symbol,
+        precision: sysCurrencies.precision,
+        isActive: sysCurrencies.isActive,
+      })
+      .from(sysCurrencies)
+      .where(inArray(sysCurrencies.code, uniqueCodes));
+    for (const row of rows) {
+      map.set(row.code, row);
+    }
+    return map;
   }
 }

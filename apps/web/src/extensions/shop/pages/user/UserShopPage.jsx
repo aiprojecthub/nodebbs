@@ -7,8 +7,10 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDefaultCurrencyName, DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/contexts/LedgerContext';
 import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
-import { shopApi, ledgerApi } from '@/lib/api';
+import { shopApi } from '@/extensions/shop/api';
+import { ledgerApi } from '@/extensions/ledger/api';
 import { clientExtensionRegistry } from '@/extensions/client';
+import { generateIdemKey } from '@/lib/commerce';
 import { useShopItems } from '@/extensions/shop/hooks/useShopItems';
 import { ItemTypeSelector } from '@/extensions/shop/components/shared/ItemTypeSelector';
 import { PurchaseDialog } from '@/extensions/shop/components/user/PurchaseDialog';
@@ -19,13 +21,14 @@ import { ShopItemGrid } from '@/extensions/shop/components/user/ShopItemGrid';
 
 export default function UserShopPage() {
   const router = useRouter();
-  const { isAuthenticated, updateUser } = useAuth();
+  const { isAuthenticated, updateUser, openLoginDialog } = useAuth();
   const currencyName = useDefaultCurrencyName();
   const [itemType, setItemType] = useState('all');
   const [selectedItem, setSelectedItem] = useState(null);
   const [buyDialogOpen, setBuyDialogOpen] = useState(false);
   const [buyMode, setBuyMode] = useState('buy');
   const [isBuying, setIsBuying] = useState(false);
+  const checkoutIdemKeyRef = useRef(null);
   
   // 勋章解锁状态
   const [unlockedBadge, setUnlockedBadge] = useState(null);
@@ -69,9 +72,10 @@ export default function UserShopPage() {
 
   const handleBuyClick = (item, mode = 'buy') => {
     if (!isAuthenticated) {
-      toast.error('请先登录');
+      openLoginDialog?.();
       return;
     }
+    checkoutIdemKeyRef.current = generateIdemKey('shop');
     setSelectedItem(item);
     setBuyMode(mode);
     setBuyDialogOpen(true);
@@ -80,6 +84,8 @@ export default function UserShopPage() {
   const handleBuy = async (data = {}) => {
     if (!selectedItem) return;
     const { isGift, receiverId, message, quantity = 1, paymentProvider, buyerFormData } = data;
+    const idemKey = checkoutIdemKeyRef.current || generateIdemKey('shop');
+    checkoutIdemKeyRef.current = idemKey;
 
     setIsBuying(true);
     try {
@@ -89,6 +95,10 @@ export default function UserShopPage() {
         const scene = paymentService.pickDefaultScene
           ? paymentService.pickDefaultScene(provObj)
           : (provObj?.supportedScenes?.[0] || '');
+        if (!scene) {
+          toast.error('当前支付方式暂未配置可用支付场景，请更换其他方式');
+          return;
+        }
 
         const res = await shopApi.createExternalOrder({
           itemId: selectedItem.id,
@@ -97,9 +107,11 @@ export default function UserShopPage() {
           ...(buyerFormData ? { buyerFormData } : {}),
           provider: paymentProvider,
           scene,
+          idempotencyKey: idemKey,
           returnUrl: typeof window !== 'undefined' ? window.location.href : undefined,
         });
 
+        checkoutIdemKeyRef.current = null;
         setBuyDialogOpen(false);
         setPendingCheckoutContext({ item: selectedItem, isGift: !!isGift, quantity });
         setActivePayOrder(res.order);
@@ -110,11 +122,13 @@ export default function UserShopPage() {
 
       if (isGift) {
         await shopApi.giftItem(selectedItem.id, receiverId, message, quantity, {
+          idempotencyKey: idemKey,
           buyerFormData,
         });
         toast.success('赠送成功！');
       } else {
         const buyRes = await shopApi.buyItem(selectedItem.id, quantity, {
+          idempotencyKey: idemKey,
           buyerFormData,
         });
 
@@ -130,6 +144,7 @@ export default function UserShopPage() {
         }
       }
 
+      checkoutIdemKeyRef.current = null;
       // 关闭购买对话框
       setBuyDialogOpen(false);
 
@@ -170,6 +185,8 @@ export default function UserShopPage() {
 
       setSelectedItem(null);
     } catch (error) {
+      // 业务失败时重置幂等键，避免用户修改参数或重试时命中旧键
+      checkoutIdemKeyRef.current = generateIdemKey('shop');
       toast.error(error.message || '购买失败');
     } finally {
       setIsBuying(false);

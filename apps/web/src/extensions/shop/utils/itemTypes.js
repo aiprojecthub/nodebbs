@@ -17,7 +17,6 @@ export const ITEM_TYPES = {
 export const STOCK_MODES = {
   COUNTER: 'counter',
   CODE_POOL: 'code_pool',
-  UNLIMITED: 'unlimited',
 };
 
 export const ITEM_STATUS_FILTERS = {

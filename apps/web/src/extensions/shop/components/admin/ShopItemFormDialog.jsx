@@ -30,28 +30,16 @@ import {
 import { shopApi } from '@/extensions/shop/api';
 import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
 import { AvatarFrameVisualEditor } from '@/extensions/shop/components/admin/AvatarFrameVisualEditor';
+import { ShopItemPricingSection } from '@/extensions/shop/components/admin/ShopItemPricingSection';
 import { clientExtensionRegistry } from '@/extensions/client';
 import { ledgerApi } from '@/extensions/ledger/api';
 import { DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/constants';
 import { parseCurrencyInput, toEditableCurrencyValue } from '@/extensions/ledger/utils/formatters';
+import { detectPayMode } from '@/lib/commerce';
 import { useAuth } from '@/contexts/AuthContext';
 import { FormDialog } from '@/components/common/FormDialog';
 import { ImageUpload } from '@/components/common/ImageUpload';
 import { JsonFormatActions, getJsonStatus } from '@/components/common/JsonFormatActions';
-
-const DURATION_PRESETS = [
-  { label: '永久', value: '' },
-  { label: '7天', value: '7' },
-  { label: '30天', value: '30' },
-  { label: '90天', value: '90' },
-  { label: '365天', value: '365' },
-];
-
-const PAY_MODES = [
-  { value: 'ledger', label: '站内货币' },
-  { value: 'fiat', label: '人民币直购' },
-  { value: 'both', label: '两者皆可' },
-];
 
 function toDateTimeLocalValue(isoStr) {
   if (!isoStr) return '';
@@ -76,14 +64,6 @@ function detectCheckoutPreset(checkoutSchema) {
     return checkoutSchema.preset;
   }
   return 'none';
-}
-
-function detectPayMode(allowLedgerPay, fiatFen) {
-  const allowLedger = allowLedgerPay !== false;
-  const hasFiat = Number(fiatFen) > 0;
-  if (allowLedger && hasFiat) return 'both';
-  if (!allowLedger) return 'fiat';
-  return 'ledger';
 }
 
 /**
@@ -134,6 +114,7 @@ export function ShopItemFormDialog({
   const [showAdvanced, setShowAdvanced] = useState(false);
 
   const badgesService = clientExtensionRegistry.getService('badges');
+  const hasPayment = Boolean(clientExtensionRegistry.getService('payment'));
 
   // 若站点未启用 badges 扩展，自动隐藏「勋章」类型卡片
   const registeredTypes = useMemo(() => {
@@ -655,152 +636,18 @@ export function ShopItemFormDialog({
           </div>
         )}
 
-        {/* 4. 定价与库存（三选一支付方式，零术语） */}
-        <div className="space-y-3 rounded-lg border border-border p-3.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <Label className="text-sm font-medium">定价与库存</Label>
-            <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
-              {PAY_MODES.map((m) => (
-                <button
-                  key={m.value}
-                  type="button"
-                  onClick={() => setFormData((prev) => ({ ...prev, payMode: m.value }))}
-                  className={cn(
-                    'px-2.5 py-1 text-xs font-medium rounded-sm transition-colors cursor-pointer',
-                    formData.payMode === m.value
-                      ? 'bg-background text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {allowLedgerPay && (
-              <>
-                <div className="space-y-1.5">
-                  <Label htmlFor="shopItemPrice" className="text-xs">
-                    站内价格{selectedCurrencyPrecision > 0 ? ` (${selectedCurrencyPrecision}位小数)` : ''}
-                  </Label>
-                  <Input
-                    id="shopItemPrice"
-                    type="number"
-                    min="0"
-                    step={selectedCurrencyPrecision > 0 ? (1 / 10 ** selectedCurrencyPrecision).toFixed(selectedCurrencyPrecision) : '1'}
-                    value={formData.price}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, price: e.target.value }))}
-                    placeholder="0"
-                    className="tabular-nums"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="shopItemCurrency" className="text-xs">货币</Label>
-                  <Select
-                    value={formData.currencyCode}
-                    onValueChange={(value) => setFormData((prev) => ({ ...prev, currencyCode: value }))}
-                  >
-                    <SelectTrigger id="shopItemCurrency" className="w-full">
-                      <SelectValue placeholder="选择货币" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {currencies.map((currency) => (
-                        <SelectItem key={currency.code} value={currency.code}>
-                          {currency.symbol} {currency.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </>
-            )}
-
-            {showFiatInput && (
-              <div className="space-y-1.5">
-                <Label htmlFor="shopItemFiatPrice" className="text-xs">人民币售价（元）*</Label>
-                <Input
-                  id="shopItemFiatPrice"
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  value={fiatPriceInput}
-                  onChange={(e) => setFiatPriceInput(e.target.value)}
-                  placeholder="例如 9.90"
-                  className="tabular-nums"
-                />
-              </div>
-            )}
-
-            {!isCodeDelivery && (
-              <div className="space-y-1.5">
-                <Label htmlFor="shopItemStock" className="text-xs">库存（留空不限）</Label>
-                <Input
-                  id="shopItemStock"
-                  type="number"
-                  min="0"
-                  value={formData.stock === null ? '' : formData.stock}
-                  onChange={(e) =>
-                    setFormData((prev) => ({
-                      ...prev,
-                      stock: e.target.value === '' ? null : e.target.value,
-                    }))
-                  }
-                  placeholder="不限"
-                  className="tabular-nums"
-                />
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* 4.5 有效天数（头像框 / 勋章支持限时或永久） */}
-        {supportsDuration && (
-          <div className="space-y-2 rounded-lg border border-border p-3.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <Label htmlFor="shopItemDurationDays" className="text-sm font-medium">
-                有效时长（留空为永久）
-              </Label>
-              <div className="flex flex-wrap gap-1">
-                {DURATION_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() =>
-                      setFormData((prev) => ({ ...prev, durationDays: preset.value }))
-                    }
-                    className={cn(
-                      'px-2 py-0.5 rounded border text-xs transition-colors cursor-pointer',
-                      String(formData.durationDays) === preset.value
-                        ? 'border-primary bg-primary/10 text-primary font-medium'
-                        : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Input
-                id="shopItemDurationDays"
-                type="number"
-                min="1"
-                value={formData.durationDays}
-                onChange={(e) =>
-                  setFormData((prev) => ({ ...prev, durationDays: e.target.value }))
-                }
-                placeholder="永久有效"
-                className="w-36 h-8 text-sm tabular-nums"
-              />
-              <span className="text-xs text-muted-foreground">
-                天（限时期间再次购买将自动顺延天数）
-              </span>
-            </div>
-          </div>
-        )}
+        {/* 4. 定价、库存与有效时长（已拆分为独立子组件，按 payment 扩展启停自动隐藏法币直购） */}
+        <ShopItemPricingSection
+          formData={formData}
+          setFormData={setFormData}
+          fiatPriceInput={fiatPriceInput}
+          setFiatPriceInput={setFiatPriceInput}
+          currencies={currencies}
+          selectedCurrencyPrecision={selectedCurrencyPrecision}
+          hasPayment={hasPayment}
+          isCodeDelivery={isCodeDelivery}
+          supportsDuration={supportsDuration}
+        />
 
         {/* 5. 头像框可视化样式编辑器 或 普通商品图片上传 */}
         {isAvatarFrame ? (

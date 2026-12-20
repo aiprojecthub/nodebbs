@@ -3,6 +3,7 @@ import { badges, userBadges } from '../schema.js';
 import { users } from '../../../db/schema.js';
 import { eq, and, or, isNull, gt, inArray, count } from 'drizzle-orm';
 import { EVENTS } from '../../../constants/events.js';
+import { computeStackedExpiry, recomputeExpiryFromGrants } from '../../../utils/duration.js';
 
 const BADGE_EFFECTS_CACHE_TTL = 600; // 10 分钟
 
@@ -176,16 +177,29 @@ export async function grantBadge(
   userId,
   badgeId,
   source = 'system',
-  { tx = db, reason = null, expiresAt = null, durationDays = undefined, cache = null } = {}
+  { tx = db, reason = null, expiresAt = null, durationDays = undefined, cache = null, onAfterCommit = null } = {}
 ) {
   const now = new Date();
+  const scheduleInvalidate = async () => {
+    if (!cache) return;
+    if (typeof onAfterCommit === 'function') {
+      onAfterCommit(() => invalidateBadgeEffectsCache(cache, userId));
+    } else if (tx === db) {
+      await invalidateBadgeEffectsCache(cache, userId);
+    } else {
+      setImmediate(() => {
+        invalidateBadgeEffectsCache(cache, userId).catch(() => {});
+      });
+    }
+  };
+
   const normalizedDays =
     durationDays !== undefined && durationDays !== null
       ? Math.max(1, Math.floor(Number(durationDays)))
       : durationDays;
   const parsedExpiresAt =
     normalizedDays && normalizedDays > 0
-      ? new Date(now.getTime() + normalizedDays * SECONDS_PER_DAY * 1000)
+      ? new Date(now.getTime() + normalizedDays * 86400 * 1000)
       : normalizedDays === null
         ? null
         : expiresAt
@@ -208,7 +222,7 @@ export async function grantBadge(
     .returning();
 
   if (inserted.length > 0) {
-    await invalidateBadgeEffectsCache(cache, userId);
+    await scheduleInvalidate();
     return { ...inserted[0], isNew: true, previousExpiresAt: null };
   }
 
@@ -236,33 +250,36 @@ export async function grantBadge(
       .where(eq(userBadges.id, existing.id))
       .returning();
 
-    await invalidateBadgeEffectsCache(cache, userId);
+    await scheduleInvalidate();
     return { ...reactivated, isNew: true, previousExpiresAt: null };
   }
 
-  // 若当前为有限期有效徽章，支持顺延天数或升级为永久
+  // 若当前为有限期有效徽章，复用底座通用时长叠加工具顺延或升级永久
   if (existing.expiresAt && new Date(existing.expiresAt) > now) {
-    const previousExpiresAt = new Date(existing.expiresAt).toISOString();
-    const isUpgradePermanent =
-      normalizedDays === null || (normalizedDays === undefined && expiresAt === null);
-    const nextExp = isUpgradePermanent
-      ? null
-      : normalizedDays > 0
-        ? new Date(new Date(existing.expiresAt).getTime() + normalizedDays * SECONDS_PER_DAY * 1000)
-        : undefined;
-
-    if (nextExp !== undefined) {
+    const isExplicitDays = normalizedDays !== undefined;
+    if (isExplicitDays || expiresAt === null) {
+      const stacked = computeStackedExpiry(
+        existing.expiresAt,
+        normalizedDays ?? null,
+        now,
+        { exists: true }
+      );
       const [updated] = await tx
         .update(userBadges)
         .set({
           source,
           reason: reason || existing.reason,
-          expiresAt: nextExp,
+          expiresAt: stacked.expiresAt,
         })
         .where(eq(userBadges.id, existing.id))
         .returning();
-      await invalidateBadgeEffectsCache(cache, userId);
-      return { ...updated, isNew: false, extended: true, previousExpiresAt };
+      await scheduleInvalidate();
+      return {
+        ...updated,
+        isNew: false,
+        extended: true,
+        previousExpiresAt: stacked.previousExpiresAt ? stacked.previousExpiresAt.toISOString() : null,
+      };
     }
   }
 
@@ -270,18 +287,38 @@ export async function grantBadge(
 }
 
 /**
- * 撤销用户的徽章（支持外部事务透传、多笔限时续期按天数无损扣减，以及限时升永久退款恢复原到期时间）
+ * 撤销用户的徽章（支持基于剩余有效授予记录精确重算，杜绝多单续期退款误删剩余时长或复活已退时长）
  * @param {number} userId - 用户 ID
  * @param {number} badgeId - 徽章 ID
- * @param {{ tx?: object, cache?: object, deductDays?: number|null, restoreExpiresAt?: Date|string|null }} [options]
- * @returns {Promise<boolean>} 是否成功撤销或调整
+ * @param {{ tx?: object, cache?: object, onAfterCommit?: Function, remainingGrants?: Array|null, deductDays?: number|null, restoreExpiresAt?: Date|string|null }} [options]
+ * @returns {Promise<boolean>}
  */
 export async function revokeUserBadge(
   userId,
   badgeId,
-  { tx = db, cache = null, deductDays = null, restoreExpiresAt = null } = {}
+  {
+    tx = db,
+    cache = null,
+    onAfterCommit = null,
+    remainingGrants = null,
+    deductDays = null,
+    restoreExpiresAt = null,
+  } = {}
 ) {
   const now = new Date();
+  const scheduleInvalidate = async () => {
+    if (!cache) return;
+    if (typeof onAfterCommit === 'function') {
+      onAfterCommit(() => invalidateBadgeEffectsCache(cache, userId));
+    } else if (tx === db) {
+      await invalidateBadgeEffectsCache(cache, userId);
+    } else {
+      setImmediate(() => {
+        invalidateBadgeEffectsCache(cache, userId).catch(() => {});
+      });
+    }
+  };
+
   const [current] = await tx
     .select()
     .from(userBadges)
@@ -291,47 +328,70 @@ export async function revokeUserBadge(
 
   if (!current) return false;
 
-  const parsedDeductDays = deductDays && Number(deductDays) > 0 ? Math.floor(Number(deductDays)) : null;
-
-  // 场景 A：退款的是限时订单 -> 按订单授予天数扣减（不吞掉后续续期，也不撤销已升级为永久的勋章）
-  if (parsedDeductDays) {
-    if (current.expiresAt === null) {
-      return false;
-    }
-    const nextExp = new Date(
-      new Date(current.expiresAt).getTime() - parsedDeductDays * SECONDS_PER_DAY * 1000
-    );
-    if (nextExp > now) {
+  // 优先路径：调用方传入剩余未退授予记录（商城多笔订单重算）
+  if (Array.isArray(remainingGrants)) {
+    const recomputed = recomputeExpiryFromGrants(remainingGrants);
+    if (recomputed.hasAny && (recomputed.isPermanent || (recomputed.expiresAt && recomputed.expiresAt > now))) {
       await tx
         .update(userBadges)
-        .set({ expiresAt: nextExp })
+        .set({ expiresAt: recomputed.isPermanent ? null : recomputed.expiresAt })
         .where(eq(userBadges.id, current.id));
-      await invalidateBadgeEffectsCache(cache, userId);
+      await scheduleInvalidate();
+      return true;
+    }
+    const deleted = await tx
+      .delete(userBadges)
+      .where(eq(userBadges.id, current.id))
+      .returning();
+    if (deleted.length > 0) await scheduleInvalidate();
+    return deleted.length > 0;
+  }
+
+  // 兼容旧调用方式（无 remainingGrants 时）
+  const parsedDeductDays = deductDays && Number(deductDays) > 0 ? Math.floor(Number(deductDays)) : null;
+  if (parsedDeductDays) {
+    if (current.expiresAt === null) return false;
+    const nextExp = new Date(new Date(current.expiresAt).getTime() - parsedDeductDays * 86400 * 1000);
+    if (nextExp > now) {
+      await tx.update(userBadges).set({ expiresAt: nextExp }).where(eq(userBadges.id, current.id));
+      await scheduleInvalidate();
       return true;
     }
   } else if (restoreExpiresAt) {
-    // 场景 B：退款的是永久升级订单 -> 若升级前仍有未过期剩余时间则无损恢复
     const prevDate = new Date(restoreExpiresAt);
     if (!Number.isNaN(prevDate.getTime()) && prevDate > now) {
-      await tx
-        .update(userBadges)
-        .set({ expiresAt: prevDate })
-        .where(eq(userBadges.id, current.id));
-      await invalidateBadgeEffectsCache(cache, userId);
+      await tx.update(userBadges).set({ expiresAt: prevDate }).where(eq(userBadges.id, current.id));
+      await scheduleInvalidate();
       return true;
     }
   }
 
-  const result = await tx
-    .delete(userBadges)
-    .where(eq(userBadges.id, current.id))
-    .returning();
-
+  const result = await tx.delete(userBadges).where(eq(userBadges.id, current.id)).returning();
   if (result.length > 0) {
-    await invalidateBadgeEffectsCache(cache, userId);
+    await scheduleInvalidate();
   }
-
   return result.length > 0;
+}
+
+/**
+ * 批量统计指定勋章的有效持有用户数（供商城管理端展示勋章商品持有统计）
+ * @param {number[]} badgeIds
+ * @returns {Promise<Map<number, number>>}
+ */
+export async function getBadgeHolderCountsMap(badgeIds) {
+  const map = new Map();
+  if (!Array.isArray(badgeIds) || badgeIds.length === 0) return map;
+
+  const rows = await db
+    .select({ badgeId: userBadges.badgeId, total: count() })
+    .from(userBadges)
+    .where(and(inArray(userBadges.badgeId, badgeIds), notExpiredBadgeCondition()))
+    .groupBy(userBadges.badgeId);
+
+  for (const row of rows) {
+    map.set(row.badgeId, Number(row.total || 0));
+  }
+  return map;
 }
 
 /**
@@ -682,7 +742,13 @@ export async function updateUserBadgeDisplay(userBadgeId, userId, data) {
   const [result] = await db
     .update(userBadges)
     .set(updateData)
-    .where(and(eq(userBadges.id, userBadgeId), eq(userBadges.userId, userId)))
+    .where(
+      and(
+        eq(userBadges.id, userBadgeId),
+        eq(userBadges.userId, userId),
+        notExpiredBadgeCondition()
+      )
+    )
     .returning();
   
   return result || null;

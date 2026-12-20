@@ -127,19 +127,23 @@ function readWebEnabledExtensions() {
   return ids;
 }
 
-/** 递归收集目录下所有 .js 文件 */
-function walkJsFiles(dir) {
+/** 递归收集目录下所有 .js / .jsx 文件 */
+function walkSourceFiles(dir, exts = ['.js']) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      out.push(...walkJsFiles(full));
-    } else if (entry.isFile() && entry.name.endsWith('.js')) {
+      out.push(...walkSourceFiles(full, exts));
+    } else if (entry.isFile() && exts.some((ext) => entry.name.endsWith(ext))) {
       out.push(full);
     }
   }
   return out;
+}
+
+function walkJsFiles(dir) {
+  return walkSourceFiles(dir, ['.js']);
 }
 
 /** 解析 db/schema.js 中处于激活状态的扩展 schema re-export */
@@ -241,6 +245,60 @@ async function runCheck() {
         errors.push(`[架构边界] ${path.relative(ROOT, filePath)} 违规 import 了 modules/`);
       }
       forbiddenImportRegex.lastIndex = 0;
+    }
+  }
+
+  // 5. 校验前端扩展边界：
+  //    a) 严禁跨扩展直接 import 未声明为依赖的其他扩展（保证 membership 等扩展零依赖可独立裁剪）
+  //    b) 严禁在核心目录（components/、lib/）或业务模块中直接静态 import membership/shop/payment（须走 ExtensionSlot / clientExtensionRegistry）
+  //    c) 严禁在前端非组合根文件中静态 import 已停用的扩展目录
+  const webExtImportRegex =
+    /(?:^|\n)\s*(?:import|export)\s+[\s\S]*?from\s+['"](?:@\/extensions\/|\.\.\/extensions\/)([a-z0-9_-]+)(?:\/[^'"]*)?['"]/g;
+  const webCompositionAllowlist = new Set([
+    'apps/web/src/extensions/index.js',
+    'apps/web/src/extensions/client.js',
+    'apps/web/src/extensions/server.js',
+  ]);
+  const strictSlotOnlyExtensions = new Set(['membership']);
+  const strictCrossExtChecked = new Set(['membership', 'shop', 'payment']);
+
+  for (const filePath of walkSourceFiles(path.join(ROOT, 'apps/web/src'), ['.js', '.jsx'])) {
+    const relPath = path.relative(ROOT, filePath).replace(/\\/g, '/');
+    if (webCompositionAllowlist.has(relPath)) continue;
+
+    const content = fs.readFileSync(filePath, 'utf8');
+    const selfExtMatch = relPath.match(/^apps\/web\/src\/extensions\/([^/]+)\//);
+    const selfExtId = selfExtMatch ? selfExtMatch[1] : null;
+    const isAppThinRoute = relPath.startsWith('apps/web/src/app/');
+
+    for (const match of content.matchAll(webExtImportRegex)) {
+      const targetExtId = match[1];
+      if (!EXTENSION_CATALOG[targetExtId]) continue;
+
+      if (!webSet.has(targetExtId)) {
+        errors.push(`[前端边界] ${relPath} 静态引用了已停用扩展 "${targetExtId}"，将导致 ext:prune 后编译失败`);
+        continue;
+      }
+
+      if (selfExtId) {
+        if (selfExtId === targetExtId) continue;
+        const declaredDeps = EXTENSION_CATALOG[selfExtId]?.dependencies || [];
+        if (!declaredDeps.includes(targetExtId)) {
+          const msg = `[前端边界] ${relPath} 跨扩展静态引用了 "${targetExtId}"，但 "${selfExtId}" 未声明对其依赖（请改用 clientExtensionRegistry）`;
+          if (strictCrossExtChecked.has(selfExtId)) {
+            errors.push(msg);
+          } else {
+            warnings.push(msg);
+          }
+        }
+        continue;
+      }
+
+      if (!isAppThinRoute && strictSlotOnlyExtensions.has(targetExtId)) {
+        errors.push(
+          `[前端边界] ${relPath} 直接静态引用了可选扩展 "${targetExtId}"，请改为 <ExtensionSlot> 或 clientExtensionRegistry`
+        );
+      }
     }
   }
 

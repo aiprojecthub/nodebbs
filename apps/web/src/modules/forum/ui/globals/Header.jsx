@@ -17,7 +17,6 @@ import {
   Mail,
   Shield,
   Wallet,
-  Crown,
   ChevronDown,
   ExternalLink,
 } from 'lucide-react';
@@ -46,8 +45,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useSettings } from '@/contexts/SettingsContext';
 import { useForumTheme } from '@/contexts/ThemeContext';
 import { useLedger } from '@/extensions/ledger/contexts/LedgerContext';
-import { isExtensionEnabled } from '@/extensions';
-import { formatMembershipExpiry } from '@/extensions/membership/utils/formatters';
+import { ExtensionSlot } from '@/extensions/ExtensionSlot';
 import { usePermission } from '@/hooks/usePermission';
 import { PRIMARY_NAV_ITEMS } from '@/modules/forum/ui/constants/navigation';
 import { Loading } from '@/components/common/Loading';
@@ -66,8 +64,6 @@ export default function Header() {
   const { settings } = useSettings();
   const { layout, forumTheme } = useForumTheme();
   const { isWalletEnabled } = useLedger();
-  const isMembershipEnabled = isExtensionEnabled('membership');
-  const membershipExpiry = formatMembershipExpiry(user?.membership);
   const customNavLinks = forumTheme?.navigation?.customLinks || [];
   const { hasDashboardAccess } = usePermission();
   const { hasSidebar, open: sidebarDrawerOpen } = useMobileSidebarState();
@@ -290,29 +286,10 @@ export default function Header() {
                                 <span className="text-xs text-muted-foreground font-normal truncate">
                                   @{user?.username}
                                 </span>
-                                {isMembershipEnabled && user?.membership && (
-                                  <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium truncate">
-                                    <Crown
-                                      className="h-3 w-3 shrink-0"
-                                      style={{ color: user.membership.color || '#f59e0b' }}
-                                    />
-                                    <span style={{ color: user.membership.color || undefined }}>
-                                      {user.membership.planName}
-                                    </span>
-                                    {membershipExpiry && (
-                                      <span
-                                        className={cn(
-                                          'font-normal',
-                                          membershipExpiry.expiringSoon
-                                            ? 'text-amber-600 dark:text-amber-400'
-                                            : 'text-muted-foreground'
-                                        )}
-                                      >
-                                        · {membershipExpiry.label}
-                                      </span>
-                                    )}
-                                  </span>
-                                )}
+                                <ExtensionSlot
+                                  name="header.userMenu.subtitle"
+                                  slotProps={{ user }}
+                                />
                               </div>
                             </div>
                           </DropdownMenuLabel>
@@ -348,34 +325,10 @@ export default function Header() {
                             </DropdownMenuItem>
                           )}
 
-                          {isMembershipEnabled && (
-                            <DropdownMenuItem asChild>
-                              <Link
-                                href="/profile/membership"
-                                className="cursor-pointer flex items-center justify-between gap-2"
-                              >
-                                <span className="flex items-center gap-2">
-                                  <Crown className="h-4 w-4 text-amber-500" />
-                                  会员中心
-                                </span>
-                                {user?.membership && (
-                                  <span
-                                    className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                                    style={
-                                      user.membership.color
-                                        ? {
-                                            backgroundColor: `${user.membership.color}1a`,
-                                            color: user.membership.color,
-                                          }
-                                        : undefined
-                                    }
-                                  >
-                                    {user.membership.planName}
-                                  </span>
-                                )}
-                              </Link>
-                            </DropdownMenuItem>
-                          )}
+                          <ExtensionSlot
+                            name="header.userMenu.items"
+                            slotProps={{ user }}
+                          />
 
                           <DropdownMenuItem asChild>
                             <Link href="/profile/settings" className="cursor-pointer">

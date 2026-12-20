@@ -24,6 +24,10 @@ export const OPLOG_ACTIONS = {
   DELETE_REVISION: 'delete_revision',
   CLEAR_REVISIONS: 'clear_revisions',
   SETTING_UPDATE: 'setting_update',
+  MEMBERSHIP_GRANT: 'membership_grant',
+  MEMBERSHIP_REVOKE: 'membership_revoke',
+  MEMBERSHIP_REFUND: 'membership_refund',
+  MEMBERSHIP_PLAN_UPDATE: 'membership_plan_update',
 };
 
 export const OPLOG_TARGET_TYPES = {

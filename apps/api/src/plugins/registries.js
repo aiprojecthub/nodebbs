@@ -169,12 +169,13 @@ async function registriesPlugin(fastify) {
     },
   });
 
-  // ============ 4.5 角色生命周期同步钩子 ============
+  // ============ 4.5 角色生命周期同步钩子与托管角色注册表 ============
   const beforeRoleDeleteHooks = new Map();
+  const managedRoleProviders = new Map();
 
   fastify.decorate('roleLifecycle', {
     /**
-     * 注册角色删除前的同步清理钩子（如 invitations 扩展清理关联的 invitation_rules）
+     * 注册角色删除前的同步清理/拦截钩子（如 invitations 清理关联规则、membership 阻止删除已绑定角色）
      * @param {string} name
      * @param {(role: object) => Promise<void>} hook
      */
@@ -191,6 +192,38 @@ async function registriesPlugin(fastify) {
           throw error;
         }
       }
+    },
+    /**
+     * 注册托管角色提供者（返回由扩展自动授予/回收的角色 ID 列表，防止后台通用用户角色编辑误覆盖）
+     * @param {string} name
+     * @param {() => Promise<Array<{ roleId: number, label?: string } | number>>} provider
+     */
+    registerManagedRoleProvider(name, provider) {
+      managedRoleProviders.set(name, provider);
+      fastify.log.debug(`[扩展点] roleLifecycle.managedRoleProvider 已注册: ${name}`);
+    },
+    async getManagedRoles() {
+      const result = new Map();
+      for (const [name, provider] of managedRoleProviders.entries()) {
+        try {
+          const items = await provider();
+          if (!Array.isArray(items)) continue;
+          for (const item of items) {
+            if (typeof item === 'number') {
+              result.set(item, { roleId: item, source: name, label: name });
+            } else if (item && typeof item.roleId === 'number') {
+              result.set(item.roleId, {
+                roleId: item.roleId,
+                source: name,
+                label: item.label || name,
+              });
+            }
+          }
+        } catch (error) {
+          fastify.log.error(error, `[扩展点] roleLifecycle.managedRoleProvider:${name} 执行失败`);
+        }
+      }
+      return result;
     },
   });
 

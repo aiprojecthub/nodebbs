@@ -3,6 +3,12 @@
 import { useState, useMemo, useEffect } from 'react';
 import { Sparkles, Image as ImageIcon, Code2, ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import {
+  parseAvatarFrameMetadata,
+  isImageAvatarFrame,
+  normalizeImageFrameConfig,
+  normalizeCssRing,
+} from '@/utils/avatarFrame';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -109,16 +115,6 @@ function normalizeColorPickerHex(raw, fallback = '#f59e0b') {
   return fallback;
 }
 
-function parseFrameJson(raw) {
-  if (!raw) return {};
-  try {
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 function parsePxNumber(val, fallback = 0) {
   if (val === undefined || val === null || val === '') return fallback;
   const n = parseFloat(String(val).replace(/px$/i, ''));
@@ -126,47 +122,33 @@ function parsePxNumber(val, fallback = 0) {
 }
 
 function extractCssRingConfig(frame) {
-  if (Array.isArray(frame.colors) && frame.colors.length > 0) {
-    const primary = normalizeColorPickerHex(frame.colors[0], '#f59e0b');
-    const secondary = frame.colors[1] ? normalizeColorPickerHex(frame.colors[1], primary) : primary;
-    const rawEffect = frame.effect || frame.animation || 'none';
-    const effect = ['shimmer', 'breathe', 'none'].includes(rawEffect) ? rawEffect : 'none';
-    const thickness = Number(frame.thickness);
+  const normalized = normalizeCssRing(frame);
+  if (!normalized) {
     return {
-      primaryColor: primary,
-      secondaryColor: secondary,
-      extraColors: frame.colors.slice(2),
-      thickness: [2, 2.5, 3].includes(thickness) ? thickness : 2.5,
-      effect,
-      glow: Boolean(frame.glow),
+      primaryColor: '#f59e0b',
+      secondaryColor: '#d97706',
+      extraColors: [],
+      thickness: 2.5,
+      effect: 'none',
+      glow: false,
     };
   }
-
-  // 兼容旧版 `{ border, shadow, animation }`
-  const match = String(frame.borderColor || frame.border || '').match(/#[0-9a-f]{3,8}/i);
-  const primary = match ? normalizeColorPickerHex(match[0]) : '#f59e0b';
-  const legacyAnim = String(frame.animation || '').toLowerCase();
-  const effect =
-    legacyAnim === 'spin' || legacyAnim === 'shimmer'
-      ? 'shimmer'
-      : legacyAnim === 'glow' || legacyAnim === 'pulse' || legacyAnim === 'breathe'
-        ? 'breathe'
-        : 'none';
+  const primary = normalizeColorPickerHex(normalized.colors[0], '#f59e0b');
+  const secondary = normalized.colors[1]
+    ? normalizeColorPickerHex(normalized.colors[1], primary)
+    : primary;
   return {
     primaryColor: primary,
-    secondaryColor: '#d97706',
-    extraColors: [],
-    thickness: 2.5,
-    effect,
-    glow: Boolean(frame.shadow) || effect !== 'none',
+    secondaryColor: secondary,
+    extraColors: normalized.colors.slice(2),
+    thickness: [2, 2.5, 3].includes(normalized.thickness) ? normalized.thickness : 2.5,
+    effect: normalized.effect,
+    glow: normalized.glow,
   };
 }
 
 /**
  * 头像框可视化样式编辑器
- * - 支持「图片头像框」（透明 PNG/WebP/APNG 框图 + 缩放/偏移/旋转微调）
- * - 支持「CSS 渐变光环」（独立装饰层，头像本体静止：静态渐变 / 柔和光晕呼吸 / 流光环绕）
- * - 实时多尺寸预览，高级 JSON 收纳在折叠区
  */
 export function AvatarFrameVisualEditor({
   metadata,
@@ -177,22 +159,29 @@ export function AvatarFrameVisualEditor({
 }) {
   const [showRawJson, setShowRawJson] = useState(false);
 
-  const parsed = useMemo(() => parseFrameJson(metadata), [metadata]);
-  const inferredMode = parsed.type === 'image' || Boolean(parsed.imageUrl) ? 'image' : 'css';
+  const parsed = useMemo(() => parseAvatarFrameMetadata(metadata) || {}, [metadata]);
+  const inferredMode = isImageAvatarFrame(parsed) ? 'image' : 'css';
   const [modeOverride, setModeOverride] = useState(null);
+
+  // 当外部切换编辑不同头像框商品（inferredMode 变更）时自动重置手动切换覆盖，避免串台
+  useEffect(() => {
+    setModeOverride(null);
+  }, [inferredMode]);
+
   const frameMode = modeOverride || inferredMode;
 
   const updateFrameObject = (nextObj) => {
     onMetadataChange(JSON.stringify(nextObj, null, 2));
   };
 
-  // 图片框字段值
-  const imgUrl = parsed.imageUrl || imageUrl || '';
-  const scale = Number(parsed.scale) > 0 ? Number(parsed.scale) : 1.35;
-  const xOffsetNum = parsePxNumber(parsed.xOffset, 0);
-  const yOffsetNum = parsePxNumber(parsed.yOffset, 0);
-  const rotation = Number(parsed.rotation) || 0;
-  const opacity = parsed.opacity !== undefined ? Number(parsed.opacity) : 1;
+  // 图片框字段值（复用统一默认值归一化）
+  const normalizedImage = useMemo(() => normalizeImageFrameConfig(parsed), [parsed]);
+  const imgUrl = normalizedImage.imageUrl || imageUrl || '';
+  const scale = normalizedImage.scale > 0 ? normalizedImage.scale : 1.35;
+  const xOffsetNum = parsePxNumber(normalizedImage.xOffset, 0);
+  const yOffsetNum = parsePxNumber(normalizedImage.yOffset, 0);
+  const rotation = normalizedImage.rotation;
+  const opacity = normalizedImage.opacity;
 
   // CSS 渐变光环字段值
   const cssCfg = useMemo(() => extractCssRingConfig(parsed), [parsed]);

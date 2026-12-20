@@ -1183,7 +1183,6 @@ export const rbacApi = {
 export { rewardsApi } from '../extensions/rewards/api';
 export { shopApi } from '../extensions/shop/api';
 export { ledgerApi } from '../extensions/ledger/api';
-export { membershipApi } from '../extensions/membership/api';
 
 // ============ 表情包管理 API =============
 export { emojiApi } from '../extensions/emojis/api';

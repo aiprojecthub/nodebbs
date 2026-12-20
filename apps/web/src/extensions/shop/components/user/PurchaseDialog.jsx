@@ -22,6 +22,7 @@ import {
 } from '@/extensions/shop/utils/itemTypes';
 import UserAvatar from '@/components/user/UserAvatar';
 import { useAuth } from '@/contexts/AuthContext';
+import { formatFen } from '@/lib/commerce';
 
 const SAVED_FORM_STORAGE_PREFIX = 'nodebbs_shop_buyer_form_';
 
@@ -250,7 +251,7 @@ export function PurchaseDialog({
             ) : (
               <>
                 {mode === 'gift' ? <Gift className="h-4 w-4" /> : <Check className="h-4 w-4" />}
-                {mode === 'gift' ? '确认赠送' : '确认购买'}
+                {isExternalPay ? '前往支付' : (mode === 'gift' ? '确认赠送' : '确认购买')}
               </>
             )}
           </Button>
@@ -300,7 +301,7 @@ export function PurchaseDialog({
               <CreditsBadge amount={item.price} currencyCode={item.currencyCode} />
             ) : (
               <span className="font-bold text-sm text-primary tabular-nums">
-                ¥{(fiatUnitFen / 100).toFixed(2)}
+                ¥{formatFen(fiatUnitFen)}
               </span>
             )}
             {isQuantifiable && <div className="text-[10px] text-muted-foreground">单价</div>}
@@ -451,7 +452,7 @@ export function PurchaseDialog({
                     variant={payMethod === p.provider ? 'default' : 'outline'}
                     onClick={() => setPayMethod(p.provider)}
                   >
-                    {p.displayName} (¥{(totalFiatFen / 100).toFixed(2)})
+                    {p.displayName} (¥{formatFen(totalFiatFen)})
                   </Button>
                 ))}
               </div>
@@ -466,7 +467,7 @@ export function PurchaseDialog({
               <span>小计</span>
               <span>
                 {isExternalPay
-                  ? `¥${(fiatUnitFen / 100).toFixed(2)} × ${effectiveQty}`
+                  ? `¥${formatFen(fiatUnitFen)} × ${effectiveQty}`
                   : `${formatCurrencyAmount(item.price, account?.currency?.precision ?? 0)} × ${effectiveQty}`}
               </span>
             </div>
@@ -475,7 +476,7 @@ export function PurchaseDialog({
             <span>应付</span>
             {isExternalPay ? (
               <span className="font-bold text-primary tabular-nums">
-                ¥{(totalFiatFen / 100).toFixed(2)}
+                ¥{formatFen(totalFiatFen)}
               </span>
             ) : (
               <CreditsBadge amount={totalPrice} currencyCode={item.currencyCode} />

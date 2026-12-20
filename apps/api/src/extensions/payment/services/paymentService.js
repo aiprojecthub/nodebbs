@@ -85,6 +85,125 @@ export class PaymentService {
   }
 
   /**
+   * 通用业务外部支付建单编排（供 shop / membership 等独立业务扩展复用，消除重复编排与泄漏）
+   * 流程：幂等预检 -> 渠道场景校验 -> 业务待支付单创建 -> 渠道建单 -> 任意异常自动取消业务单
+   *
+   * @param {object} params
+   * @param {number} params.userId
+   * @param {string} params.bizType
+   * @param {string} [params.orderPrefix='PO'] - payment_orders 订单号前缀
+   * @param {string} params.provider
+   * @param {string|null} [params.scene]
+   * @param {string|null} [params.idempotencyKey]
+   * @param {string|null} [params.clientIp]
+   * @param {string|null} [params.openid]
+   * @param {string|null} [params.returnUrl]
+   * @param {object|null} [params.request]
+   * @param {string} [params.bizOrderKey='bizOrder'] - 返回体中业务单字段名（如 'shopOrder' / 'membershipOrder'）
+   * @param {(bizOrderNo: string) => Promise<object|null>} [params.findBizOrder]
+   * @param {(ctx: { paymentOrderNo: string, effectiveScene: string }) => Promise<object>} params.createPendingBizOrder
+   * @param {(bizOrder: object) => Promise<{ subject: string, amount: number, fiatCurrency?: string, bizPayload?: object, updatedBizOrder?: object }>} params.buildPaymentParams
+   * @param {(bizOrderNo: string, reason: string) => Promise<void>} params.cancelBizOrder
+   */
+  async createBizExternalOrder({
+    userId,
+    bizType,
+    orderPrefix = 'PO',
+    provider,
+    scene = null,
+    idempotencyKey = null,
+    clientIp = null,
+    openid = null,
+    returnUrl = null,
+    request = null,
+    bizOrderKey = 'bizOrder',
+    findBizOrder = null,
+    createPendingBizOrder,
+    buildPaymentParams,
+    cancelBizOrder,
+  }) {
+    // 1. 幂等重入预检
+    if (idempotencyKey) {
+      const existing = await this.findByIdempotencyKey(userId, idempotencyKey);
+      if (existing) {
+        const existingBizOrder =
+          existing.order?.bizOrderNo && findBizOrder
+            ? await findBizOrder(existing.order.bizOrderNo)
+            : null;
+        return { ...existing, [bizOrderKey]: existingBizOrder };
+      }
+    }
+
+    // 2. 预校验支付渠道与场景
+    const { scene: effectiveScene } = await this.resolveProviderScene(provider, scene);
+    const paymentOrderNo = this.generateOrderNo(orderPrefix);
+
+    // 3. 创建业务待支付单（预扣库存/资格校验）
+    let bizOrder = await createPendingBizOrder({ paymentOrderNo, effectiveScene });
+    if (!bizOrder || bizOrder.status !== 'pending') {
+      throw payErr(
+        `关联业务订单当前状态（${bizOrder?.status || 'unknown'}）不可发起支付，请刷新后重新下单`,
+        409,
+        'BIZ_ORDER_NOT_PENDING'
+      );
+    }
+
+    let released = false;
+    const safeCancelBizOrder = async (reason) => {
+      if (released) return;
+      released = true;
+      try {
+        await cancelBizOrder(bizOrder.orderNo, reason);
+      } catch (releaseErr) {
+        this.fastify?.log?.error(
+          releaseErr,
+          `[支付编排:${bizType}] 自动取消业务单 ${bizOrder.orderNo} 失败`
+        );
+      }
+    };
+
+    try {
+      // 4. 基于已锁定的业务单核算最终法币支付参数
+      const paymentSpec = await buildPaymentParams(bizOrder);
+      if (paymentSpec.updatedBizOrder) {
+        bizOrder = paymentSpec.updatedBizOrder;
+      }
+
+      const amount = Number(paymentSpec.amount || 0);
+      if (!Number.isSafeInteger(amount) || amount <= 0) {
+        throw payErr('法币支付金额配置异常，请稍后重试', 400, 'INVALID_FIAT_AMOUNT');
+      }
+
+      // 5. 创建外部支付单
+      const result = await this.createOrder({
+        userId,
+        bizType,
+        bizOrderNo: bizOrder.orderNo,
+        orderNo: bizOrder.paymentOrderNo || paymentOrderNo,
+        subject: paymentSpec.subject,
+        amount,
+        fiatCurrency: paymentSpec.fiatCurrency || DEFAULT_FIAT_CURRENCY,
+        provider,
+        scene: effectiveScene,
+        bizPayload: paymentSpec.bizPayload || null,
+        idempotencyKey,
+        clientIp,
+        openid,
+        returnUrl,
+        request,
+        onChannelError: async () => {
+          await safeCancelBizOrder('外部渠道下单失败');
+        },
+      });
+
+      return { ...result, [bizOrderKey]: bizOrder };
+    } catch (error) {
+      await safeCancelBizOrder(error.message || '创建外部支付单失败');
+      throw error;
+    }
+  }
+
+  /**
    * 注册业务履约处理器
    * @param {string} bizType
    * @param {{ allowPartialRefund?: boolean, onPaid?: Function, onClosed?: Function, onRefunded?: Function }} handler
@@ -245,7 +364,8 @@ export class PaymentService {
    * 原子确认支付单已支付并执行对应业务履约（Webhook 与主动查单共用，绝对幂等）
    */
   async confirmOrderPaid(orderNo, { providerTradeNo = null, paidAmount = null, paidAt = null } = {}) {
-    return await db.transaction(async (tx) => {
+    const afterCommitHooks = [];
+    const txResult = await db.transaction(async (tx) => {
       const [order] = await tx
         .select()
         .from(paymentOrders)
@@ -294,11 +414,17 @@ export class PaymentService {
         .where(eq(paymentOrders.id, order.id))
         .returning();
 
-      // 执行业务履约
+      // 执行业务履约（允许注册事务提交后的异步副作用，如站内信/缓存清理）
       const bizHandler = this.getBizHandler(paidOrder.bizType);
       let fulfillResult = null;
       if (bizHandler?.onPaid) {
-        fulfillResult = await bizHandler.onPaid({ tx, order: paidOrder });
+        fulfillResult = await bizHandler.onPaid({
+          tx,
+          order: paidOrder,
+          onAfterCommit: (fn) => {
+            if (typeof fn === 'function') afterCommitHooks.push(fn);
+          },
+        });
       }
 
       const nextPayload = {
@@ -317,6 +443,16 @@ export class PaymentService {
 
       return { order: finalOrder, deduplicated: false };
     });
+
+    for (const hook of afterCommitHooks) {
+      try {
+        await hook();
+      } catch (err) {
+        this.fastify?.log?.error(err, `[支付] 支付单 ${orderNo} 事务提交后副作用执行失败`);
+      }
+    }
+
+    return txResult;
   }
 
   /**
@@ -627,7 +763,8 @@ export class PaymentService {
    * 原子确认退款成功并触发对应业务处理器的退款回退回调
    */
   async confirmRefundSucceeded(refundNo, { providerRefundNo = null, refundedAt = null, raw = null } = {}) {
-    return await db.transaction(async (tx) => {
+    const refundAfterCommitHooks = [];
+    const txResult = await db.transaction(async (tx) => {
       const [refund] = await tx
         .select()
         .from(paymentRefunds)
@@ -695,11 +832,24 @@ export class PaymentService {
           order: updatedOrder,
           refund: updatedRefund,
           isFullRefund,
+          onAfterCommit: (fn) => {
+            if (typeof fn === 'function') refundAfterCommitHooks.push(fn);
+          },
         });
       }
 
       return { refund: updatedRefund, order: updatedOrder, deduplicated: false };
     });
+
+    for (const hook of refundAfterCommitHooks) {
+      try {
+        await hook();
+      } catch (err) {
+        this.fastify?.log?.error(err, `[支付] 退款单 ${refundNo} 事务提交后副作用执行失败`);
+      }
+    }
+
+    return txResult;
   }
 
   /**

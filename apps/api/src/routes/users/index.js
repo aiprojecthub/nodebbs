@@ -1610,28 +1610,73 @@ export default async function userRoutes(fastify, options) {
     }
 
     // 校验所有 roleId 是否存在
-    if (roleIds.length > 0) {
-      const existingRoles = await db.select({ id: roles.id }).from(roles).where(inArray(roles.id, roleIds));
+    const uniqueRequestedRoleIds = [...new Set(roleIds)];
+    if (uniqueRequestedRoleIds.length > 0) {
+      const existingRoles = await db
+        .select({ id: roles.id })
+        .from(roles)
+        .where(inArray(roles.id, uniqueRequestedRoleIds));
       const existingRoleIds = new Set(existingRoles.map(r => r.id));
-      const invalidRoleIds = roleIds.filter(id => !existingRoleIds.has(id));
+      const invalidRoleIds = uniqueRequestedRoleIds.filter(id => !existingRoleIds.has(id));
       if (invalidRoleIds.length > 0) {
         return reply.code(400).send({ error: `以下角色ID不存在: ${invalidRoleIds.join(', ')}` });
       }
     }
 
-    // 删除该用户已有角色
-    await db.delete(userRoles).where(eq(userRoles.userId, userId));
+    // 保护扩展托管角色（如会员等级绑定的角色），防止人工编辑误改 expiresAt 或手动强行增删
+    const managedRolesMap = fastify.roleLifecycle?.getManagedRoles
+      ? await fastify.roleLifecycle.getManagedRoles()
+      : new Map();
 
-    // 插入新的角色
-    if (roleIds.length > 0) {
-      const newUserRoles = roleIds.map(roleId => ({
-        userId,
-        roleId,
-        assignedBy: request.user.id,
-        assignedAt: new Date(),
-      }));
-      await db.insert(userRoles).values(newUserRoles);
+    const currentUserRoles = await db
+      .select()
+      .from(userRoles)
+      .where(eq(userRoles.userId, userId));
+
+    const currentManagedRoleIds = new Set(
+      currentUserRoles
+        .filter((ur) => managedRolesMap.has(ur.roleId))
+        .map((ur) => ur.roleId)
+    );
+
+    // 若请求中试图手动新增一个用户当前并不拥有的托管角色，直接提示应通过对应扩展操作
+    for (const rid of uniqueRequestedRoleIds) {
+      if (managedRolesMap.has(rid) && !currentManagedRoleIds.has(rid)) {
+        const meta = managedRolesMap.get(rid);
+        return reply.code(400).send({
+          error: `角色已由「${meta?.label || '系统扩展'}」托管，请前往对应管理页面授予或变更，勿在此手动分配`,
+        });
+      }
     }
+
+    // 仅替换非托管角色，保留托管角色行及其 expiresAt 原样不动
+    const nonManagedRequestedIds = uniqueRequestedRoleIds.filter((rid) => !managedRolesMap.has(rid));
+    const nonManagedCurrentIds = currentUserRoles
+      .filter((ur) => !managedRolesMap.has(ur.roleId))
+      .map((ur) => ur.roleId);
+
+    await db.transaction(async (tx) => {
+      if (nonManagedCurrentIds.length > 0) {
+        await tx
+          .delete(userRoles)
+          .where(
+            and(
+              eq(userRoles.userId, userId),
+              inArray(userRoles.roleId, nonManagedCurrentIds)
+            )
+          );
+      }
+
+      if (nonManagedRequestedIds.length > 0) {
+        const newUserRoles = nonManagedRequestedIds.map((roleId) => ({
+          userId,
+          roleId,
+          assignedBy: request.user.id,
+          assignedAt: new Date(),
+        }));
+        await tx.insert(userRoles).values(newUserRoles).onConflictDoNothing();
+      }
+    });
 
     // 获取更新后的角色
     const updatedRoles = await db

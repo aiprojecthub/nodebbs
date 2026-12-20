@@ -27,7 +27,7 @@ export const shopItems = pgTable(
     category: varchar('category', { length: 40 }).notNull().default('general'),
     // 履约模式：instant_inventory(入背包) | instant_grant(即时授权) | async_manual(实物/人工异步发货) | code_delivery(卡密交付)
     fulfillmentMode: varchar('fulfillment_mode', { length: 30 }).notNull().default('instant_inventory'),
-    // 库存来源：counter(数字库存/null不限) | code_pool(由 shop_code_pool 实时计算) | unlimited(无限)
+    // 库存来源：counter(数字库存/null不限) | code_pool(由 shop_code_pool 实时计算)
     stockMode: varchar('stock_mode', { length: 20 }).notNull().default('counter'),
     // 商品消耗类型（主要作用于 instant_inventory 背包型商品）
     // 'non_consumable': 非消耗品，只能拥有一个（头像框、勋章）
@@ -73,8 +73,12 @@ export const shopItems = pgTable(
     check('shop_items_price_non_negative', sql`${table.price} >= 0`),
     check('shop_items_stock_non_negative', sql`${table.stock} IS NULL OR ${table.stock} >= 0`),
     check('shop_items_fiat_price_positive', sql`${table.fiatPriceFen} IS NULL OR ${table.fiatPriceFen} > 0`),
+    check('shop_items_max_own_positive', sql`${table.maxOwn} IS NULL OR ${table.maxOwn} > 0`),
     check('shop_items_max_purchase_positive', sql`${table.maxPurchasePerUser} IS NULL OR ${table.maxPurchasePerUser} > 0`),
     check('shop_items_duration_days_positive', sql`${table.durationDays} IS NULL OR ${table.durationDays} > 0`),
+    check('shop_items_sale_window_valid', sql`${table.saleStartAt} IS NULL OR ${table.saleEndAt} IS NULL OR ${table.saleEndAt} > ${table.saleStartAt}`),
+    check('shop_items_stock_mode_valid', sql`${table.stockMode} IN ('counter', 'code_pool')`),
+    check('shop_items_code_delivery_requires_pool', sql`${table.fulfillmentMode} <> 'code_delivery' OR ${table.stockMode} = 'code_pool'`),
     check('shop_items_has_pay_channel', sql`${table.allowLedgerPay} = true OR ${table.fiatPriceFen} IS NOT NULL`),
   ]
 );
@@ -93,7 +97,7 @@ export const shopOrders = pgTable(
     orderNo: varchar('order_no', { length: 64 }).notNull().unique(),
     buyerUserId: integer('buyer_user_id').references(() => users.id, { onDelete: 'set null' }),
     recipientUserId: integer('recipient_user_id').references(() => users.id, { onDelete: 'set null' }),
-    orderType: varchar('order_type', { length: 20 }).notNull().default('purchase'), // 'purchase' | 'gift'
+    orderType: varchar('order_type', { length: 20 }).notNull().default('purchase'), // 'purchase' | 'gift' | 'admin_grant'
 
     // 商品关联与成交快照（商品后续改价/改名不影响订单历史）
     itemId: integer('item_id')
@@ -121,7 +125,7 @@ export const shopOrders = pgTable(
     }),
     idempotencyKey: varchar('idempotency_key', { length: 128 }),
 
-    // pending -> paid -> awaiting_fulfillment -> shipped -> fulfilled | cancelled | refunded
+    // pending -> awaiting_fulfillment -> shipped -> fulfilled | cancelled | refunded
     status: varchar('status', { length: 24 }).notNull().default('fulfilled'),
     giftMessage: varchar('gift_message', { length: 200 }),
     // 买家提交的收货/领奖表单快照
@@ -132,7 +136,6 @@ export const shopOrders = pgTable(
     fulfillmentReceipt: jsonb('fulfillment_receipt'),
     shippedAt: timestamp('shipped_at', { withTimezone: true }),
     fulfilledAt: timestamp('fulfilled_at', { withTimezone: true }),
-    completedAt: timestamp('completed_at', { withTimezone: true }),
     refundedAt: timestamp('refunded_at', { withTimezone: true }),
     metadata: text('metadata'),
   },
@@ -291,6 +294,7 @@ export const shopCodePool = pgTable(
     note: varchar('note', { length: 200 }),
   },
   (table) => [
+    uniqueIndex('shop_code_pool_item_code_uniq').on(table.itemId, table.code),
     index('shop_code_pool_item_status_idx').on(table.itemId, table.status),
     index('shop_code_pool_batch_idx').on(table.batchNo),
     index('shop_code_pool_expires_idx').on(table.expiresAt),

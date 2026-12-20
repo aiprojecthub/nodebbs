@@ -1,5 +1,6 @@
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { formatFen } from '@/lib/commerce';
 import { Badge } from '@/components/ui/badge';
 import UserAvatar from '@/components/user/UserAvatar';
 import { useAuth } from '@/contexts/AuthContext';
@@ -190,13 +191,13 @@ export function ShopItemCard({
               />
               {supportsDirectFiat && (
                 <span className="text-[11px] text-muted-foreground tabular-nums">
-                  或 ¥{(fiatPriceFen / 100).toFixed(2)} 直购
+                  或 ¥{formatFen(fiatPriceFen)} 直购
                 </span>
               )}
             </>
           ) : (
             <span className="text-base md:text-lg font-bold text-primary tabular-nums">
-              ¥{(fiatPriceFen / 100).toFixed(2)}
+              ¥{formatFen(fiatPriceFen)}
             </span>
           )}
         </div>

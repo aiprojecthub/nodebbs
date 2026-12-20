@@ -11,20 +11,13 @@ import { ItemInventoryGrid } from '@/extensions/shop/components/user/ItemInvento
 import { ShopOrdersTable } from '@/extensions/shop/components/shared/ShopOrdersTable';
 import { FormDialog } from '@/components/common/FormDialog';
 import { useAuth } from '@/contexts/AuthContext';
+import { parseAvatarFrameMetadata } from '@/utils/avatarFrame';
 
 /**
- * 解析商品 metadata JSON
+ * 解析商品 metadata JSON（复用统一安全解析工具）
  */
 function parseItemMeta(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'object') return raw;
-  try {
-    let parsed = JSON.parse(raw);
-    if (typeof parsed === 'string') parsed = JSON.parse(parsed);
-    return parsed || {};
-  } catch {
-    return {};
-  }
+  return parseAvatarFrameMetadata(raw) || {};
 }
 
 /**

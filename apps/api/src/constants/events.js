@@ -9,7 +9,6 @@
  *   USER_CHECKIN  → { userId, streak }
  *   USER_DELETION_REQUESTED → { userId, username }
  *   USER_DELETED  → { userId, username }
- *   RBAC_USER_ROLES_CHANGED → { userId }
  *   RBAC_ROLE_PERMISSIONS_CHANGED → { roleId, roleSlug }
  *   BADGE_DELETED → { badgeId }
  *   NOTIFICATION_CREATED → { id, userId, category, type, targetType, targetId, triggeredByUserId, createdAt }
@@ -21,7 +20,6 @@ export const EVENTS = {
   USER_CHECKIN: 'user.checkin',
   USER_DELETION_REQUESTED: 'user.deletion_requested',
   USER_DELETED: 'user.deleted',
-  RBAC_USER_ROLES_CHANGED: 'rbac.user_roles_changed',
   RBAC_ROLE_PERMISSIONS_CHANGED: 'rbac.role_permissions_changed',
   BADGE_DELETED: 'badge.deleted',
   NOTIFICATION_CREATED: 'notification.created',

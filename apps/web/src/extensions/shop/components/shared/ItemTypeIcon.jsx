@@ -1,5 +1,5 @@
 import { Package, Award, Sparkles, Box, Trophy, KeyRound } from 'lucide-react';
-import { ITEM_TYPES } from '../../utils/itemTypes';
+import { ITEM_TYPES } from '@/extensions/shop/utils/itemTypes';
 
 /**
  * Display appropriate icon for item type

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { shopApi } from '@/lib/api';
+import { shopApi } from '@/extensions/shop/api';
 import { toast } from 'sonner';
 
 /**

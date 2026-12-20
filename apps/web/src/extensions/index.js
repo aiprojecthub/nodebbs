@@ -95,7 +95,7 @@ const ALL_WEB_EXTENSIONS = new Map(
           icon: 'ShoppingCart',
           labelTemplate: '{currencyName}商城',
           label: '积分商城',
-          requiresWallet: true,
+          requiresWalletOrPayment: true,
           order: 20,
         },
         {
@@ -103,7 +103,7 @@ const ALL_WEB_EXTENSIONS = new Map(
           href: '/profile/items',
           icon: 'Package',
           label: '我的道具',
-          requiresWallet: true,
+          requiresWalletOrPayment: true,
           order: 30,
         },
       ],

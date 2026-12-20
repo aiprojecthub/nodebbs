@@ -1,6 +1,6 @@
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { ItemTypeIcon } from './ItemTypeIcon';
-import { getItemTypeOptions } from '../../utils/itemTypes';
+import { getItemTypeOptions } from '@/extensions/shop/utils/itemTypes';
 
 /**
  * Tabs for filtering by item type

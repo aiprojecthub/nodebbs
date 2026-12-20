@@ -17,6 +17,7 @@ import {
 } from '@/extensions/shop/utils/itemTypes';
 import { useLedger } from '@/extensions/ledger/contexts/LedgerContext';
 import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
+import { formatFen } from '@/lib/commerce';
 
 /**
  * 管理后台商品列表表格
@@ -142,7 +143,7 @@ export function ShopItemTable({
             )}
             {fiatFen > 0 && (
               <div className="text-xs font-medium text-emerald-600">
-                ¥{(fiatFen / 100).toFixed(2)}
+                ¥{formatFen(fiatFen)}
                 {!allowLedger && (
                   <span className="ml-1 text-[10px] text-muted-foreground">仅直购</span>
                 )}

@@ -2,35 +2,38 @@ import fp from 'fastify-plugin';
 import shopRoutes from './routes/index.js';
 import registerShopEnricher from './enricher.js';
 import {
-  disableItemsByBadgeId,
+  disableItemsByPredicate,
   createPendingOrder,
   fulfillOrder,
   cancelOrder,
+  closeOrphanPendingOrders,
   refundOrder,
   shipOrder,
   confirmOrderReceipt,
   autoCompleteShippedOrders,
   resolveShopItemActionUrl,
+  resolveShopItemActionLabel,
 } from './services/shopService.js';
 import { registerShopPaymentHandler } from './services/shopPaymentService.js';
-import { EVENTS } from '../../constants/events.js';
 
 /**
  * 商城扩展
- * 处理商城系统逻辑和路由，并暴露 fastify.shop 履约/道具/装备注册表与订单生命周期接口。
+ * 处理商城系统逻辑和路由，并暴露 fastify.shop 履约注册表与订单生命周期接口。
  */
-async function shopPlugin(fastify, options) {
+async function shopPlugin(fastify) {
   const fulfillmentHandlers = new Map();
-  const itemActionHandlers = new Map();
-  const equipmentSlots = new Map([
-    ['avatar_frame', { exclusive: true }],
-  ]);
 
   const shopFacade = {
     /**
-     * 注册商品类型履约处理器（如 'badge' / 'vip'）
+     * 注册商品类型履约处理器（如 'badge'）
+     * 支持声明：
+     * - actionUrl / actionLabel: 用户端查看跳转地址与按钮文案
+     * - forceFulfillmentMode / forceConsumeType: 强约束履约与消耗类型
+     * - excludeFromInventory: 是否排除在背包列表外
+     * - validateItemConfig / validateBeforeOrder / fulfill / revoke / getOwnershipMap / getHolderCountMap
+     *
      * @param {string} itemType
-     * @param {{ validateBeforeOrder?: Function, fulfill?: Function, revoke?: Function }} handler
+     * @param {object} handler
      */
     registerFulfillmentHandler(itemType, handler) {
       fulfillmentHandlers.set(itemType, handler);
@@ -42,37 +45,16 @@ async function shopPlugin(fastify, options) {
     hasFulfillmentHandler(itemType) {
       return fulfillmentHandlers.has(itemType);
     },
-
-    /**
-     * 注册消耗品动作执行器（如 'rename' / 'topic_pin' / 'vip_activate'）
-     * @param {string} action
-     * @param {Function} handler - async ({ tx, userId, owned, shopItem, itemMeta, useData }) => object|void
-     */
-    registerItemActionHandler(action, handler) {
-      itemActionHandlers.set(action, handler);
-      fastify.log.debug(`[商城] 已注册消耗品动作处理器: ${action}`);
-    },
-    getItemActionHandler(action) {
-      return itemActionHandlers.get(action) || null;
-    },
-    hasItemActionHandler(action) {
-      return itemActionHandlers.has(action);
+    getExcludedInventoryTypes() {
+      const types = [];
+      for (const [type, handler] of fulfillmentHandlers.entries()) {
+        if (handler?.excludeFromInventory) types.push(type);
+      }
+      return types;
     },
 
-    /**
-     * 注册可装备槽位类型（默认已内置 'avatar_frame' 互斥槽位）
-     * @param {string} itemType
-     * @param {{ exclusive?: boolean }} [config]
-     */
-    registerEquipmentSlot(itemType, config = { exclusive: true }) {
-      equipmentSlots.set(itemType, { exclusive: config.exclusive !== false });
-      fastify.log.debug(`[商城] 已注册装备槽位: ${itemType}`);
-    },
-    getEquipmentSlot(itemType) {
-      return equipmentSlots.get(itemType) || null;
-    },
-
-    // ============ 面向外部支付/业务模块的订单生命周期接口 ============
+    // ============ 面向外部扩展的商品管理与订单生命周期接口 ============
+    disableItemsByPredicate,
     createPendingOrder: (params) => createPendingOrder({ ...params, shop: shopFacade }),
     fulfillOrder: (orderNo, opts = {}) => fulfillOrder(orderNo, { ...opts, shop: shopFacade }),
     cancelOrder: (orderNo, opts = {}) => cancelOrder(orderNo, opts),
@@ -85,28 +67,12 @@ async function shopPlugin(fastify, options) {
 
   fastify.decorate('shop', shopFacade);
 
-  // 监听勋章删除事件，自动软下架关联的勋章商品（消除 badges -> shop 反向依赖）
-  if (fastify.eventBus) {
-    fastify.eventBus.on(
-      EVENTS.BADGE_DELETED,
-      async ({ badgeId }) => {
-        if (!badgeId) return;
-        try {
-          await disableItemsByBadgeId(badgeId);
-        } catch (error) {
-          fastify.log.error(error, `[商城] 勋章 ${badgeId} 删除后自动下架关联商品失败`);
-        }
-      },
-      { source: 'shop' },
-    );
-  }
-
   // 若支付扩展已启用，自动对接 'shop_order' 法币直购履约/关单/退款闭环
   fastify.addHook('onReady', async () => {
     registerShopPaymentHandler(fastify, shopFacade);
   });
 
-  // 注册站内通知类型（礼物、实物/人工发奖发货）
+  // 注册站内通知类型（礼物、实物/人工发奖发货、管理员发放）
   if (fastify.notification) {
     fastify.notification.registerType('gift_received', {
       category: 'reward',
@@ -115,12 +81,13 @@ async function shopPlugin(fastify, options) {
       actorMode: 'user',
       format(item) {
         const itemName = item.metadata?.itemName;
+        const itemType = item.metadata?.itemType;
         return {
           text: itemName
             ? `赠送了你一份礼物「${itemName}」`
             : item.message || '赠送了你一份礼物',
-          actionUrl: item.actionUrl || '/profile/items',
-          actionLabel: '查看我的物品',
+          actionUrl: item.actionUrl || resolveShopItemActionUrl(itemType, shopFacade),
+          actionLabel: resolveShopItemActionLabel(itemType, shopFacade) || '查看我的物品',
         };
       },
     });
@@ -154,17 +121,20 @@ async function shopPlugin(fastify, options) {
         const itemType = item.metadata?.itemType;
         return {
           text: item.message || '你收到了一份系统发放的专属物品',
-          actionUrl: item.actionUrl || resolveShopItemActionUrl(itemType),
-          actionLabel: itemType === 'badge' ? '查看勋章' : '立即查看',
+          actionUrl: item.actionUrl || resolveShopItemActionUrl(itemType, shopFacade),
+          actionLabel: resolveShopItemActionLabel(itemType, shopFacade),
         };
       },
     });
   }
 
-  // 注册已发货订单超时自动确认收货清理任务（默认 14 天）
+  // 注册清理任务：已发货订单 14 天自动确认收货 + 孤儿待支付订单 45 分钟超时释放库存
   if (fastify.cleanup?.registerTask) {
     fastify.cleanup.registerTask('shop-auto-complete-shipped', async () => {
       return await autoCompleteShippedOrders(14);
+    });
+    fastify.cleanup.registerTask('shop-orphan-pending-orders', async () => {
+      return await closeOrphanPendingOrders(45);
     });
   }
 

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PageHeader } from '@/components/common/PageHeader';
 import { ShoppingCart, Plus, ReceiptText } from 'lucide-react';
-import { shopApi } from '@/lib/api';
+import { shopApi } from '@/extensions/shop/api';
 import { toast } from 'sonner';
 import { useShopItems } from '@/extensions/shop/hooks/useShopItems';
 import { ITEM_STATUS_FILTERS } from '@/extensions/shop/utils/itemTypes';

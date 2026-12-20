@@ -1,5 +1,5 @@
 import { Badge } from '@/components/ui/badge';
-import { getItemTypeLabel } from '../../utils/itemTypes';
+import { getItemTypeLabel } from '@/extensions/shop/utils/itemTypes';
 
 /**
  * Display item type badge
