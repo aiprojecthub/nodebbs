@@ -9,6 +9,7 @@ import {
   refundMembershipOrder,
 } from './services/membershipService.js';
 import { registerMembershipPaymentHandler } from './services/membershipPaymentService.js';
+import { registerMembershipEnricher } from './enricher.js';
 
 /**
  * 独立会员计划扩展（零强依赖其他扩展，按需对接 payment / ledger，原生联动 RBAC 临时角色）
@@ -32,6 +33,9 @@ async function membershipPlugin(fastify) {
   };
 
   fastify.decorate('membership', membershipFacade);
+
+  // 注册个人会话会员摘要富化器（仅在 /api/auth/me 生效）
+  registerMembershipEnricher();
 
   // 若 payment 扩展已启用，自动对接 'membership_order' 支付/关单/退款闭环
   fastify.addHook('onReady', async () => {

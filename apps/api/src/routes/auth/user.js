@@ -127,6 +127,19 @@ export default async function userRoute(fastify, options) {
                   },
                 },
               },
+              membership: {
+                type: ['object', 'null'],
+                properties: {
+                  planId: { type: 'number' },
+                  planSlug: { type: 'string' },
+                  planName: { type: 'string' },
+                  tierLevel: { type: 'number' },
+                  color: { type: ['string', 'null'] },
+                  expiresAt: { type: ['string', 'null'] },
+                  isLifetime: { type: 'boolean' },
+                  queuedCount: { type: 'number' },
+                },
+              },
             },
           },
         },
@@ -146,8 +159,8 @@ export default async function userRoute(fastify, options) {
         db.select({ passwordHash: users.passwordHash }).from(users).where(eq(users.id, userId)).limit(1),
       ]);
 
-      // 丰富用户信息（徽章、头像框等）
-      await userEnricher.enrich(user);
+      // 丰富用户信息（徽章、头像框、当前会员摘要等）
+      await userEnricher.enrich(user, { scope: 'self' });
 
       const oauthProviders = userAccounts.map(acc => acc.provider);
       const userHasPassword = !!(pwdResult[0]?.passwordHash);

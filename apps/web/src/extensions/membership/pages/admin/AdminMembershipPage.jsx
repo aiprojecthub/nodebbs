@@ -373,10 +373,17 @@ export default function AdminMembershipPage() {
     setSkuMode('edit');
     setSkuTargetPlan(plan);
     setEditingSku(sku);
+    const hasLedger = Boolean(ledgerService);
     const currPrecision = currencies.find((c) => c.code === sku.currencyCode)?.precision ?? 0;
-    const allowLedger = sku.allowLedgerPay !== false;
+    const allowLedger = hasLedger && sku.allowLedgerPay !== false;
     const hasFiat = Number(sku.fiatPriceFen) > 0;
-    const payMode = allowLedger && hasFiat ? 'both' : !allowLedger ? 'fiat' : 'ledger';
+    const payMode = !hasLedger
+      ? 'fiat'
+      : allowLedger && hasFiat
+        ? 'both'
+        : !allowLedger
+          ? 'fiat'
+          : 'ledger';
     setSkuForm({
       name: sku.name,
       billingCycle: sku.billingCycle || 'monthly',
@@ -400,8 +407,10 @@ export default function AdminMembershipPage() {
       toast.error('请填写周期名称');
       return;
     }
-    const allowLedgerPay = skuForm.payMode === 'ledger' || skuForm.payMode === 'both';
-    const showFiat = skuForm.payMode === 'fiat' || skuForm.payMode === 'both';
+    const hasLedger = Boolean(ledgerService);
+    const effectivePayMode = hasLedger ? skuForm.payMode : 'fiat';
+    const allowLedgerPay = effectivePayMode === 'ledger' || effectivePayMode === 'both';
+    const showFiat = effectivePayMode === 'fiat' || effectivePayMode === 'both';
     const fiatPriceFen =
       showFiat && skuForm.fiatYuan !== '' ? parseAmountInput(skuForm.fiatYuan, 2) : null;
     if (showFiat && (!fiatPriceFen || fiatPriceFen <= 0)) {
@@ -859,7 +868,7 @@ export default function AdminMembershipPage() {
                                   )}
                                 </div>
                                 <div className="text-muted-foreground tabular-nums flex items-center gap-2">
-                                  {sku.allowLedgerPay && (
+                                  {Boolean(ledgerService) && sku.allowLedgerPay && (
                                     <span>
                                       {formatAmount(sku.price, curr?.precision ?? 0)}{' '}
                                       {curr?.name || sku.currencyCode}
@@ -869,6 +878,9 @@ export default function AdminMembershipPage() {
                                     <span className="text-emerald-600 font-medium">
                                       ¥{(Number(sku.fiatPriceFen) / 100).toFixed(2)}
                                     </span>
+                                  )}
+                                  {!ledgerService && !(Number(sku.fiatPriceFen) > 0) && (
+                                    <span className="text-destructive">未配置人民币售价</span>
                                   )}
                                 </div>
                               </div>
@@ -1203,31 +1215,35 @@ export default function AdminMembershipPage() {
             </div>
           )}
 
-          {/* 支付方式三选一 */}
+          {/* 支付方式：启用 ledger 时支持三选一，未启用时自动收敛为纯人民币定价 */}
           <div className="space-y-3 rounded-lg border border-border p-3">
             <div className="flex items-center justify-between gap-2">
-              <Label className="text-xs font-medium">定价方式</Label>
-              <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
-                {PAY_MODES.map((m) => (
-                  <button
-                    key={m.value}
-                    type="button"
-                    onClick={() => setSkuForm((p) => ({ ...p, payMode: m.value }))}
-                    className={cn(
-                      'px-2.5 py-1 text-xs font-medium rounded-sm transition-colors cursor-pointer',
-                      skuForm.payMode === m.value
-                        ? 'bg-background text-foreground shadow-xs'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
+              <Label className="text-xs font-medium">
+                {ledgerService ? '定价方式' : '人民币定价'}
+              </Label>
+              {ledgerService && (
+                <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5">
+                  {PAY_MODES.map((m) => (
+                    <button
+                      key={m.value}
+                      type="button"
+                      onClick={() => setSkuForm((p) => ({ ...p, payMode: m.value }))}
+                      className={cn(
+                        'px-2.5 py-1 text-xs font-medium rounded-sm transition-colors cursor-pointer',
+                        skuForm.payMode === m.value
+                          ? 'bg-background text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              {(skuForm.payMode === 'ledger' || skuForm.payMode === 'both') && (
+              {ledgerService && (skuForm.payMode === 'ledger' || skuForm.payMode === 'both') && (
                 <>
                   <div className="space-y-1">
                     <Label className="text-xs">站内价格</Label>
@@ -1260,7 +1276,7 @@ export default function AdminMembershipPage() {
                 </>
               )}
 
-              {(skuForm.payMode === 'fiat' || skuForm.payMode === 'both') && (
+              {(!ledgerService || skuForm.payMode === 'fiat' || skuForm.payMode === 'both') && (
                 <>
                   <div className="space-y-1">
                     <Label className="text-xs">人民币售价（元）*</Label>

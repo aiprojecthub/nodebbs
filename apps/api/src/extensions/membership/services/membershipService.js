@@ -23,6 +23,25 @@ import {
   sql,
 } from 'drizzle-orm';
 import { notificationService } from '../../../services/notificationService.js';
+import { EVENTS } from '../../../constants/events.js';
+
+/**
+ * 清理用户 RBAC 缓存并广播角色变更事件，确保业务模块（如策略缓存）即时同步
+ * @param {object} fastify
+ * @param {number|number[]} userIds
+ */
+function notifyUserRolesChanged(fastify, userIds) {
+  const list = Array.isArray(userIds) ? userIds : [userIds];
+  for (const uid of list) {
+    if (!uid) continue;
+    if (fastify?.permission?.clearUserPermissionCache) {
+      fastify.permission.clearUserPermissionCache(uid).catch(() => {});
+    }
+    if (fastify?.eventBus?.emit) {
+      fastify.eventBus.emit(EVENTS.RBAC_USER_ROLES_CHANGED, { userId: uid });
+    }
+  }
+}
 
 const SECONDS_PER_DAY = 86400;
 const EXPIRING_SOON_DAYS = 3;
@@ -202,10 +221,10 @@ async function syncUserMembershipRole(trx, fastify, userId) {
     }
   }
 
-  // 清除 RBAC 权限与角色缓存（兼容事务后立刻生效）
-  if (fastify?.permission?.clearUserPermissionCache) {
+  // 清除 RBAC 权限与角色缓存并派发角色变更事件（兼容事务后立刻生效）
+  if (fastify?.permission?.clearUserPermissionCache || fastify?.eventBus?.emit) {
     setImmediate(() => {
-      fastify.permission.clearUserPermissionCache(userId).catch(() => {});
+      notifyUserRolesChanged(fastify, userId);
     });
   }
 }
@@ -1255,10 +1274,8 @@ export async function updatePlan(fastify, planId, data) {
     return { updated: saved, affectedUserIds: syncedUserIds };
   });
 
-  if (affectedUserIds.length > 0 && fastify?.permission?.clearUserPermissionCache) {
-    for (const uid of affectedUserIds) {
-      fastify.permission.clearUserPermissionCache(uid).catch(() => {});
-    }
+  if (affectedUserIds.length > 0) {
+    notifyUserRolesChanged(fastify, affectedUserIds);
   }
 
   return updated;
