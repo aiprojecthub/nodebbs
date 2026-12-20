@@ -413,6 +413,43 @@ html body[data-scroll-locked] {
   }
 }
 
+/* CSS 头像框独立装饰层动效（仅作用于外圈装饰环，绝不影响头像本体） */
+@keyframes avatar-frame-shimmer {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes avatar-frame-breathe {
+  0%,
+  100% {
+    opacity: 0.28;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.78;
+    transform: scale(1.06);
+  }
+}
+
+.avatar-frame-shimmer {
+  animation: avatar-frame-shimmer 4s linear infinite;
+}
+
+.avatar-frame-breathe {
+  animation: avatar-frame-breathe 3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-frame-shimmer,
+  .avatar-frame-breathe {
+    animation: none;
+  }
+}
+
 /* 全局滚动条美化 */
 ::-webkit-scrollbar {
   width: 8px;

@@ -20,82 +20,78 @@ import { JsonFormatActions } from '@/components/common/JsonFormatActions';
 
 const CSS_PRESETS = [
   {
-    key: 'gold',
-    label: '流光金',
-    color: '#f59e0b',
+    key: 'black_gold',
+    label: '黑金流光',
+    swatch: 'linear-gradient(135deg, #fde68a, #f59e0b, #b45309)',
     config: {
-      border: '3px solid #f59e0b',
-      shadow: '0 0 12px rgba(245, 158, 11, 0.65)',
-      animation: 'glow',
+      type: 'css',
+      colors: ['#fde68a', '#f59e0b', '#b45309'],
+      thickness: 2.5,
+      effect: 'shimmer',
+      glow: true,
     },
   },
   {
-    key: 'purple',
-    label: '霓虹紫',
-    color: '#a855f7',
+    key: 'aurora',
+    label: '极光幻彩',
+    swatch: 'linear-gradient(135deg, #38bdf8, #818cf8, #e879f9)',
     config: {
-      border: '3px solid #a855f7',
-      shadow: '0 0 14px rgba(168, 85, 247, 0.7)',
-      animation: 'glow',
+      type: 'css',
+      colors: ['#38bdf8', '#818cf8', '#e879f9'],
+      thickness: 2.5,
+      effect: 'shimmer',
+      glow: true,
+    },
+  },
+  {
+    key: 'sunset',
+    label: '落日绯红',
+    swatch: 'linear-gradient(135deg, #fb923c, #f43f5e, #a855f7)',
+    config: {
+      type: 'css',
+      colors: ['#fb923c', '#f43f5e', '#a855f7'],
+      thickness: 2.5,
+      effect: 'breathe',
+      glow: true,
     },
   },
   {
     key: 'emerald',
-    label: '翡翠青',
-    color: '#10b981',
+    label: '翡翠青岚',
+    swatch: 'linear-gradient(135deg, #34d399, #06b6d4, #3b82f6)',
     config: {
-      border: '3px solid #10b981',
-      shadow: '0 0 12px rgba(16, 185, 129, 0.6)',
-      animation: 'pulse',
+      type: 'css',
+      colors: ['#34d399', '#06b6d4', '#3b82f6'],
+      thickness: 2.5,
+      effect: 'breathe',
+      glow: true,
     },
   },
   {
-    key: 'crimson',
-    label: '烈焰红',
-    color: '#ef4444',
+    key: 'starlight',
+    label: '星夜紫韵',
+    swatch: 'linear-gradient(135deg, #c084fc, #6366f1)',
     config: {
-      border: '3px solid #ef4444',
-      shadow: '0 0 14px rgba(239, 68, 68, 0.65)',
-      animation: 'glow',
+      type: 'css',
+      colors: ['#c084fc', '#6366f1'],
+      thickness: 2.5,
+      effect: 'none',
+      glow: false,
     },
   },
   {
-    key: 'sky',
-    label: '冰晶蓝',
-    color: '#0ea5e9',
+    key: 'champagne',
+    label: '香槟暖金',
+    swatch: 'linear-gradient(135deg, #fcd34d, #d97706)',
     config: {
-      border: '3px solid #0ea5e9',
-      shadow: '0 0 12px rgba(14, 165, 233, 0.65)',
-      animation: 'glow',
-    },
-  },
-  {
-    key: 'rose',
-    label: '樱花粉',
-    color: '#ec4899',
-    config: {
-      border: '3px solid #ec4899',
-      shadow: '0 0 12px rgba(236, 72, 153, 0.6)',
-      animation: 'pulse',
+      type: 'css',
+      colors: ['#fcd34d', '#d97706'],
+      thickness: 2,
+      effect: 'none',
+      glow: false,
     },
   },
 ];
-
-function parseFrameJson(raw) {
-  if (!raw) return {};
-  try {
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function parsePxNumber(val, fallback = 0) {
-  if (val === undefined || val === null || val === '') return fallback;
-  const n = parseFloat(String(val).replace(/px$/i, ''));
-  return Number.isFinite(n) ? n : fallback;
-}
 
 const VALID_HEX_REGEX = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
@@ -113,26 +109,63 @@ function normalizeColorPickerHex(raw, fallback = '#f59e0b') {
   return fallback;
 }
 
-function extractCssColor(frame) {
-  if (frame.borderColor && VALID_HEX_REGEX.test(frame.borderColor)) {
-    return frame.borderColor;
+function parseFrameJson(raw) {
+  if (!raw) return {};
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
   }
-  const match = String(frame.border || '').match(/#[0-9a-f]{3,8}/i);
-  return match && VALID_HEX_REGEX.test(match[0]) ? match[0] : '#f59e0b';
 }
 
-function extractCssWidth(frame) {
-  if (frame.borderWidth) {
-    const n = parsePxNumber(frame.borderWidth, 3);
-    return Math.min(6, Math.max(1, Math.round(n)));
+function parsePxNumber(val, fallback = 0) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = parseFloat(String(val).replace(/px$/i, ''));
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function extractCssRingConfig(frame) {
+  if (Array.isArray(frame.colors) && frame.colors.length > 0) {
+    const primary = normalizeColorPickerHex(frame.colors[0], '#f59e0b');
+    const secondary = frame.colors[1] ? normalizeColorPickerHex(frame.colors[1], primary) : primary;
+    const rawEffect = frame.effect || frame.animation || 'none';
+    const effect = ['shimmer', 'breathe', 'none'].includes(rawEffect) ? rawEffect : 'none';
+    const thickness = Number(frame.thickness);
+    return {
+      primaryColor: primary,
+      secondaryColor: secondary,
+      extraColors: frame.colors.slice(2),
+      thickness: [2, 2.5, 3].includes(thickness) ? thickness : 2.5,
+      effect,
+      glow: Boolean(frame.glow),
+    };
   }
-  const match = String(frame.border || '').match(/(\d+(?:\.\d+)?)px/i);
-  return match ? Math.min(6, Math.max(1, Math.round(Number(match[1])))) : 3;
+
+  // 兼容旧版 `{ border, shadow, animation }`
+  const match = String(frame.borderColor || frame.border || '').match(/#[0-9a-f]{3,8}/i);
+  const primary = match ? normalizeColorPickerHex(match[0]) : '#f59e0b';
+  const legacyAnim = String(frame.animation || '').toLowerCase();
+  const effect =
+    legacyAnim === 'spin' || legacyAnim === 'shimmer'
+      ? 'shimmer'
+      : legacyAnim === 'glow' || legacyAnim === 'pulse' || legacyAnim === 'breathe'
+        ? 'breathe'
+        : 'none';
+  return {
+    primaryColor: primary,
+    secondaryColor: '#d97706',
+    extraColors: [],
+    thickness: 2.5,
+    effect,
+    glow: Boolean(frame.shadow) || effect !== 'none',
+  };
 }
 
 /**
  * 头像框可视化样式编辑器
- * - 支持「图片头像框」（透明 PNG/WebP 框图 + 缩放/偏移/旋转微调）与「CSS 光环框」（预设 + 颜色/粗细/发光/动效）
+ * - 支持「图片头像框」（透明 PNG/WebP/APNG 框图 + 缩放/偏移/旋转微调）
+ * - 支持「CSS 渐变光环」（独立装饰层，头像本体静止：静态渐变 / 柔和光晕呼吸 / 流光环绕）
  * - 实时多尺寸预览，高级 JSON 收纳在折叠区
  */
 export function AvatarFrameVisualEditor({
@@ -161,16 +194,15 @@ export function AvatarFrameVisualEditor({
   const rotation = Number(parsed.rotation) || 0;
   const opacity = parsed.opacity !== undefined ? Number(parsed.opacity) : 1;
 
-  // CSS 光环字段值
-  const cssColor = extractCssColor(parsed);
-  const cssWidth = extractCssWidth(parsed);
-  const cssHasShadow = Boolean(parsed.shadow);
-  const cssAnimation = parsed.animation || 'none';
-  const [cssColorDraft, setCssColorDraft] = useState(cssColor);
+  // CSS 渐变光环字段值
+  const cssCfg = useMemo(() => extractCssRingConfig(parsed), [parsed]);
+  const [primaryDraft, setPrimaryDraft] = useState(cssCfg.primaryColor);
+  const [secondaryDraft, setSecondaryDraft] = useState(cssCfg.secondaryColor);
 
   useEffect(() => {
-    setCssColorDraft(cssColor);
-  }, [cssColor]);
+    setPrimaryDraft(cssCfg.primaryColor);
+    setSecondaryDraft(cssCfg.secondaryColor);
+  }, [cssCfg.primaryColor, cssCfg.secondaryColor]);
 
   const buildImageFrameConfig = (patch = {}) => ({
     type: 'image',
@@ -183,19 +215,39 @@ export function AvatarFrameVisualEditor({
     ...patch,
   });
 
+  const buildCssRingObject = ({
+    primaryColor = cssCfg.primaryColor,
+    secondaryColor = cssCfg.secondaryColor,
+    extraColors = cssCfg.extraColors,
+    thickness = cssCfg.thickness,
+    effect = cssCfg.effect,
+    glow = cssCfg.glow,
+  } = {}) => {
+    const p = normalizeColorPickerHex(primaryColor);
+    const s = normalizeColorPickerHex(secondaryColor, p);
+    const colors =
+      s.toLowerCase() === p.toLowerCase() && extraColors.length === 0
+        ? [p]
+        : [p, s, ...extraColors];
+    return {
+      type: 'css',
+      colors,
+      thickness,
+      effect,
+      glow,
+    };
+  };
+
   const switchMode = (nextMode) => {
     setModeOverride(nextMode);
     if (nextMode === 'image') {
       updateFrameObject(buildImageFrameConfig());
     } else {
-      const color = normalizeColorPickerHex(extractCssColor(parsed));
-      const width = extractCssWidth(parsed);
-      setCssColorDraft(color);
-      updateFrameObject({
-        border: `${width}px solid ${color}`,
-        shadow: parsed.shadow || `0 0 12px ${color}99`,
-        animation: parsed.animation || 'glow',
-      });
+      updateFrameObject(
+        Array.isArray(parsed.colors) && parsed.colors.length > 0
+          ? buildCssRingObject()
+          : CSS_PRESETS[0].config
+      );
     }
   };
 
@@ -208,14 +260,8 @@ export function AvatarFrameVisualEditor({
     updateFrameObject(buildImageFrameConfig(patch));
   };
 
-  const updateCssStyle = ({ color = cssColor, width = cssWidth, shadow = cssHasShadow, animation = cssAnimation }) => {
-    const safeColor = normalizeColorPickerHex(color);
-    const next = {
-      border: `${width}px solid ${color}`,
-      ...(shadow ? { shadow: `0 0 12px ${safeColor}aa` } : {}),
-      ...(animation && animation !== 'none' ? { animation } : {}),
-    };
-    updateFrameObject(next);
+  const updateCssStyle = (patch) => {
+    updateFrameObject(buildCssRingObject(patch));
   };
 
   return (
@@ -236,7 +282,7 @@ export function AvatarFrameVisualEditor({
               )}
             >
               <ImageIcon className="h-3.5 w-3.5" />
-              图片框 (PNG/WebP)
+              图片框 (PNG/APNG)
             </button>
             <button
               type="button"
@@ -249,13 +295,13 @@ export function AvatarFrameVisualEditor({
               )}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              CSS 光环框
+              CSS 渐变光环
             </button>
           </div>
         </div>
 
         {/* 多尺寸实时上身预览 */}
-        <div className="flex items-center gap-3.5 rounded-lg border border-border/60 bg-background px-3.5 py-2.5 shrink-0 self-start sm:self-auto">
+        <div className="flex items-center gap-4 rounded-lg border border-border/60 bg-background px-4 py-3 shrink-0 self-start sm:self-auto">
           <UserAvatar
             name={previewUser?.name || previewUser?.username || 'Preview'}
             size="xl"
@@ -363,10 +409,10 @@ export function AvatarFrameVisualEditor({
           </div>
         </div>
       ) : (
-        /* 模式 B：CSS 光环框 */
+        /* 模式 B：CSS 渐变光环（独立装饰层，头像本体静止） */
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label className="text-xs">一键配色预设</Label>
+            <Label className="text-xs">精选光环预设</Label>
             <div className="flex flex-wrap gap-1.5">
               {CSS_PRESETS.map((preset) => (
                 <button
@@ -376,8 +422,8 @@ export function AvatarFrameVisualEditor({
                   className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs hover:bg-muted/60 transition-colors cursor-pointer"
                 >
                   <span
-                    className="h-2.5 w-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: preset.color }}
+                    className="h-3 w-3 rounded-full shrink-0"
+                    style={{ background: preset.swatch }}
                   />
                   {preset.label}
                 </button>
@@ -385,31 +431,31 @@ export function AvatarFrameVisualEditor({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 items-end">
+          <div className="grid grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">光环颜色</Label>
+              <Label className="text-[11px] text-muted-foreground">主色</Label>
               <div className="flex items-center gap-1.5">
                 <input
                   type="color"
-                  value={normalizeColorPickerHex(cssColor)}
+                  value={cssCfg.primaryColor}
                   onChange={(e) => {
-                    setCssColorDraft(e.target.value);
-                    updateCssStyle({ color: e.target.value });
+                    setPrimaryDraft(e.target.value);
+                    updateCssStyle({ primaryColor: e.target.value, extraColors: [] });
                   }}
-                  className="h-8 w-9 rounded border border-border bg-background p-0.5 cursor-pointer"
+                  className="h-8 w-9 rounded border border-border bg-background p-0.5 cursor-pointer shrink-0"
                 />
                 <Input
-                  value={cssColorDraft}
+                  value={primaryDraft}
                   onChange={(e) => {
                     const val = e.target.value;
-                    setCssColorDraft(val);
+                    setPrimaryDraft(val);
                     if (VALID_HEX_REGEX.test(val.trim())) {
-                      updateCssStyle({ color: val.trim() });
+                      updateCssStyle({ primaryColor: val.trim(), extraColors: [] });
                     }
                   }}
                   onBlur={() => {
-                    if (!VALID_HEX_REGEX.test(cssColorDraft.trim())) {
-                      setCssColorDraft(cssColor);
+                    if (!VALID_HEX_REGEX.test(primaryDraft.trim())) {
+                      setPrimaryDraft(cssCfg.primaryColor);
                     }
                   }}
                   placeholder="#f59e0b"
@@ -419,48 +465,81 @@ export function AvatarFrameVisualEditor({
             </div>
 
             <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">边框粗细</Label>
+              <Label className="text-[11px] text-muted-foreground">渐变辅色（与主色相同即纯色）</Label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="color"
+                  value={cssCfg.secondaryColor}
+                  onChange={(e) => {
+                    setSecondaryDraft(e.target.value);
+                    updateCssStyle({ secondaryColor: e.target.value, extraColors: [] });
+                  }}
+                  className="h-8 w-9 rounded border border-border bg-background p-0.5 cursor-pointer shrink-0"
+                />
+                <Input
+                  value={secondaryDraft}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSecondaryDraft(val);
+                    if (VALID_HEX_REGEX.test(val.trim())) {
+                      updateCssStyle({ secondaryColor: val.trim(), extraColors: [] });
+                    }
+                  }}
+                  onBlur={() => {
+                    if (!VALID_HEX_REGEX.test(secondaryDraft.trim())) {
+                      setSecondaryDraft(cssCfg.secondaryColor);
+                    }
+                  }}
+                  placeholder="#d97706"
+                  className="h-8 text-xs font-mono bg-background"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+            <div className="space-y-1">
+              <Label className="text-[11px] text-muted-foreground">动态效果（仅外环，头像静止）</Label>
               <Select
-                value={String(cssWidth)}
-                onValueChange={(v) => updateCssStyle({ width: Number(v) })}
+                value={cssCfg.effect}
+                onValueChange={(v) => updateCssStyle({ effect: v })}
               >
                 <SelectTrigger className="h-8 text-xs bg-background">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="2">2px（纤细）</SelectItem>
-                  <SelectItem value="3">3px（标准）</SelectItem>
-                  <SelectItem value="4">4px（加粗）</SelectItem>
+                  <SelectItem value="none">静态渐变环（克制耐看）</SelectItem>
+                  <SelectItem value="breathe">柔和光晕呼吸</SelectItem>
+                  <SelectItem value="shimmer">流光环绕渐变</SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
             <div className="space-y-1">
-              <Label className="text-[11px] text-muted-foreground">动态效果</Label>
+              <Label className="text-[11px] text-muted-foreground">光环粗细</Label>
               <Select
-                value={cssAnimation}
-                onValueChange={(v) => updateCssStyle({ animation: v })}
+                value={String(cssCfg.thickness)}
+                onValueChange={(v) => updateCssStyle({ thickness: Number(v) })}
               >
                 <SelectTrigger className="h-8 text-xs bg-background">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">静态无动效</SelectItem>
-                  <SelectItem value="glow">呼吸光晕</SelectItem>
-                  <SelectItem value="pulse">轻柔脉冲</SelectItem>
-                  <SelectItem value="spin">缓慢旋转</SelectItem>
+                  <SelectItem value="2">纤细 (2px)</SelectItem>
+                  <SelectItem value="2.5">标准 (2.5px)</SelectItem>
+                  <SelectItem value="3">饱满 (3px)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
             <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 h-8">
               <Label htmlFor="frameGlowSwitch" className="text-xs cursor-pointer">
-                外发光
+                外圈柔光
               </Label>
               <Switch
                 id="frameGlowSwitch"
-                checked={cssHasShadow}
-                onCheckedChange={(checked) => updateCssStyle({ shadow: checked })}
+                checked={cssCfg.glow}
+                onCheckedChange={(checked) => updateCssStyle({ glow: checked })}
               />
             </div>
           </div>
