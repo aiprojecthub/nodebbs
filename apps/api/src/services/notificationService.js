@@ -357,7 +357,8 @@ async function executeChunkedInsert(valuesList, mode, chunkSize, onChunkCommitte
         .values(chunk)
         .onConflictDoNothing({
           target: [notifications.userId, notifications.dedupeKey],
-          targetWhere: sql`${notifications.dedupeKey} IS NOT NULL`,
+          // 注意：Drizzle 的 onConflictDoNothing 使用 where（而非 onConflictDoUpdate 的 targetWhere）匹配部分唯一索引
+          where: sql`${notifications.dedupeKey} IS NOT NULL`,
         })
         .returning();
     } else if (mode === 'upsert') {
