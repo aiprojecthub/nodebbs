@@ -91,6 +91,18 @@ export async function GET(request, { params }) {
   try {
     const resolvedParams = await params;
     const slug = joinSlugSegments(resolvedParams.slug);
+    const lowerSlug = slug.toLowerCase();
+
+    // 大小写变体（如 /ABOUT、/ROBOTS.TXT）规范化重定向到对应的专用路由，避免绕过内置兜底与产生大写 canonical
+    if (slug !== lowerSlug && (lowerSlug === 'about' || lowerSlug === 'robots.txt')) {
+      return new NextResponse(null, {
+        status: 308,
+        headers: {
+          Location: `/${lowerSlug}`,
+        },
+      });
+    }
+
     const page = await getPageBySlug(resolvedParams.slug);
 
     if (!page) {

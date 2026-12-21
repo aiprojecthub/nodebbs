@@ -10,12 +10,11 @@ import {
 // 运行时动态生成，避免构建期无后端 API 或读取 cookies/headers 时触发静态预渲染异常
 export const dynamic = 'force-dynamic';
 
-// 静态公开页（首页 + 列表索引 + about）
+// 静态公开页（首页 + 列表索引；/about 始终兜底存在，若数据库存在自定义 about 则优先使用其 lastmod）
 const STATIC_PAGES = [
   { path: '', changefreq: 'daily', priority: 1.0 },
   { path: 'categories', changefreq: 'daily', priority: 0.7 },
   { path: 'tags', changefreq: 'weekly', priority: 0.5 },
-  { path: 'about', changefreq: 'monthly', priority: 0.4 },
 ];
 
 export async function GET(request, { params }) {
@@ -25,12 +24,22 @@ export async function GET(request, { params }) {
 
   if (id === 'core') {
     const { categories, tags, pages } = await fetchSitemapTaxonomy();
+    const hasCustomAbout = pages.some((p) => p.slug === 'about');
     const entries = [
       ...STATIC_PAGES.map((p) => ({
         loc: p.path ? `${base}/${p.path}` : `${base}/`,
         changefreq: p.changefreq,
         priority: p.priority,
       })),
+      ...(!hasCustomAbout
+        ? [
+            {
+              loc: `${base}/about`,
+              changefreq: 'monthly',
+              priority: 0.4,
+            },
+          ]
+        : []),
       ...categories.map((c) => ({
         loc: `${base}/categories/${c.slug}`,
         lastmod: c.lastmod,

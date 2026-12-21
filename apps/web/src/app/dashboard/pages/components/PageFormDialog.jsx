@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo } from 'react';
+import { Info } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -14,16 +15,12 @@ import {
 } from '@/components/ui/select';
 import { FormDialog } from '@/components/common/FormDialog';
 import { JsonFormatActions } from '@/components/common/JsonFormatActions';
-import { PAGE_TYPE_META } from '@/app/dashboard/pages/constants';
+import {
+  OVERRIDABLE_SYSTEM_PAGES,
+  PAGE_TYPE_META,
+  normalizePageSlugInput,
+} from '@/app/dashboard/pages/constants';
 import { cn } from '@/lib/utils';
-
-function normalizeSlugPreview(value) {
-  return String(value || '')
-    .trim()
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/\/{2,}/g, '/')
-    .toLowerCase();
-}
 
 /**
  * 创建/编辑自定义页面表单对话框
@@ -40,10 +37,16 @@ export function PageFormDialog({
   submitting,
 }) {
   const isCreate = mode === 'create';
-  const normalizedSlug = normalizeSlugPreview(formData.slug);
+  const normalizedSlug = normalizePageSlugInput(formData.slug);
   const routePreview = normalizedSlug ? `/${normalizedSlug}` : '/your-page';
   const typeMeta = PAGE_TYPE_META[formData.type] || PAGE_TYPE_META.text;
-  const showStandalone = formData.type === 'html' || formData.type === 'markdown';
+  const overrideMeta = OVERRIDABLE_SYSTEM_PAGES[normalizedSlug] || null;
+  const isOverrideInvalidType = Boolean(
+    overrideMeta && !overrideMeta.allowedTypes.includes(formData.type),
+  );
+  const showStandalone =
+    (formData.type === 'html' || formData.type === 'markdown') &&
+    !(overrideMeta && !overrideMeta.allowStandalone);
 
   // 内容统计
   const contentStats = useMemo(() => {
@@ -128,6 +131,26 @@ export function PageFormDialog({
             </p>
           </div>
         </div>
+
+        {overrideMeta && (
+          <div
+            className={cn(
+              'flex items-start gap-2 rounded-lg border px-3.5 py-2.5 text-xs leading-relaxed',
+              isOverrideInvalidType
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                : 'border-border bg-muted/50 text-muted-foreground',
+            )}
+          >
+            <Info className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>
+              将覆盖{overrideMeta.targetName}；设为草稿或删除后自动恢复默认（
+              {isOverrideInvalidType
+                ? `请将页面类型切换为 ${overrideMeta.allowedTypes.join(' 或 ')}`
+                : overrideMeta.modeHint}
+              ）。
+            </span>
+          </div>
+        )}
 
         {/* 页面内容 */}
         <div className="space-y-2">

@@ -1,8 +1,23 @@
 import db from '../db/index.js';
 import { pages } from '../db/schema.js';
-import { and, count, desc, eq, ilike, ne, or } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, ne, or } from 'drizzle-orm';
 
 export const PAGE_TYPES = ['text', 'html', 'markdown', 'json'];
+
+// 仅收录内容型页面进入 sitemap，排除 text / json 文件型页面（如 robots.txt、ads.txt）
+export const SITEMAP_PAGE_TYPES = ['html', 'markdown'];
+
+// 允许覆盖系统内置兜底路由的特殊路径及其约束
+export const SPECIAL_SLUG_RULES = {
+  'robots.txt': {
+    allowedTypes: ['text'],
+    allowStandalone: false,
+  },
+  about: {
+    allowedTypes: ['html', 'markdown'],
+    allowStandalone: false,
+  },
+};
 
 export const RESERVED_SLUG_PREFIXES = [
   'api',
@@ -12,13 +27,20 @@ export const RESERVED_SLUG_PREFIXES = [
   'create',
   'categories',
   'tags',
+  'rank',
   'topic',
   'users',
   'search',
-  'about',
   'reference',
   'uploads',
   'docs',
+  'healthz',
+  'sitemap.xml',
+  'sitemaps',
+  'rss.xml',
+  'favicon.ico',
+  'apple-touch-icon.png',
+  'logo.svg',
   '_next',
   'not-found-render',
   'page-render',
@@ -36,6 +58,21 @@ function isReservedSlug(slug) {
   return RESERVED_SLUG_PREFIXES.some((prefix) => (
     slug === prefix || slug.startsWith(`${prefix}/`)
   ));
+}
+
+function assertSpecialSlugConstraints(slug, type, standalone = false) {
+  const rule = slug ? SPECIAL_SLUG_RULES[slug] : null;
+  if (!rule) {
+    return;
+  }
+
+  if (type && !rule.allowedTypes.includes(type)) {
+    throw new Error(`${slug} 仅支持 ${rule.allowedTypes.join(' 或 ')} 类型`);
+  }
+
+  if (standalone && !rule.allowStandalone) {
+    throw new Error(`${slug} 页面不支持独立页面模式`);
+  }
 }
 
 export function validatePagePayload(payload, { partial = false } = {}) {
@@ -97,6 +134,8 @@ export function validatePagePayload(payload, { partial = false } = {}) {
   if (payload.standalone !== undefined) {
     normalized.standalone = Boolean(payload.standalone);
   }
+
+  assertSpecialSlugConstraints(normalized.slug, normalized.type, normalized.standalone);
 
   if (normalized.type === 'json' && normalized.content !== undefined) {
     try {
@@ -230,6 +269,19 @@ export async function updatePage(id, payload) {
     return null;
   }
 
+  const nextSlug = data.slug ?? current.slug;
+  const nextType = data.type ?? current.type;
+  const nextStandalone = data.standalone ?? current.standalone;
+  assertSpecialSlugConstraints(nextSlug, nextType, nextStandalone);
+
+  if (nextType === 'json') {
+    try {
+      JSON.parse(data.content ?? current.content);
+    } catch (error) {
+      throw new Error('JSON 页面内容不是合法 JSON');
+    }
+  }
+
   if (data.slug) {
     await assertPageSlugAvailable(data.slug, id);
   }
@@ -256,6 +308,9 @@ export async function listPublishedPages() {
   return db
     .select({ slug: pages.slug, updatedAt: pages.updatedAt })
     .from(pages)
-    .where(eq(pages.isPublished, true))
+    .where(and(
+      eq(pages.isPublished, true),
+      inArray(pages.type, SITEMAP_PAGE_TYPES),
+    ))
     .orderBy(pages.slug);
 }

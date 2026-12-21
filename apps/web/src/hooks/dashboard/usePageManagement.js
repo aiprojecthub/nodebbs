@@ -4,6 +4,10 @@ import { useCallback, useState } from 'react';
 import { toast } from 'sonner';
 import { confirm } from '@/components/common/ConfirmPopover';
 import { pagesApi } from '@/lib/api';
+import {
+  OVERRIDABLE_SYSTEM_PAGES,
+  normalizePageSlugInput,
+} from '@/app/dashboard/pages/constants';
 import { useAdminList } from './useAdminList';
 
 export const PAGE_TYPES = ['html', 'markdown', 'text', 'json'];
@@ -16,13 +20,20 @@ const RESERVED_SLUG_PREFIXES = [
   'create',
   'categories',
   'tags',
+  'rank',
   'topic',
   'users',
   'search',
-  'about',
   'reference',
   'uploads',
   'docs',
+  'healthz',
+  'sitemap.xml',
+  'sitemaps',
+  'rss.xml',
+  'favicon.ico',
+  'apple-touch-icon.png',
+  'logo.svg',
   '_next',
   'not-found-render',
   'page-render',
@@ -37,14 +48,6 @@ const DEFAULT_FORM = {
   standalone: false,
 };
 
-function normalizeSlugInput(value) {
-  return String(value || '')
-    .trim()
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/\/{2,}/g, '/')
-    .toLowerCase();
-}
-
 function isReservedSlug(slug) {
   return RESERVED_SLUG_PREFIXES.some((prefix) => (
     slug === prefix || slug.startsWith(`${prefix}/`)
@@ -52,7 +55,7 @@ function isReservedSlug(slug) {
 }
 
 function validateForm(formData) {
-  const normalizedSlug = normalizeSlugInput(formData.slug);
+  const normalizedSlug = normalizePageSlugInput(formData.slug);
 
   if (!formData.title.trim()) {
     throw new Error('请输入页面标题');
@@ -74,6 +77,11 @@ function validateForm(formData) {
     throw new Error('页面路径与系统路由冲突，请更换');
   }
 
+  const specialRule = OVERRIDABLE_SYSTEM_PAGES[normalizedSlug];
+  if (specialRule && !specialRule.allowedTypes.includes(formData.type)) {
+    throw new Error(`${normalizedSlug} 仅支持 ${specialRule.allowedTypes.join(' 或 ')} 类型`);
+  }
+
   if (!formData.content) {
     throw new Error('请输入页面内容');
   }
@@ -88,7 +96,7 @@ function validateForm(formData) {
     type: formData.type,
     content: formData.content,
     isPublished: Boolean(formData.isPublished),
-    standalone: Boolean(formData.standalone),
+    standalone: specialRule && !specialRule.allowStandalone ? false : Boolean(formData.standalone),
   };
 }
 

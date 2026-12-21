@@ -25,3 +25,27 @@ export const PAGE_TYPE_META = {
     placeholder: '{\n  "key": "value"\n}',
   },
 };
+
+// 允许覆盖系统内置兜底路由的特殊路径元信息（表单提示与提交校验共用单一数据源）
+export const OVERRIDABLE_SYSTEM_PAGES = {
+  'robots.txt': {
+    targetName: '系统默认 robots.txt',
+    allowedTypes: ['text'],
+    allowStandalone: false,
+    modeHint: '仅支持 text 类型，管理员可预览草稿',
+  },
+  about: {
+    targetName: '系统默认关于页',
+    allowedTypes: ['html', 'markdown'],
+    allowStandalone: false,
+    modeHint: '仅支持 html 或 markdown 站内布局模式，管理员可预览草稿',
+  },
+};
+
+export function normalizePageSlugInput(value) {
+  return String(value || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\/{2,}/g, '/')
+    .toLowerCase();
+}
