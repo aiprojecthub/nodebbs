@@ -27,8 +27,15 @@ import Link from '@/components/common/Link';
 import { shopApi } from '@/extensions/shop/api';
 import { clientExtensionRegistry } from '@/extensions/client';
 import { getItemTypeLabel, FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
-import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
-import { formatFen } from '@/lib/commerce';
+import {
+  ORDER_STATUSES,
+  ORDER_TYPES,
+  PAYMENT_CHANNELS,
+  ORDER_STATUS_META,
+  CHANNEL_LABELS,
+  isGiftReceiver,
+  formatOrderAmountParts,
+} from '@/extensions/shop/utils/orderHelpers';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   ShopOrderCodesDialog,
@@ -36,20 +43,6 @@ import {
   ShopOrderShipDialog,
   ShopOrderRefundDialog,
 } from '@/extensions/shop/components/shared/ShopOrderDialogs';
-
-const ORDER_STATUS_META = {
-  pending: { label: '待支付', variant: 'outline' },
-  awaiting_fulfillment: { label: '待发货', variant: 'destructive' },
-  fulfilled: { label: '已完成', variant: 'default' },
-  cancelled: { label: '已取消', variant: 'secondary' },
-  refunded: { label: '已退款', variant: 'secondary' },
-};
-
-const CHANNEL_LABELS = {
-  ledger: '站内余额',
-  external_payment: '在线支付',
-  admin_grant: '后台发放',
-};
 
 /**
  * 商城订单列表组件（管理后台与个人中心共用）
@@ -196,8 +189,8 @@ export function ShopOrdersTable({ isAdmin = false }) {
       key: 'orderType',
       label: '类型',
       render: (val, row) => {
-        if (val === 'gift') {
-          const isReceiver = !isAdmin && user?.id && row.recipientUserId === user.id && row.buyerUserId !== user.id;
+        if (val === ORDER_TYPES.GIFT) {
+          const isReceiver = isGiftReceiver(row, user, isAdmin);
           return (
             <Badge variant="outline" className="gap-1">
               <Gift className="h-3 w-3" />
@@ -208,7 +201,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
         return (
           <Badge variant="secondary" className="gap-1">
             <ShoppingBag className="h-3 w-3" />
-            {val === 'admin_grant' ? '发放' : '购买'}
+            {val === ORDER_TYPES.ADMIN_GRANT ? '发放' : '购买'}
           </Badge>
         );
       },
@@ -221,7 +214,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
             render: (val, row) => (
               <div className="text-xs space-y-0.5">
                 <div>买: {row.buyerName || val || `#${row.buyerUserId || '-'}`}</div>
-                {(row.orderType === 'gift' || row.orderType === 'admin_grant') && (
+                {(row.orderType === ORDER_TYPES.GIFT || row.orderType === ORDER_TYPES.ADMIN_GRANT) && (
                   <div className="text-muted-foreground">
                     收: {row.recipientName || row.recipientUsername || `#${row.recipientUserId || '-'}`}
                   </div>
@@ -235,8 +228,8 @@ export function ShopOrdersTable({ isAdmin = false }) {
             key: 'recipientUsername',
             label: '关联对象',
             render: (val, row) => {
-              if (row.orderType !== 'gift') return <span className="text-xs text-muted-foreground">自用</span>;
-              const isReceiver = user?.id && row.recipientUserId === user.id && row.buyerUserId !== user.id;
+              if (row.orderType !== ORDER_TYPES.GIFT) return <span className="text-xs text-muted-foreground">自用</span>;
+              const isReceiver = isGiftReceiver(row, user, isAdmin);
               return (
                 <span className="text-xs text-muted-foreground">
                   {isReceiver
@@ -251,23 +244,25 @@ export function ShopOrdersTable({ isAdmin = false }) {
       key: 'settledTotalAmount',
       label: '实付金额',
       render: (val, row) => {
-        const isFreeGrant = row.paymentChannel === 'admin_grant' || row.settledCurrency === 'FREE';
-        const isFiat = row.settledCurrency === 'CNY';
-        const amount = val ?? row.totalAmount ?? 0;
-        const precision = isFiat ? 2 : (row.settledCurrencyPrecision ?? row.currencyPrecision ?? 0);
+        const amountParts = formatOrderAmountParts(val ?? row.totalAmount ?? 0, row);
         return (
           <div className="space-y-0.5">
             <div className="text-sm font-medium tabular-nums">
-              {isFreeGrant ? (
-                <span className="text-xs text-muted-foreground">免费发放</span>
-              ) : isFiat ? (
-                <span>¥{formatFen(amount)}</span>
+              {amountParts.isFree ? (
+                <span className="text-xs text-muted-foreground">{amountParts.formattedValue}</span>
+              ) : amountParts.isFiat ? (
+                <span>{amountParts.formattedValue}</span>
               ) : (
                 <>
-                  {formatCurrencyAmount(amount, precision)}{' '}
-                  <span className="text-xs text-muted-foreground">
-                    {row.settledCurrencySymbol || row.settledCurrencyName || row.currencyName}
-                  </span>
+                  {amountParts.formattedValue}
+                  {amountParts.unitLabel && (
+                    <>
+                      {' '}
+                      <span className="text-xs text-muted-foreground">
+                        {amountParts.unitLabel}
+                      </span>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -306,23 +301,22 @@ export function ShopOrdersTable({ isAdmin = false }) {
       label: '操作',
       align: 'right',
       render: (_, row) => {
-        const hasDetail = Boolean(row.buyerFormData || row.shippingInfo);
         const hasCodes = Array.isArray(row.codes) && row.codes.length > 0;
         const canAdminRefund =
           isAdmin &&
-          row.paymentChannel !== 'admin_grant' &&
-          ['awaiting_fulfillment', 'fulfilled'].includes(row.status);
+          row.paymentChannel !== PAYMENT_CHANNELS.ADMIN_GRANT &&
+          [ORDER_STATUSES.AWAITING_FULFILLMENT, ORDER_STATUSES.FULFILLED].includes(row.status);
         const canCancelPending =
           !isAdmin &&
-          row.status === 'pending' &&
-          row.paymentChannel === 'external_payment' &&
+          row.status === ORDER_STATUSES.PENDING &&
+          row.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT &&
           Boolean(row.paymentOrderNo) &&
           Boolean(paymentService?.api?.cancelOrder);
         const canShip =
           isAdmin &&
           row.fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL &&
-          (row.status === 'awaiting_fulfillment' ||
-            (row.status === 'fulfilled' && Boolean(row.shippedAt)));
+          (row.status === ORDER_STATUSES.AWAITING_FULFILLMENT ||
+            (row.status === ORDER_STATUSES.FULFILLED && Boolean(row.shippedAt)));
 
         return (
           <div className="flex items-center justify-end gap-1.5 flex-wrap">
@@ -362,32 +356,30 @@ export function ShopOrdersTable({ isAdmin = false }) {
               </Button>
             )}
 
-            {hasDetail && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-xs gap-1"
-                onClick={() => setDetailOrder(row)}
-              >
-                <Eye className="h-3.5 w-3.5" />
-                详情
-              </Button>
-            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs gap-1"
+              onClick={() => setDetailOrder(row)}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              详情
+            </Button>
 
             {canShip && (
               <Button
-                variant={row.status === 'awaiting_fulfillment' ? 'default' : 'outline'}
+                variant={row.status === ORDER_STATUSES.AWAITING_FULFILLMENT ? 'default' : 'outline'}
                 size="sm"
                 className="h-7 px-2.5 text-xs gap-1"
                 onClick={() => openShipDialog(row)}
               >
                 <Truck className="h-3.5 w-3.5" />
-                {row.status === 'awaiting_fulfillment' ? '发货' : '改物流'}
+                {row.status === ORDER_STATUSES.AWAITING_FULFILLMENT ? '发货' : '改物流'}
               </Button>
             )}
 
             {canAdminRefund && (
-              row.paymentChannel === 'external_payment' ? (
+              row.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT ? (
                 <Link href="/dashboard/payment">
                   <Button variant="ghost" size="sm" className="h-7 px-2 text-xs">
                     去支付退款
@@ -454,7 +446,12 @@ export function ShopOrdersTable({ isAdmin = false }) {
 
       <ShopOrderCodesDialog order={codesOrder} onClose={() => setCodesOrder(null)} />
 
-      <ShopOrderDetailDialog order={detailOrder} onClose={() => setDetailOrder(null)} />
+      <ShopOrderDetailDialog
+        order={detailOrder}
+        onClose={() => setDetailOrder(null)}
+        isAdmin={isAdmin}
+        currentUser={user}
+      />
 
       {isAdmin && (
         <ShopOrderShipDialog

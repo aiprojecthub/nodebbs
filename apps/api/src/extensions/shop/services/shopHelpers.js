@@ -54,6 +54,7 @@ export function buildItemSnapshot(item) {
   return JSON.stringify({
     id: item.id,
     name: item.name,
+    description: item.description || null,
     type: item.type,
     allowLedgerPay: item.allowLedgerPay !== false,
     durationDays: item.durationDays ?? null,
