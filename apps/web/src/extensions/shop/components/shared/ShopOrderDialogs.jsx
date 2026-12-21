@@ -1,6 +1,7 @@
 'use client';
 
 import { FormDialog } from '@/components/common/FormDialog';
+import { ExternalRefundNotice } from '@/components/common/AdminOrderPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -8,8 +9,11 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import CopyButton from '@/components/common/CopyButton';
+import Link from '@/components/common/Link';
 import Time from '@/components/common/Time';
 import UserAvatar from '@/components/user/UserAvatar';
+import { isExtensionEnabled } from '@/extensions';
+import { buildAdminLedgerTxHref, buildAdminPaymentOrderHref } from '@/lib/commerce';
 import { cn } from '@/lib/utils';
 import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
 import {
@@ -21,6 +25,7 @@ import {
 import {
   ORDER_STATUSES,
   ORDER_TYPES,
+  PAYMENT_CHANNELS,
   ORDER_STATUS_META,
   CHANNEL_LABELS,
   FORM_FIELD_LABELS,
@@ -307,13 +312,39 @@ export function ShopOrderDetailDialog({ order, onClose, isAdmin = false, current
             {order.paymentOrderNo && (
               <DetailRow
                 label="支付单号"
-                value={order.paymentOrderNo}
+                value={
+                  isAdmin && isExtensionEnabled('payment') ? (
+                    <Link
+                      href={buildAdminPaymentOrderHref({ keyword: order.paymentOrderNo })}
+                      className="text-primary hover:underline"
+                    >
+                      {order.paymentOrderNo}
+                    </Link>
+                  ) : (
+                    order.paymentOrderNo
+                  )
+                }
                 mono
                 copyValue={order.paymentOrderNo}
               />
             )}
-            {isAdmin && order.ledgerTransactionId && (
-              <DetailRow label="账本流水" value={`#${order.ledgerTransactionId}`} mono />
+            {isAdmin && isExtensionEnabled('ledger') && (order.ledgerTransactionId || order.paymentChannel === PAYMENT_CHANNELS.LEDGER) && (
+              <DetailRow
+                label="资金流水"
+                value={
+                  <Link
+                    href={buildAdminLedgerTxHref({
+                      keyword: order.ledgerTransactionId
+                        ? `#${order.ledgerTransactionId}`
+                        : order.orderNo,
+                    })}
+                    className="text-primary hover:underline"
+                  >
+                    {order.ledgerTransactionId ? `#${order.ledgerTransactionId}` : '查看资金流水'}
+                  </Link>
+                }
+                mono={Boolean(order.ledgerTransactionId)}
+              />
             )}
 
             <DetailRow label="订单类型" value={orderTypeLabel} />
@@ -569,7 +600,7 @@ export function ShopOrderShipDialog({
 }
 
 /**
- * 管理员余额订单退款对话框
+ * 管理员商城订单退款对话框（支持站内余额冲正与外部法币原路全额退款）
  */
 export function ShopOrderRefundDialog({
   target,
@@ -581,21 +612,37 @@ export function ShopOrderRefundDialog({
   loading,
   onSubmit,
 }) {
+  const isExternal = target?.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT;
+  const totalAmount = target ? (target.settledTotalAmount ?? target.totalAmount ?? 0) : 0;
+
   return (
     <FormDialog
       open={!!target}
       onOpenChange={(open) => !open && onClose()}
-      title="商城订单退款"
+      title={isExternal ? '商城订单原路退款' : '商城订单退款'}
       description={
         target
-          ? `确认对订单 ${target.orderNo}（${target.itemName}）执行退款吗？将冲正账本扣款流水并回收已发放权益。`
+          ? isExternal
+            ? `确认对订单 ${target.orderNo}（${target.itemName}）向原支付渠道全额退回 ${formatOrderAmount(totalAmount, target)} 吗？退款完成后将自动回收已发放权益。`
+            : `确认对订单 ${target.orderNo}（${target.itemName}）执行退款吗？将冲正资金流水并回收已发放权益。`
           : ''
       }
-      submitText="确认退款"
+      submitText={isExternal ? '确认原路退款' : '确认退款'}
       loading={loading}
       onSubmit={onSubmit}
     >
       <div className="space-y-4 py-2">
+        {isExternal && (
+          <ExternalRefundNotice
+            paymentOrderNo={target?.paymentOrderNo}
+            paymentHref={
+              isExtensionEnabled('payment') && target?.paymentOrderNo
+                ? buildAdminPaymentOrderHref({ keyword: target.paymentOrderNo })
+                : null
+            }
+            description="外部支付退款将调用微信/支付宝原路全额退回（不支持部分退款）。微信渠道可能异步到账，完成后自动更新本单状态并回滚权益。"
+          />
+        )}
         <div className="space-y-2">
           <Label htmlFor="shopRefundReason">退款原因</Label>
           <Input

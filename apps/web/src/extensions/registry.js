@@ -33,6 +33,7 @@ export function defineWebExtension(descriptor) {
     dashboardNav: [],
     profileNav: [],
     slots: {},
+    contributions: {},
     ...descriptor,
   };
 }
@@ -138,6 +139,31 @@ export function createWebExtensionRegistry(rawExtensions) {
         }
       }
       return items;
+    },
+
+    /** 汇总所有已启用扩展在指定命名空间下的声明式贡献项（通用解耦注册点） */
+    getContributions(namespace) {
+      if (!namespace) return [];
+      const items = [];
+      for (const ext of ordered) {
+        const list = ext.contributions?.[namespace];
+        if (Array.isArray(list)) {
+          items.push(...list);
+        }
+      }
+      return items;
+    },
+
+    /** 在指定命名空间的贡献项中查找首条匹配记录 */
+    findContribution(namespace, predicate) {
+      if (!namespace || typeof predicate !== 'function') return null;
+      for (const ext of ordered) {
+        const list = ext.contributions?.[namespace];
+        if (!Array.isArray(list)) continue;
+        const found = list.find(predicate);
+        if (found) return found;
+      }
+      return null;
     },
 
     /** 并行执行所有已启用扩展的 ssrLoader，按扩展 id 归集数据 */

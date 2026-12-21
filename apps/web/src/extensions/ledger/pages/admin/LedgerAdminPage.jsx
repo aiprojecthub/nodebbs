@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   Wallet,
   List as ListIcon,
@@ -9,21 +10,43 @@ import {
   Plus,
   ArrowUpCircle,
   ArrowDownCircle,
+  ReceiptText,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PageHeader } from '@/components/common/PageHeader';
+import Link from '@/components/common/Link';
 import { isExtensionEnabled } from '@/extensions';
+import { buildAdminPaymentOrderHref } from '@/lib/commerce';
 import { LedgerOverview } from '@/extensions/ledger/components/admin/LedgerOverview';
 import { LedgerTransactions } from '@/extensions/ledger/components/admin/LedgerTransactions';
 import { LedgerCurrencies } from '@/extensions/ledger/components/admin/LedgerCurrencies';
 import { LedgerRechargePackages } from '@/extensions/ledger/components/admin/LedgerRechargePackages';
 
+const VALID_TABS = new Set(['overview', 'transactions', 'currencies', 'packages']);
+
 export default function LedgerAdminPage() {
   const paymentEnabled = isExtensionEnabled('payment');
-  const [activeTab, setActiveTab] = useState('overview');
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const typeParam = searchParams.get('type') || 'all';
+  const keywordParam = searchParams.get('keyword') || '';
+
+  const resolveTab = (rawTab) => {
+    if (!rawTab || !VALID_TABS.has(rawTab)) return 'overview';
+    if (rawTab === 'packages' && !paymentEnabled) return 'overview';
+    return rawTab;
+  };
+
+  const [activeTab, setActiveTab] = useState(() => resolveTab(tabParam));
   const currenciesRef = useRef(null);
   const packagesRef = useRef(null);
+
+  useEffect(() => {
+    if (tabParam) {
+      setActiveTab(resolveTab(tabParam));
+    }
+  }, [tabParam, paymentEnabled]);
 
   return (
     <div className="space-y-6">
@@ -31,8 +54,8 @@ export default function LedgerAdminPage() {
         title="货币管理"
         description={
           paymentEnabled
-            ? '管理系统货币类型、交易流水与法币充值套餐'
-            : '管理系统货币类型与交易流水'
+            ? '管理系统币种、站内资金流水与法币充值套餐'
+            : '管理系统币种与站内资金流水'
         }
       />
 
@@ -45,11 +68,11 @@ export default function LedgerAdminPage() {
             </TabsTrigger>
             <TabsTrigger value="transactions" className="gap-2">
               <ListIcon className="h-4 w-4" />
-              交易记录
+              资金流水
             </TabsTrigger>
             <TabsTrigger value="currencies" className="gap-2">
               <Coins className="h-4 w-4" />
-              货币管理
+              币种管理
             </TabsTrigger>
             {paymentEnabled && (
               <TabsTrigger value="packages" className="gap-2">
@@ -85,10 +108,18 @@ export default function LedgerAdminPage() {
           )}
 
           {paymentEnabled && activeTab === 'packages' && (
-            <Button size="sm" onClick={() => packagesRef.current?.openCreate()}>
-              <Plus className="h-4 w-4" />
-              新建套餐
-            </Button>
+            <div className="flex items-center gap-2">
+              <Link href={buildAdminPaymentOrderHref({ bizType: 'ledger_recharge' })}>
+                <Button variant="outline" size="sm">
+                  <ReceiptText className="h-4 w-4" />
+                  充值订单
+                </Button>
+              </Link>
+              <Button size="sm" onClick={() => packagesRef.current?.openCreate()}>
+                <Plus className="h-4 w-4" />
+                新建套餐
+              </Button>
+            </div>
           )}
         </div>
 
@@ -97,7 +128,7 @@ export default function LedgerAdminPage() {
         </TabsContent>
 
         <TabsContent value="transactions">
-          <LedgerTransactions />
+          <LedgerTransactions initialType={typeParam} initialKeyword={keywordParam} />
         </TabsContent>
 
         <TabsContent value="currencies">

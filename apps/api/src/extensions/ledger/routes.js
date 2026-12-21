@@ -8,7 +8,7 @@ import {
   createRechargeOrder,
 } from './services/rechargeService.js';
 import db from '../../db/index.js';
-import { eq, and, or, isNull, notInArray, desc, sql, gte, lt, count } from 'drizzle-orm';
+import { eq, and, or, ilike, isNull, notInArray, desc, sql, gte, lt, count } from 'drizzle-orm';
 import { users } from '../../db/schema.js';
 
 const RECHARGE_PACKAGES_CACHE_KEY = 'ledger:recharge_packages:public';
@@ -109,24 +109,26 @@ export default async function ledgerRoutes(fastify, options) {
     return await compute();
   }
 
-  // 2. 获取交易记录 (统一接口)
+  // 2. 获取资金流水记录 (统一接口)
   fastify.get('/transactions', {
     preHandler: [fastify.authenticate],
     schema: {
         tags: ['ledger'],
-        description: '获取交易记录（管理员可查看所有用户）',
+        description: '获取资金流水记录（管理员可查看所有用户）',
         querystring: {
             type: 'object',
             properties: {
-                page: { type: 'integer', default: 1 },
-                limit: { type: 'integer', default: 20 },
+                page: { type: 'integer', default: 1, minimum: 1 },
+                limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
                 currency: { type: 'string' },
-                userId: { type: 'integer' }
+                userId: { type: 'integer' },
+                type: { type: 'string', maxLength: 50 },
+                keyword: { type: 'string', maxLength: 128 },
             }
         }
     }
   }, async (req, reply) => {
-       const { page, limit, currency, userId } = req.query;
+       const { page, limit, currency, userId, type, keyword } = req.query;
        const offset = (page - 1) * limit;
        
        let filterUserId = req.user.id;
@@ -142,11 +144,29 @@ export default async function ledgerRoutes(fastify, options) {
            // 普通用户查看自己的交易
            filterUserId = req.user.id;
        }
-       
-       const whereClause = and(
-           filterUserId ? eq(sysTransactions.userId, filterUserId) : undefined,
-           currency ? eq(sysTransactions.currencyCode, currency) : undefined
-       );
+
+       const conditions = [];
+       if (filterUserId) conditions.push(eq(sysTransactions.userId, filterUserId));
+       if (currency) conditions.push(eq(sysTransactions.currencyCode, currency));
+       if (type) conditions.push(eq(sysTransactions.type, type));
+       if (keyword && String(keyword).trim()) {
+           const trimmed = String(keyword).trim();
+           const pattern = `%${trimmed}%`;
+           const strippedNumeric = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+           const numericId = /^\d+$/.test(strippedNumeric) ? Number(strippedNumeric) : null;
+           const keywordOr = [
+               ilike(sysTransactions.referenceId, pattern),
+               ilike(sysTransactions.description, pattern),
+               ilike(sysTransactions.metadata, pattern),
+           ];
+           if (numericId && Number.isSafeInteger(numericId) && numericId <= 2147483647) {
+               keywordOr.push(eq(sysTransactions.id, numericId));
+               keywordOr.push(eq(sysTransactions.parentTransactionId, numericId));
+           }
+           conditions.push(or(...keywordOr));
+       }
+
+       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
        
        const items = await db.select({
            id: sysTransactions.id,

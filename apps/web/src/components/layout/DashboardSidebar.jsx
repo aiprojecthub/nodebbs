@@ -30,6 +30,7 @@ import {
   History,
   Palette,
   Crown,
+  Wallet,
 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import { cn } from '@/lib/utils';
@@ -131,6 +132,18 @@ function buildDashboardNavItems() {
       ],
     },
     {
+      key: 'finance',
+      label: '资金与支付',
+      icon: Wallet,
+      children: (grouped.finance || []).map(mapExtensionNavItem),
+    },
+    {
+      key: 'commerce',
+      label: '商业运营',
+      icon: Store,
+      children: (grouped.commerce || []).map(mapExtensionNavItem),
+    },
+    {
       key: 'extensions',
       label: '扩展功能',
       icon: Store,
@@ -183,6 +196,8 @@ export default function DashboardSidebar({ onNavigate }) {
     assets: true,
     users: true,
     security: true,
+    finance: true,
+    commerce: true,
     extensions: true,
   });
 

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import db from '../../../db/index.js';
+import { users } from '../../../db/schema.js';
 import {
   paymentOrders,
   paymentRefunds,
@@ -201,6 +202,61 @@ export class PaymentService {
       await safeCancelBizOrder(error.message || '创建外部支付单失败');
       throw error;
     }
+  }
+
+  /**
+   * 通用外部法币业务订单原路退款编排（供 shop / membership 等业务扩展复用，避免各扩展重复校验与回查骨架）
+   */
+  async initiateBizExternalRefund({
+    bizOrder,
+    reloadBizOrder,
+    refundableStatuses = ['fulfilled'],
+    refundedStatus = 'refunded',
+    reason = '管理员发起退款',
+    refundMeta = null,
+    operatorUserId = null,
+    request = null,
+  }) {
+    if (!bizOrder || bizOrder.paymentChannel !== 'external_payment') {
+      return null;
+    }
+    if (bizOrder.status === refundedStatus) {
+      return {
+        order: bizOrder,
+        alreadyRefunded: true,
+        asyncPending: false,
+        paymentOrderNo: bizOrder.paymentOrderNo || null,
+      };
+    }
+    if (!refundableStatuses.includes(bizOrder.status)) {
+      throw payErr(`当前订单状态（${bizOrder.status}）不可退款`, 409, 'INVALID_ORDER_STATUS');
+    }
+    if (!bizOrder.paymentOrderNo) {
+      throw payErr(
+        '该外部支付订单缺少关联支付单号，请前往「支付管理」核查',
+        400,
+        'PAYMENT_ORDER_MISSING'
+      );
+    }
+
+    const payRes = await this.initiateRefund({
+      orderNo: bizOrder.paymentOrderNo,
+      reason,
+      refundMeta,
+      operatorUserId,
+      request,
+    });
+
+    const latestOrder = typeof reloadBizOrder === 'function' ? await reloadBizOrder() : null;
+
+    return {
+      order: latestOrder || bizOrder,
+      refund: payRes?.refund || null,
+      paymentOrder: payRes?.order || null,
+      paymentOrderNo: bizOrder.paymentOrderNo,
+      asyncPending: payRes?.refund?.status === PAYMENT_REFUND_STATUS.PENDING,
+      alreadyRefunded: false,
+    };
   }
 
   /**
@@ -636,6 +692,7 @@ export class PaymentService {
     orderNo,
     amount = null,
     reason = '管理员发起退款',
+    refundMeta = null,
     operatorUserId,
     idempotencyKey = null,
     request = null,
@@ -716,7 +773,27 @@ export class PaymentService {
         })
         .returning();
 
-      return { order: lockedOrder, refund: createdRefund };
+      let orderForReturn = lockedOrder;
+      if (refundMeta && typeof refundMeta === 'object') {
+        const prevPayload = safeJsonParse(lockedOrder.bizPayload, {});
+        const nextPayload = {
+          ...prevPayload,
+          refundMetaByNo: {
+            ...(prevPayload.refundMetaByNo || {}),
+            [createdRefund.refundNo]: refundMeta,
+          },
+        };
+        const [updatedPayloadOrder] = await tx
+          .update(paymentOrders)
+          .set({ bizPayload: JSON.stringify(nextPayload) })
+          .where(eq(paymentOrders.id, lockedOrder.id))
+          .returning();
+        if (updatedPayloadOrder) {
+          orderForReturn = updatedPayloadOrder;
+        }
+      }
+
+      return { order: orderForReturn, refund: createdRefund };
     });
 
     // 2. 调用支付渠道原路退款接口
@@ -827,10 +904,13 @@ export class PaymentService {
 
       const bizHandler = this.getBizHandler(updatedOrder.bizType);
       if (bizHandler?.onRefunded) {
+        const orderPayload = safeJsonParse(updatedOrder.bizPayload, {});
+        const refundMeta = orderPayload?.refundMetaByNo?.[updatedRefund.refundNo] || null;
         await bizHandler.onRefunded({
           tx,
           order: updatedOrder,
           refund: updatedRefund,
+          refundMeta,
           isFullRefund,
           onAfterCommit: (fn) => {
             if (typeof fn === 'function') refundAfterCommitHooks.push(fn);
@@ -994,9 +1074,15 @@ export class PaymentService {
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-    const items = await db
-      .select()
+    const rows = await db
+      .select({
+        order: paymentOrders,
+        username: users.username,
+        userName: users.name,
+        userAvatar: users.avatar,
+      })
       .from(paymentOrders)
+      .leftJoin(users, eq(paymentOrders.userId, users.id))
       .where(whereClause)
       .orderBy(desc(paymentOrders.createdAt))
       .limit(limit)
@@ -1006,6 +1092,18 @@ export class PaymentService {
       .select({ count: count() })
       .from(paymentOrders)
       .where(whereClause);
+
+    const items = rows.map((row) => ({
+      ...row.order,
+      user: row.order.userId
+        ? {
+            id: row.order.userId,
+            username: row.username,
+            name: row.userName,
+            avatar: row.userAvatar,
+          }
+        : null,
+    }));
 
     return { items, total: Number(total), page, limit };
   }

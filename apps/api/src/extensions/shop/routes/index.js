@@ -27,7 +27,10 @@ import {
   updatePoolCodeStatus,
   deletePoolCode,
 } from '../services/codePoolService.js';
-import { createShopExternalPaymentOrder } from '../services/shopPaymentService.js';
+import {
+  createShopExternalPaymentOrder,
+  initiateShopExternalRefund,
+} from '../services/shopPaymentService.js';
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
 import { eq } from 'drizzle-orm';
@@ -81,6 +84,12 @@ export default async function shopRoutes(fastify) {
       });
     }
     fastify.log.error(error, `[商城] ${request.method} ${request.url} 处理失败`);
+    if (error.statusCode && error.statusCode > 500 && error.message) {
+      return reply.code(error.statusCode).send({
+        error: error.message,
+        ...(error.code ? { code: error.code } : {}),
+      });
+    }
     return reply.code(error.statusCode || 500).send({ error: '服务器内部错误，请稍后重试' });
   });
 
@@ -274,19 +283,31 @@ export default async function shopRoutes(fastify) {
           page: { type: 'integer', default: 1, minimum: 1 },
           limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
           status: { type: 'string', enum: VALID_SHOP_ORDER_STATUSES },
+          paymentChannel: { type: 'string', enum: ['ledger', 'external_payment', 'admin_grant'] },
+          keyword: { type: 'string', maxLength: 128 },
           scope: { type: 'string', enum: ['mine', 'all'], default: 'mine' },
           userId: { type: 'integer' },
         },
       },
     },
   }, async (request) => {
-    const { page = 1, limit = 20, status = null, scope = 'mine', userId = null } = request.query;
+    const {
+      page = 1,
+      limit = 20,
+      status = null,
+      paymentChannel = null,
+      keyword = null,
+      scope = 'mine',
+      userId = null,
+    } = request.query;
     const canManageShop = await fastify.permission.can(request, 'dashboard.extensions');
     const isAllScope = canManageShop && (scope === 'all' || Boolean(userId));
     const targetUserId = isAllScope ? (userId || null) : request.user.id;
     return await getShopOrders({
       userId: targetUserId,
       status,
+      paymentChannel,
+      keyword,
       page,
       limit,
       isAdmin: isAllScope,
@@ -464,7 +485,7 @@ export default async function shopRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['shop', 'admin'],
-      description: '管理员对站内货币订单执行退款',
+      description: '管理员对商城订单执行退款（支持站内货币冲正与外部法币原路全额退款）',
       security: [{ bearerAuth: [] }],
       params: ORDER_NO_PARAMS,
       body: {
@@ -478,6 +499,16 @@ export default async function shopRoutes(fastify) {
     },
   }, async (request) => {
     const { reason = '管理员订单退款', restock = false, force = false } = request.body || {};
+    const externalResult = await initiateShopExternalRefund(fastify, {
+      orderNo: request.params.orderNo,
+      reason,
+      restock,
+      operatorUserId: request.user.id,
+      request,
+    });
+    if (externalResult) {
+      return externalResult;
+    }
     return await fastify.shop.refundOrder(request.params.orderNo, {
       reason,
       restock,

@@ -1,33 +1,67 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { RefreshCw, RotateCcw, XCircle } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { RotateCcw, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/common/DataTable';
+import {
+  ExternalRefundNotice,
+  OrderLinkedNumbers,
+  OrderListToolbar,
+} from '@/components/common/AdminOrderPrimitives';
 import { FormDialog } from '@/components/common/FormDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import Time from '@/components/common/Time';
-import Link from '@/components/common/Link';
+import { isExtensionEnabled } from '@/extensions';
 import { clientExtensionRegistry } from '@/extensions/client';
 import { membershipApi } from '@/extensions/membership/api';
 import { ORDER_STATUS_META, ACTION_TYPE_LABELS } from '@/extensions/membership/constants';
-import { formatFen, fallbackFormatCurrencyAmount } from '@/lib/commerce';
+import {
+  formatFen,
+  fallbackFormatCurrencyAmount,
+  buildAdminLedgerTxHref,
+  buildAdminPaymentOrderHref,
+} from '@/lib/commerce';
+
+const PAYMENT_CHANNEL_LABELS = {
+  ledger: '站内货币',
+  external_payment: '在线支付',
+  admin_grant: '后台授予',
+};
+
+const MEMBERSHIP_STATUS_OPTIONS = [
+  { value: 'all', label: '全部状态' },
+  { value: 'fulfilled', label: '已完成' },
+  { value: 'pending', label: '待支付' },
+  { value: 'cancelled', label: '已取消' },
+  { value: 'refunded', label: '已退款' },
+];
+
+const MEMBERSHIP_CHANNEL_OPTIONS = [
+  { value: 'all', label: '全部方式' },
+  { value: 'ledger', label: PAYMENT_CHANNEL_LABELS.ledger },
+  { value: 'external_payment', label: PAYMENT_CHANNEL_LABELS.external_payment },
+  { value: 'admin_grant', label: PAYMENT_CHANNEL_LABELS.admin_grant },
+];
 
 /**
  * 会员订单列表组件（管理后台与个人中心会员页共用，消除两处内联重复）
- * @param {{ isAdmin?: boolean, refreshKey?: number, onOrderChanged?: Function }} props
+ * @param {{ isAdmin?: boolean, initialKeyword?: string, initialPaymentChannel?: string, refreshKey?: number, onOrderChanged?: Function }} props
  */
-export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrderChanged }) {
+export function MembershipOrdersTable({
+  isAdmin = false,
+  initialKeyword = '',
+  initialPaymentChannel = 'all',
+  refreshKey = 0,
+  onOrderChanged,
+}) {
+  const router = useRouter();
+  const paymentEnabled = isExtensionEnabled('payment');
+  const ledgerEnabled = isExtensionEnabled('ledger');
   const ledgerService = clientExtensionRegistry.getService('ledger');
   const paymentService = clientExtensionRegistry.getService('payment');
   const formatAmount = ledgerService?.formatCurrencyAmount || fallbackFormatCurrencyAmount;
@@ -36,6 +70,11 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [paymentChannelFilter, setPaymentChannelFilter] = useState(
+    isAdmin ? initialPaymentChannel || 'all' : 'all'
+  );
+  const [keywordInput, setKeywordInput] = useState(isAdmin ? initialKeyword || '' : '');
+  const [keyword, setKeyword] = useState(isAdmin ? initialKeyword || '' : '');
   const [loading, setLoading] = useState(true);
 
   const [cancellingOrderNo, setCancellingOrderNo] = useState(null);
@@ -45,8 +84,24 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
 
   const limit = isAdmin ? 20 : 10;
 
+  useEffect(() => {
+    if (!isAdmin) return;
+    setKeywordInput(initialKeyword || '');
+    setKeyword(initialKeyword || '');
+    setPaymentChannelFilter(initialPaymentChannel || 'all');
+    if (initialKeyword || (initialPaymentChannel && initialPaymentChannel !== 'all')) {
+      setStatusFilter('all');
+    }
+    setPage(1);
+  }, [isAdmin, initialKeyword, initialPaymentChannel]);
+
   const fetchOrders = useCallback(
-    async (targetPage = page, status = statusFilter) => {
+    async (
+      targetPage = page,
+      status = statusFilter,
+      paymentChannel = paymentChannelFilter,
+      searchKeyword = keyword
+    ) => {
       setLoading(true);
       try {
         const res = await membershipApi.getOrders({
@@ -54,6 +109,8 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
           limit,
           scope: isAdmin ? 'all' : 'mine',
           ...(status && status !== 'all' ? { status } : {}),
+          ...(isAdmin && paymentChannel && paymentChannel !== 'all' ? { paymentChannel } : {}),
+          ...(isAdmin && searchKeyword ? { keyword: searchKeyword } : {}),
         });
         setOrders(res?.items || []);
         setTotal(res?.total || 0);
@@ -63,12 +120,12 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
         setLoading(false);
       }
     },
-    [page, statusFilter, isAdmin, limit]
+    [page, statusFilter, paymentChannelFilter, keyword, isAdmin, limit]
   );
 
   useEffect(() => {
-    fetchOrders(page, statusFilter);
-  }, [page, statusFilter, refreshKey, fetchOrders]);
+    fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
+  }, [page, statusFilter, paymentChannelFilter, keyword, refreshKey, fetchOrders]);
 
   const handleCancelPending = async (row) => {
     if (!row.paymentOrderNo || !paymentService?.api?.cancelOrder) return;
@@ -76,7 +133,7 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
     try {
       await paymentService.api.cancelOrder(row.paymentOrderNo);
       toast.success('已取消待支付订单');
-      await fetchOrders(page, statusFilter);
+      await fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
       onOrderChanged?.();
     } catch (error) {
       toast.error(error.message || '取消订单失败');
@@ -89,11 +146,30 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
     if (!refundTarget) return;
     setRefunding(true);
     try {
-      await membershipApi.admin.refundOrder(refundTarget.orderNo, refundReason.trim());
-      toast.success('退款成功，已自动回退会员时长并同步角色权限');
+      const res = await membershipApi.admin.refundOrder(refundTarget.orderNo, refundReason.trim());
+      if (res?.alreadyRefunded) {
+        toast.info('该订单已完成退款');
+      } else if (res?.asyncPending) {
+        toast.success(
+          '已向支付渠道提交原路退款申请，渠道完成后将自动回退会员时长与角色权限',
+          paymentEnabled && res?.paymentOrderNo
+            ? {
+                action: {
+                  label: '查看支付单',
+                  onClick: () =>
+                    router.push(buildAdminPaymentOrderHref({ keyword: res.paymentOrderNo })),
+                },
+              }
+            : undefined
+        );
+      } else if (refundTarget.paymentChannel === 'external_payment') {
+        toast.success('原路退款成功，已自动回退会员时长并同步角色权限');
+      } else {
+        toast.success('退款成功，已冲正资金流水并自动回退会员时长与角色权限');
+      }
       setRefundTarget(null);
       setRefundReason('');
-      await fetchOrders(page, statusFilter);
+      await fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
       onOrderChanged?.();
     } catch (error) {
       toast.error(error.message || '退款失败');
@@ -106,7 +182,32 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
     {
       key: 'orderNo',
       label: '订单号',
-      render: (val) => <span className="font-mono text-xs">{val}</span>,
+      render: (val, row) => {
+        const isLedgerOrder = row.paymentChannel === 'ledger';
+        return (
+          <OrderLinkedNumbers
+            orderNo={val}
+            paymentOrderNo={row.paymentOrderNo}
+            paymentHref={
+              isAdmin && paymentEnabled && row.paymentOrderNo
+                ? buildAdminPaymentOrderHref({ keyword: row.paymentOrderNo })
+                : null
+            }
+            ledgerTransactionId={isAdmin ? row.ledgerTransactionId : null}
+            ledgerHref={
+              isAdmin && ledgerEnabled && row.ledgerTransactionId
+                ? buildAdminLedgerTxHref({ keyword: `#${row.ledgerTransactionId}` })
+                : null
+            }
+            ledgerFallbackLabel={isAdmin && ledgerEnabled && isLedgerOrder ? '查看资金流水' : null}
+            ledgerFallbackHref={
+              isAdmin && ledgerEnabled && isLedgerOrder
+                ? buildAdminLedgerTxHref({ keyword: val })
+                : null
+            }
+          />
+        );
+      },
     },
     ...(isAdmin
       ? [
@@ -151,19 +252,23 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
       key: 'settledAmount',
       label: '实付金额',
       render: (val, row) => {
-        if (row.paymentChannel === 'admin_grant' || row.settledCurrency === 'FREE') {
-          return <span className="text-xs text-muted-foreground">后台免费授予</span>;
-        }
-        if (row.settledCurrency === 'CNY') {
-          return <span className="text-sm font-medium tabular-nums">¥{formatFen(val)}</span>;
-        }
+        const channelText = PAYMENT_CHANNEL_LABELS[row.paymentChannel] || row.paymentChannel;
         return (
-          <span className="text-sm font-medium tabular-nums">
-            {formatAmount(val, row.currencyPrecision ?? 0)}{' '}
-            <span className="text-xs text-muted-foreground">
-              {row.currencySymbol || row.currencyName || row.settledCurrency}
-            </span>
-          </span>
+          <div className="space-y-0.5">
+            {row.paymentChannel === 'admin_grant' || row.settledCurrency === 'FREE' ? (
+              <div className="text-xs text-muted-foreground">后台免费授予</div>
+            ) : row.settledCurrency === 'CNY' ? (
+              <div className="text-sm font-medium tabular-nums">¥{formatFen(val)}</div>
+            ) : (
+              <div className="text-sm font-medium tabular-nums">
+                {formatAmount(val, row.currencyPrecision ?? 0)}{' '}
+                <span className="text-xs text-muted-foreground">
+                  {row.currencySymbol || row.currencyName || row.settledCurrency}
+                </span>
+              </div>
+            )}
+            <div className="text-[11px] text-muted-foreground">{channelText}</div>
+          </div>
         );
       },
     },
@@ -207,16 +312,6 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
 
         if (!canRefund) return null;
 
-        if (row.paymentChannel === 'external_payment') {
-          return (
-            <Link href="/dashboard/payment">
-              <Button variant="ghost" size="sm" className="h-7 px-2 text-xs">
-                去支付退款
-              </Button>
-            </Link>
-          );
-        }
-
         return (
           <Button
             variant="outline"
@@ -235,33 +330,39 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
     },
   ];
 
+  const isExternalRefund = refundTarget?.paymentChannel === 'external_payment';
+
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <Select
-          value={statusFilter}
-          onValueChange={(v) => {
-            setStatusFilter(v);
-            setPage(1);
-          }}
-        >
-          <SelectTrigger className="w-36">
-            <SelectValue placeholder="订单状态" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部状态</SelectItem>
-            <SelectItem value="fulfilled">已完成</SelectItem>
-            <SelectItem value="pending">待支付</SelectItem>
-            <SelectItem value="cancelled">已取消</SelectItem>
-            <SelectItem value="refunded">已退款</SelectItem>
-          </SelectContent>
-        </Select>
-
-        <Button variant="outline" size="sm" onClick={() => fetchOrders(page, statusFilter)}>
-          <RefreshCw className="h-3.5 w-3.5 mr-1" />
-          刷新
-        </Button>
-      </div>
+      <OrderListToolbar
+        statusValue={statusFilter}
+        onStatusChange={(v) => {
+          setStatusFilter(v);
+          setPage(1);
+        }}
+        statusOptions={MEMBERSHIP_STATUS_OPTIONS}
+        showAdminFilters={isAdmin}
+        channelValue={paymentChannelFilter}
+        onChannelChange={(v) => {
+          setPaymentChannelFilter(v);
+          setPage(1);
+        }}
+        channelOptions={MEMBERSHIP_CHANNEL_OPTIONS}
+        keywordInput={keywordInput}
+        onKeywordInputChange={setKeywordInput}
+        activeKeyword={keyword}
+        onSearchSubmit={() => {
+          setPage(1);
+          setKeyword(keywordInput.trim());
+        }}
+        onSearchClear={() => {
+          setKeywordInput('');
+          setKeyword('');
+          setPage(1);
+        }}
+        searchPlaceholder="搜索会员单号 / 支付单号"
+        onRefresh={() => fetchOrders(page, statusFilter, paymentChannelFilter, keyword)}
+      />
 
       <DataTable
         columns={columns}
@@ -280,25 +381,40 @@ export function MembershipOrdersTable({ isAdmin = false, refreshKey = 0, onOrder
         <FormDialog
           open={!!refundTarget}
           onOpenChange={(open) => !open && setRefundTarget(null)}
-          title="会员订单退款"
+          title={isExternalRefund ? '会员订单原路退款' : '会员订单退款'}
           description={
             refundTarget
-              ? `确认对订单 ${refundTarget.orderNo}（${refundTarget.planSnapshot?.planName || ''}）执行退款吗？将冲正站内货币流水并自动回退会员时长与 RBAC 角色。`
+              ? isExternalRefund
+                ? `确认对订单 ${refundTarget.orderNo}（${refundTarget.planSnapshot?.planName || ''}）向原支付渠道全额退回 ¥${formatFen(refundTarget.settledAmount)} 吗？退款完成后将自动回退会员时长与 RBAC 角色。`
+                : `确认对订单 ${refundTarget.orderNo}（${refundTarget.planSnapshot?.planName || ''}）执行退款吗？将冲正站内资金流水并自动回退会员时长与 RBAC 角色。`
               : ''
           }
-          submitText="确认退款"
+          submitText={isExternalRefund ? '确认原路退款' : '确认退款'}
           loading={refunding}
           onSubmit={handleConfirmRefund}
         >
-          <div className="space-y-2 py-2">
-            <Label htmlFor="memberRefundReason">退款原因</Label>
-            <Input
-              id="memberRefundReason"
-              value={refundReason}
-              onChange={(e) => setRefundReason(e.target.value)}
-              placeholder="例如：用户申请退回"
-              maxLength={200}
-            />
+          <div className="space-y-4 py-2">
+            {isExternalRefund && (
+              <ExternalRefundNotice
+                paymentOrderNo={refundTarget?.paymentOrderNo}
+                paymentHref={
+                  paymentEnabled && refundTarget?.paymentOrderNo
+                    ? buildAdminPaymentOrderHref({ keyword: refundTarget.paymentOrderNo })
+                    : null
+                }
+                description="外部支付退款将调用微信/支付宝原路全额退回（不支持部分退款）。微信渠道可能异步到账，完成后自动更新本单状态并回退会员权益。"
+              />
+            )}
+            <div className="space-y-2">
+              <Label htmlFor="memberRefundReason">退款原因</Label>
+              <Input
+                id="memberRefundReason"
+                value={refundReason}
+                onChange={(e) => setRefundReason(e.target.value)}
+                placeholder="例如：用户申请退回"
+                maxLength={200}
+              />
+            </div>
           </div>
         </FormDialog>
       )}

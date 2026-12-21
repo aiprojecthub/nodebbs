@@ -1,8 +1,8 @@
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataTable } from '@/components/common/DataTable';
-import { Loading } from '@/components/common/Loading';
 import { TransactionTypeBadge } from './TransactionTypeBadge';
 import Time from '@/components/common/Time';
+import Link from '@/components/common/Link';
 import {
   Table,
   TableBody,
@@ -12,6 +12,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
+import { extensionRegistry } from '@/extensions';
 import { getPostHref } from '@/utils/topicHref';
 import { formatCurrencyAmount } from '../../utils/formatters';
 
@@ -36,12 +37,13 @@ function getAmountColorClass(amount) {
  * @param {boolean} [props.showUserColumn=true] - 是否显示用户列 (用户自己查看时不需要)
  * @param {boolean} [props.compact=false] - 是否紧凑模式 (无 Card 外壳)
  */
-export function LedgerTransactionTable({ 
-  transactions, 
-  loading, 
-  pagination, 
-  showUserColumn = true, 
-  compact = false 
+export function LedgerTransactionTable({
+  transactions,
+  loading,
+  pagination,
+  showUserColumn = true,
+  isAdmin = false,
+  compact = false,
 }) {
   const columns = [
     {
@@ -105,6 +107,45 @@ export function LedgerTransactionTable({
         </span>
       ),
     },
+    ...(isAdmin
+      ? [
+          {
+            label: '关联单据',
+            key: 'referenceId',
+            render: (value, row) => {
+              if (!value) {
+                return <span className="text-xs text-muted-foreground">-</span>;
+              }
+              const refMeta = extensionRegistry.findContribution(
+                'ledger.referenceTypes',
+                (item) => item.type === row.referenceType
+              );
+              const href = refMeta?.getAdminHref?.(value, row) || null;
+              const displayId = row.referenceType === 'reversal' ? `#${value}` : value;
+              const typeLabel = refMeta?.label || row.referenceType;
+              return (
+                <div className="space-y-0.5">
+                  {typeLabel && (
+                    <div className="text-[11px] text-muted-foreground">{typeLabel}</div>
+                  )}
+                  {href ? (
+                    <Link
+                      href={href}
+                      className="font-mono text-xs text-primary hover:underline break-all"
+                    >
+                      {displayId}
+                    </Link>
+                  ) : (
+                    <span className="font-mono text-xs text-muted-foreground break-all">
+                      {displayId}
+                    </span>
+                  )}
+                </div>
+              );
+            },
+          },
+        ]
+      : []),
     {
       label: '描述',
       key: 'description',
@@ -218,7 +259,7 @@ export function LedgerTransactionTable({
       columns={columns}
       data={transactions}
       pagination={pagination}
-      emptyMessage="暂无交易记录"
+      emptyMessage="暂无资金流水"
     />
   );
 
@@ -229,8 +270,8 @@ export function LedgerTransactionTable({
   return (
     <Card className="shadow-none bg-transparent border-0">
       <CardHeader className="px-0">
-          <CardTitle>交易记录</CardTitle>
-          <CardDescription>查看所有交易流水</CardDescription>
+          <CardTitle>资金流水</CardTitle>
+          <CardDescription>查看所有站内货币资金变动明细</CardDescription>
       </CardHeader>
       <CardContent className="px-0">
         {content}

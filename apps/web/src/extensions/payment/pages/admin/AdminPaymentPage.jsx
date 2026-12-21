@@ -1,8 +1,11 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { CreditCard, RefreshCw, RotateCcw, Search, Settings2, ReceiptText } from 'lucide-react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { RefreshCw, RotateCcw, Search, Settings2, ReceiptText } from 'lucide-react';
 import { toast } from 'sonner';
+import { PageHeader } from '@/components/common/PageHeader';
+import Link from '@/components/common/Link';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -22,6 +25,7 @@ import {
 import { DataTable } from '@/components/common/DataTable';
 import { FormDialog } from '@/components/common/FormDialog';
 import Time from '@/components/common/Time';
+import { extensionRegistry } from '@/extensions';
 import { paymentApi } from '@/extensions/payment/api';
 import {
   PAYMENT_ORDER_STATUS_META,
@@ -44,7 +48,19 @@ const SCENE_OPTIONS = {
 };
 
 export default function AdminPaymentPage() {
-  const [activeTab, setActiveTab] = useState('providers');
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const bizTypeParam = searchParams.get('bizType') || 'all';
+  const keywordParam = searchParams.get('keyword') || '';
+
+  const paymentBizTypes = useMemo(
+    () => extensionRegistry.getContributions('payment.bizTypes'),
+    []
+  );
+
+  const [activeTab, setActiveTab] = useState(() =>
+    tabParam === 'orders' || tabParam === 'providers' ? tabParam : 'providers'
+  );
 
   // 渠道配置状态
   const [providers, setProviders] = useState([]);
@@ -58,13 +74,27 @@ export default function AdminPaymentPage() {
   const [ordersTotal, setOrdersTotal] = useState(0);
   const [ordersPage, setOrdersPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('all');
-  const [orderKeywordInput, setOrderKeywordInput] = useState('');
-  const [orderKeyword, setOrderKeyword] = useState('');
+  const [bizTypeFilter, setBizTypeFilter] = useState(bizTypeParam);
+  const [orderKeywordInput, setOrderKeywordInput] = useState(keywordParam);
+  const [orderKeyword, setOrderKeyword] = useState(keywordParam);
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [refundOrder, setRefundOrder] = useState(null);
   const [refundAmountYuan, setRefundAmountYuan] = useState('');
   const [refundReason, setRefundReason] = useState('');
   const [refunding, setRefunding] = useState(false);
+
+  useEffect(() => {
+    if (tabParam === 'orders' || tabParam === 'providers') {
+      setActiveTab(tabParam);
+    }
+    setBizTypeFilter(bizTypeParam);
+    setOrderKeywordInput(keywordParam);
+    setOrderKeyword(keywordParam);
+    if (keywordParam || bizTypeParam !== 'all') {
+      setStatusFilter('all');
+    }
+    setOrdersPage(1);
+  }, [tabParam, bizTypeParam, keywordParam]);
 
   const fetchProviders = useCallback(async () => {
     setLoadingProviders(true);
@@ -78,23 +108,27 @@ export default function AdminPaymentPage() {
     }
   }, []);
 
-  const fetchOrders = useCallback(async (page = 1, status = statusFilter, keyword = orderKeyword) => {
-    setLoadingOrders(true);
-    try {
-      const res = await paymentApi.admin.getOrders({
-        page,
-        limit: 20,
-        ...(status && status !== 'all' ? { status } : {}),
-        ...(keyword ? { keyword } : {}),
-      });
-      setOrders(res.items || []);
-      setOrdersTotal(res.total || 0);
-    } catch (error) {
-      toast.error(error.message || '获取支付订单失败');
-    } finally {
-      setLoadingOrders(false);
-    }
-  }, [statusFilter, orderKeyword]);
+  const fetchOrders = useCallback(
+    async (page = 1, status = statusFilter, bizType = bizTypeFilter, keyword = orderKeyword) => {
+      setLoadingOrders(true);
+      try {
+        const res = await paymentApi.admin.getOrders({
+          page,
+          limit: 20,
+          ...(status && status !== 'all' ? { status } : {}),
+          ...(bizType && bizType !== 'all' ? { bizType } : {}),
+          ...(keyword ? { keyword } : {}),
+        });
+        setOrders(res.items || []);
+        setOrdersTotal(res.total || 0);
+      } catch (error) {
+        toast.error(error.message || '获取支付订单失败');
+      } finally {
+        setLoadingOrders(false);
+      }
+    },
+    [statusFilter, bizTypeFilter, orderKeyword]
+  );
 
   useEffect(() => {
     fetchProviders();
@@ -102,9 +136,9 @@ export default function AdminPaymentPage() {
 
   useEffect(() => {
     if (activeTab === 'orders') {
-      fetchOrders(ordersPage, statusFilter, orderKeyword);
+      fetchOrders(ordersPage, statusFilter, bizTypeFilter, orderKeyword);
     }
-  }, [activeTab, ordersPage, statusFilter, orderKeyword, fetchOrders]);
+  }, [activeTab, ordersPage, statusFilter, bizTypeFilter, orderKeyword, fetchOrders]);
 
   // 打开渠道配置弹窗
   const openProviderEdit = (p) => {
@@ -182,7 +216,7 @@ export default function AdminPaymentPage() {
     try {
       const res = await paymentApi.admin.syncOrder(orderNo);
       toast.success(`同步完成，当前状态：${PAYMENT_ORDER_STATUS_META[res.order?.status]?.label || res.order?.status}`);
-      fetchOrders(ordersPage, statusFilter, orderKeyword);
+      fetchOrders(ordersPage, statusFilter, bizTypeFilter, orderKeyword);
     } catch (error) {
       toast.error(error.message || '同步失败');
     }
@@ -211,7 +245,7 @@ export default function AdminPaymentPage() {
       });
       toast.success('退款请求已处理');
       setRefundOrder(null);
-      fetchOrders(ordersPage, statusFilter, orderKeyword);
+      fetchOrders(ordersPage, statusFilter, bizTypeFilter, orderKeyword);
     } catch (error) {
       toast.error(error.message || '退款失败');
     } finally {
@@ -221,17 +255,10 @@ export default function AdminPaymentPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
-            <CreditCard className="h-6 w-6 text-primary" />
-            支付管理
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            配置支付宝与微信支付 API v3 渠道密钥，统一管理外部支付订单与原路退款。
-          </p>
-        </div>
-      </div>
+      <PageHeader
+        title="支付管理"
+        description="配置支付宝与微信支付渠道，统一管理外部收单、同步查单与原路退款"
+      />
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
@@ -314,6 +341,27 @@ export default function AdminPaymentPage() {
         <TabsContent value="orders" className="mt-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
+              {paymentBizTypes.length > 0 && (
+                <Select
+                  value={bizTypeFilter}
+                  onValueChange={(v) => {
+                    setBizTypeFilter(v);
+                    setOrdersPage(1);
+                  }}
+                >
+                  <SelectTrigger className="w-36">
+                    <SelectValue placeholder="业务类型" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部业务</SelectItem>
+                    {paymentBizTypes.map((bt) => (
+                      <SelectItem key={bt.type} value={bt.type}>
+                        {bt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
               <Select
                 value={statusFilter}
                 onValueChange={(v) => {
@@ -321,7 +369,7 @@ export default function AdminPaymentPage() {
                   setOrdersPage(1);
                 }}
               >
-                <SelectTrigger className="w-40">
+                <SelectTrigger className="w-36">
                   <SelectValue placeholder="筛选状态" />
                 </SelectTrigger>
                 <SelectContent>
@@ -367,7 +415,11 @@ export default function AdminPaymentPage() {
                 )}
               </form>
             </div>
-            <Button variant="outline" size="sm" onClick={() => fetchOrders(ordersPage, statusFilter, orderKeyword)}>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => fetchOrders(ordersPage, statusFilter, bizTypeFilter, orderKeyword)}
+            >
               <RefreshCw className="h-3.5 w-3.5 mr-1" />
               刷新
             </Button>
@@ -386,7 +438,7 @@ export default function AdminPaymentPage() {
             columns={[
               {
                 key: 'orderNo',
-                label: '订单号',
+                label: '支付单号',
                 render: (val, row) => (
                   <div className="space-y-0.5">
                     <div className="font-mono text-xs">{val}</div>
@@ -398,7 +450,67 @@ export default function AdminPaymentPage() {
                   </div>
                 ),
               },
-              { key: 'subject', label: '内容' },
+              {
+                key: 'user',
+                label: '用户',
+                render: (_, row) => {
+                  if (!row.user && !row.userId) {
+                    return <span className="text-xs text-muted-foreground">-</span>;
+                  }
+                  return (
+                    <div className="text-xs space-y-0.5">
+                      <div className="font-medium text-foreground">
+                        {row.user?.name || row.user?.username || `#${row.userId}`}
+                      </div>
+                      {row.user?.username && (
+                        <div className="text-muted-foreground">@{row.user.username}</div>
+                      )}
+                    </div>
+                  );
+                },
+              },
+              {
+                key: 'subject',
+                label: '业务与关联单',
+                render: (val, row) => {
+                  const bizMeta = extensionRegistry.findContribution(
+                    'payment.bizTypes',
+                    (item) => item.type === row.bizType
+                  );
+                  const bizHref = bizMeta?.getAdminOrderHref?.(row) || null;
+                  const bizLinkText =
+                    bizMeta?.getAdminOrderLabel?.(row) ||
+                    (row.bizOrderNo ? `业务单: ${row.bizOrderNo}` : null);
+                  return (
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <Badge variant="outline" className="text-[11px] font-normal px-1.5 py-0">
+                          {bizMeta?.label || row.bizType}
+                        </Badge>
+                        <span className="text-sm truncate max-w-56" title={val}>
+                          {val}
+                        </span>
+                      </div>
+                      {bizLinkText && (
+                        <div>
+                          {bizHref ? (
+                            <Link
+                              href={bizHref}
+                              className="font-mono text-[11px] text-primary hover:underline"
+                            >
+                              {bizLinkText}
+                            </Link>
+                          ) : (
+                            <span className="font-mono text-[11px] text-muted-foreground">
+                              {bizLinkText}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                },
+              },
               {
                 key: 'provider',
                 label: '渠道',

@@ -1,8 +1,8 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import {
-  RefreshCw,
   RotateCcw,
   Gift,
   ShoppingBag,
@@ -13,17 +13,15 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/common/DataTable';
+import {
+  OrderLinkedNumbers,
+  OrderListToolbar,
+} from '@/components/common/AdminOrderPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import Time from '@/components/common/Time';
-import Link from '@/components/common/Link';
+import { isExtensionEnabled } from '@/extensions';
+import { buildAdminLedgerTxHref, buildAdminPaymentOrderHref } from '@/lib/commerce';
 import { shopApi } from '@/extensions/shop/api';
 import { clientExtensionRegistry } from '@/extensions/client';
 import { getItemTypeLabel, FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
@@ -44,15 +42,46 @@ import {
   ShopOrderRefundDialog,
 } from '@/extensions/shop/components/shared/ShopOrderDialogs';
 
+const SHOP_STATUS_OPTIONS = [
+  { value: 'all', label: '全部状态' },
+  { value: 'awaiting_fulfillment', label: '待发货' },
+  { value: 'fulfilled', label: '已完成' },
+  { value: 'pending', label: '待支付' },
+  { value: 'cancelled', label: '已取消' },
+  { value: 'refunded', label: '已退款' },
+];
+
+const SHOP_CHANNEL_OPTIONS = [
+  { value: 'all', label: '全部方式' },
+  { value: PAYMENT_CHANNELS.LEDGER, label: CHANNEL_LABELS[PAYMENT_CHANNELS.LEDGER] },
+  {
+    value: PAYMENT_CHANNELS.EXTERNAL_PAYMENT,
+    label: CHANNEL_LABELS[PAYMENT_CHANNELS.EXTERNAL_PAYMENT],
+  },
+  { value: PAYMENT_CHANNELS.ADMIN_GRANT, label: CHANNEL_LABELS[PAYMENT_CHANNELS.ADMIN_GRANT] },
+];
+
 /**
  * 商城订单列表组件（管理后台与个人中心共用）
  */
-export function ShopOrdersTable({ isAdmin = false }) {
+export function ShopOrdersTable({
+  isAdmin = false,
+  initialKeyword = '',
+  initialPaymentChannel = 'all',
+}) {
+  const router = useRouter();
+  const paymentEnabled = isExtensionEnabled('payment');
+  const ledgerEnabled = isExtensionEnabled('ledger');
   const { user } = useAuth();
   const [orders, setOrders] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [paymentChannelFilter, setPaymentChannelFilter] = useState(
+    isAdmin ? initialPaymentChannel || 'all' : 'all'
+  );
+  const [keywordInput, setKeywordInput] = useState(isAdmin ? initialKeyword || '' : '');
+  const [keyword, setKeyword] = useState(isAdmin ? initialKeyword || '' : '');
   const [loading, setLoading] = useState(true);
 
   const [detailOrder, setDetailOrder] = useState(null);
@@ -74,27 +103,48 @@ export function ShopOrdersTable({ isAdmin = false }) {
 
   const limit = 20;
 
-  const fetchOrders = useCallback(async (targetPage = page, status = statusFilter) => {
-    setLoading(true);
-    try {
-      const res = await shopApi.getOrders({
-        page: targetPage,
-        limit,
-        scope: isAdmin ? 'all' : 'mine',
-        ...(status && status !== 'all' ? { status } : {}),
-      });
-      setOrders(res.items || []);
-      setTotal(res.total || 0);
-    } catch (error) {
-      toast.error(error.message || '获取商城订单失败');
-    } finally {
-      setLoading(false);
+  useEffect(() => {
+    if (!isAdmin) return;
+    setKeywordInput(initialKeyword || '');
+    setKeyword(initialKeyword || '');
+    setPaymentChannelFilter(initialPaymentChannel || 'all');
+    if (initialKeyword || (initialPaymentChannel && initialPaymentChannel !== 'all')) {
+      setStatusFilter('all');
     }
-  }, [page, statusFilter, isAdmin]);
+    setPage(1);
+  }, [isAdmin, initialKeyword, initialPaymentChannel]);
+
+  const fetchOrders = useCallback(
+    async (
+      targetPage = page,
+      status = statusFilter,
+      paymentChannel = paymentChannelFilter,
+      searchKeyword = keyword
+    ) => {
+      setLoading(true);
+      try {
+        const res = await shopApi.getOrders({
+          page: targetPage,
+          limit,
+          scope: isAdmin ? 'all' : 'mine',
+          ...(status && status !== 'all' ? { status } : {}),
+          ...(isAdmin && paymentChannel && paymentChannel !== 'all' ? { paymentChannel } : {}),
+          ...(isAdmin && searchKeyword ? { keyword: searchKeyword } : {}),
+        });
+        setOrders(res.items || []);
+        setTotal(res.total || 0);
+      } catch (error) {
+        toast.error(error.message || '获取商城订单失败');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [page, statusFilter, paymentChannelFilter, keyword, isAdmin]
+  );
 
   useEffect(() => {
-    fetchOrders(page, statusFilter);
-  }, [page, statusFilter, fetchOrders]);
+    fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
+  }, [page, statusFilter, paymentChannelFilter, keyword, fetchOrders]);
 
   const openShipDialog = (row) => {
     setShipTarget(row);
@@ -118,7 +168,7 @@ export function ShopOrdersTable({ isAdmin = false }) {
       });
       toast.success(res.message || '发货成功');
       setShipTarget(null);
-      fetchOrders(page, statusFilter);
+      fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
     } catch (error) {
       toast.error(error.message || '发货失败');
     } finally {
@@ -130,15 +180,34 @@ export function ShopOrdersTable({ isAdmin = false }) {
     if (!refundTarget) return;
     setRefunding(true);
     try {
-      await shopApi.admin.refundOrder(refundTarget.orderNo, {
+      const res = await shopApi.admin.refundOrder(refundTarget.orderNo, {
         reason: refundReason.trim() || '管理员商城退款',
         restock: refundRestock,
       });
-      toast.success('退款成功，已冲正流水并处理权益回收');
+      if (res?.alreadyRefunded) {
+        toast.info('该订单已完成退款');
+      } else if (res?.asyncPending) {
+        toast.success(
+          '已向支付渠道提交原路退款申请，渠道完成后将自动回收商品权益',
+          paymentEnabled && res?.paymentOrderNo
+            ? {
+                action: {
+                  label: '查看支付单',
+                  onClick: () =>
+                    router.push(buildAdminPaymentOrderHref({ keyword: res.paymentOrderNo })),
+                },
+              }
+            : undefined
+        );
+      } else if (refundTarget.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT) {
+        toast.success('原路退款成功，已自动处理权益回收');
+      } else {
+        toast.success('退款成功，已冲正资金流水并处理权益回收');
+      }
       setRefundTarget(null);
       setRefundReason('');
       setRefundRestock(false);
-      fetchOrders(page, statusFilter);
+      fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
     } catch (error) {
       toast.error(error.message || '退款失败');
     } finally {
@@ -150,16 +219,32 @@ export function ShopOrdersTable({ isAdmin = false }) {
     {
       key: 'orderNo',
       label: '订单号',
-      render: (val, row) => (
-        <div className="space-y-0.5">
-          <div className="font-mono text-xs">{val}</div>
-          {row.paymentOrderNo && (
-            <div className="font-mono text-[11px] text-muted-foreground">
-              支付单: {row.paymentOrderNo}
-            </div>
-          )}
-        </div>
-      ),
+      render: (val, row) => {
+        const isLedgerOrder = row.paymentChannel === PAYMENT_CHANNELS.LEDGER;
+        return (
+          <OrderLinkedNumbers
+            orderNo={val}
+            paymentOrderNo={row.paymentOrderNo}
+            paymentHref={
+              isAdmin && paymentEnabled && row.paymentOrderNo
+                ? buildAdminPaymentOrderHref({ keyword: row.paymentOrderNo })
+                : null
+            }
+            ledgerTransactionId={isAdmin ? row.ledgerTransactionId : null}
+            ledgerHref={
+              isAdmin && ledgerEnabled && row.ledgerTransactionId
+                ? buildAdminLedgerTxHref({ keyword: `#${row.ledgerTransactionId}` })
+                : null
+            }
+            ledgerFallbackLabel={isAdmin && ledgerEnabled && isLedgerOrder ? '查看资金流水' : null}
+            ledgerFallbackHref={
+              isAdmin && ledgerEnabled && isLedgerOrder
+                ? buildAdminLedgerTxHref({ keyword: val })
+                : null
+            }
+          />
+        );
+      },
     },
     {
       key: 'itemName',
@@ -379,27 +464,19 @@ export function ShopOrdersTable({ isAdmin = false }) {
             )}
 
             {canAdminRefund && (
-              row.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT ? (
-                <Link href="/dashboard/payment">
-                  <Button variant="ghost" size="sm" className="h-7 px-2 text-xs">
-                    去支付退款
-                  </Button>
-                </Link>
-              ) : (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-7 px-2 text-xs gap-1"
-                  onClick={() => {
-                    setRefundTarget(row);
-                    setRefundReason('');
-                    setRefundRestock(false);
-                  }}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  退款
-                </Button>
-              )
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs gap-1"
+                onClick={() => {
+                  setRefundTarget(row);
+                  setRefundReason('');
+                  setRefundRestock(false);
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                退款
+              </Button>
             )}
           </div>
         );
@@ -409,32 +486,35 @@ export function ShopOrdersTable({ isAdmin = false }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <Select
-          value={statusFilter}
-          onValueChange={(v) => {
-            setStatusFilter(v);
-            setPage(1);
-          }}
-        >
-          <SelectTrigger className="w-36">
-            <SelectValue placeholder="订单状态" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部状态</SelectItem>
-            <SelectItem value="awaiting_fulfillment">待发货</SelectItem>
-            <SelectItem value="fulfilled">已完成</SelectItem>
-            <SelectItem value="pending">待支付</SelectItem>
-            <SelectItem value="cancelled">已取消</SelectItem>
-            <SelectItem value="refunded">已退款</SelectItem>
-          </SelectContent>
-        </Select>
-
-        <Button variant="outline" size="sm" onClick={() => fetchOrders(page, statusFilter)}>
-          <RefreshCw className="h-3.5 w-3.5 mr-1" />
-          刷新
-        </Button>
-      </div>
+      <OrderListToolbar
+        statusValue={statusFilter}
+        onStatusChange={(v) => {
+          setStatusFilter(v);
+          setPage(1);
+        }}
+        statusOptions={SHOP_STATUS_OPTIONS}
+        showAdminFilters={isAdmin}
+        channelValue={paymentChannelFilter}
+        onChannelChange={(v) => {
+          setPaymentChannelFilter(v);
+          setPage(1);
+        }}
+        channelOptions={SHOP_CHANNEL_OPTIONS}
+        keywordInput={keywordInput}
+        onKeywordInputChange={setKeywordInput}
+        activeKeyword={keyword}
+        onSearchSubmit={() => {
+          setPage(1);
+          setKeyword(keywordInput.trim());
+        }}
+        onSearchClear={() => {
+          setKeywordInput('');
+          setKeyword('');
+          setPage(1);
+        }}
+        searchPlaceholder="搜索商城单号 / 支付单号"
+        onRefresh={() => fetchOrders(page, statusFilter, paymentChannelFilter, keyword)}
+      />
 
       <DataTable
         columns={columns}

@@ -116,3 +116,41 @@ export async function createMembershipExternalPaymentOrder(
     },
   });
 }
+
+/**
+ * 在会员订单页直接发起外部法币订单原路全额退款（复用 fastify.payment.initiateBizExternalRefund）
+ */
+export async function initiateMembershipExternalRefund(
+  fastify,
+  { orderNo, reason = '管理员会员退款', operatorUserId = null, request = null }
+) {
+  const [order] = await db
+    .select()
+    .from(membershipOrders)
+    .where(eq(membershipOrders.orderNo, orderNo))
+    .limit(1);
+
+  if (!order || order.paymentChannel !== 'external_payment') {
+    return null;
+  }
+  if (!fastify.payment?.initiateBizExternalRefund) {
+    throw payErr('支付扩展未启用，无法发起原路退款', 400, 'PAYMENT_DISABLED');
+  }
+
+  return await fastify.payment.initiateBizExternalRefund({
+    bizOrder: order,
+    reloadBizOrder: async () => {
+      const [latest] = await db
+        .select()
+        .from(membershipOrders)
+        .where(eq(membershipOrders.id, order.id))
+        .limit(1);
+      return latest || null;
+    },
+    refundableStatuses: ['fulfilled'],
+    refundedStatus: 'refunded',
+    reason,
+    operatorUserId,
+    request,
+  });
+}

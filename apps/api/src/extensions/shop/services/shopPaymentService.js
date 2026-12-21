@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import db from '../../../db/index.js';
 import { shopItems, shopOrders } from '../schema.js';
 import { sysCurrencies } from '../../ledger/schema.js';
+import { SHOP_ORDER_STATUSES } from '../constants.js';
 import { parseMetadata, getEffectiveFiatPriceFen } from './shopHelpers.js';
 
 export const SHOP_ORDER_BIZ_TYPE = 'shop_order';
@@ -46,11 +47,12 @@ export function registerShopPaymentHandler(fastify, shopFacade) {
       if (!order.bizOrderNo) return null;
       return await shopFacade.cancelOrder(order.bizOrderNo, { tx, reason });
     },
-    async onRefunded({ tx, order, refund, isFullRefund, onAfterCommit }) {
+    async onRefunded({ tx, order, refund, refundMeta, isFullRefund, onAfterCommit }) {
       if (!isFullRefund || !order.bizOrderNo) return null;
       return await shopFacade.refundOrder(order.bizOrderNo, {
         tx,
         reason: refund.reason || `外部支付退款: ${order.orderNo}`,
+        restock: Boolean(refundMeta?.restock),
         force: true,
         onAfterCommit,
       });
@@ -148,5 +150,47 @@ export async function createShopExternalPaymentOrder(
     async cancelBizOrder(bizOrderNo, reason) {
       await fastify.shop.cancelOrder(bizOrderNo, { reason });
     },
+  });
+}
+
+/**
+ * 在商城订单页直接发起外部法币订单原路全额退款（复用 fastify.payment.initiateBizExternalRefund）
+ */
+export async function initiateShopExternalRefund(
+  fastify,
+  { orderNo, reason = '管理员商城退款', restock = false, operatorUserId = null, request = null }
+) {
+  const [order] = await db
+    .select()
+    .from(shopOrders)
+    .where(eq(shopOrders.orderNo, orderNo))
+    .limit(1);
+
+  if (!order || order.paymentChannel !== 'external_payment') {
+    return null;
+  }
+  if (!fastify.payment?.initiateBizExternalRefund) {
+    throw shopPayErr('支付扩展未启用，无法发起原路退款', 400, 'PAYMENT_DISABLED');
+  }
+
+  return await fastify.payment.initiateBizExternalRefund({
+    bizOrder: order,
+    reloadBizOrder: async () => {
+      const [latest] = await db
+        .select()
+        .from(shopOrders)
+        .where(eq(shopOrders.id, order.id))
+        .limit(1);
+      return latest || null;
+    },
+    refundableStatuses: [
+      SHOP_ORDER_STATUSES.AWAITING_FULFILLMENT,
+      SHOP_ORDER_STATUSES.FULFILLED,
+    ],
+    refundedStatus: SHOP_ORDER_STATUSES.REFUNDED,
+    reason,
+    refundMeta: { restock: Boolean(restock) },
+    operatorUserId,
+    request,
   });
 }

@@ -8,6 +8,12 @@
  * - 对应路由页面由 <ExtensionGate> 自动返回 404
  */
 import { createWebExtensionRegistry, defineWebExtension } from '@/extensions/registry';
+import {
+  buildAdminLedgerTxHref,
+  buildAdminMembershipOrderHref,
+  buildAdminPaymentOrderHref,
+  buildAdminShopOrderHref,
+} from '@/lib/commerce';
 
 export const ENABLED_WEB_EXTENSIONS = [
   'ledger',
@@ -29,7 +35,7 @@ const ALL_WEB_EXTENSIONS = new Map(
       name: '账本系统',
       dashboardNav: [
         {
-          group: 'extensions',
+          group: 'finance',
           href: '/dashboard/ledger',
           icon: 'Coins',
           label: '货币管理',
@@ -37,6 +43,25 @@ const ALL_WEB_EXTENSIONS = new Map(
           order: 10,
         },
       ],
+      contributions: {
+        'payment.bizTypes': [
+          {
+            type: 'ledger_recharge',
+            label: '账户充值',
+            getAdminOrderHref: (order) =>
+              order?.orderNo ? buildAdminLedgerTxHref({ keyword: order.orderNo }) : null,
+            getAdminOrderLabel: () => '查看入账流水',
+          },
+        ],
+        'ledger.referenceTypes': [
+          {
+            type: 'reversal',
+            label: '冲正原流水',
+            getAdminHref: (refId) => (refId ? buildAdminLedgerTxHref({ keyword: `#${refId}` }) : null),
+          },
+        ],
+        'ledger.transactionTypes': ['admin_grant', 'admin_deduct'],
+      },
       profileNav: [
         {
           group: 'rewards-shop',
@@ -65,14 +90,28 @@ const ALL_WEB_EXTENSIONS = new Map(
       name: '支付系统',
       dashboardNav: [
         {
-          group: 'extensions',
+          group: 'finance',
           href: '/dashboard/payment',
           icon: 'CreditCard',
           label: '支付管理',
           permission: 'dashboard.extensions',
-          order: 15,
+          order: 20,
         },
       ],
+      contributions: {
+        'ledger.referenceTypes': [
+          {
+            type: 'payment_order',
+            label: '支付订单',
+            getAdminHref: (refId) => (refId ? buildAdminPaymentOrderHref({ keyword: refId }) : null),
+          },
+        ],
+        'ledger.transactionTypes': [
+          'payment_recharge',
+          'payment_recharge_bonus',
+          'payment_recharge_refund',
+        ],
+      },
     }),
     defineWebExtension({
       id: 'shop',
@@ -80,14 +119,37 @@ const ALL_WEB_EXTENSIONS = new Map(
       dependencies: ['ledger'],
       dashboardNav: [
         {
-          group: 'extensions',
+          group: 'commerce',
           href: '/dashboard/shop',
           icon: 'ShoppingCart',
           label: '商城管理',
           permission: 'dashboard.extensions',
-          order: 20,
+          order: 10,
         },
       ],
+      contributions: {
+        'payment.bizTypes': [
+          {
+            type: 'shop_order',
+            label: '商城直购',
+            getAdminOrderHref: (order) =>
+              order?.bizOrderNo ? buildAdminShopOrderHref({ keyword: order.bizOrderNo }) : null,
+          },
+        ],
+        'ledger.referenceTypes': [
+          {
+            type: 'shop_order',
+            label: '商城订单',
+            getAdminHref: (refId) => (refId ? buildAdminShopOrderHref({ keyword: refId }) : null),
+          },
+        ],
+        'ledger.transactionTypes': [
+          'shop_purchase',
+          'gift_sent',
+          'shop_purchase_reversal',
+          'gift_sent_reversal',
+        ],
+      },
       profileNav: [
         {
           group: 'rewards-shop',
@@ -113,7 +175,7 @@ const ALL_WEB_EXTENSIONS = new Map(
       name: '勋章系统',
       dashboardNav: [
         {
-          group: 'extensions',
+          group: 'commerce',
           href: '/dashboard/badges',
           icon: 'Medal',
           label: '勋章管理',
@@ -135,18 +197,28 @@ const ALL_WEB_EXTENSIONS = new Map(
       id: 'rewards',
       name: '激励与打赏',
       dependencies: ['ledger'],
+      contributions: {
+        'ledger.transactionTypes': [
+          'check_in',
+          'post_topic',
+          'post_reply',
+          'receive_like',
+          'reward_post',
+          'receive_reward',
+        ],
+      },
     }),
     defineWebExtension({
       id: 'ads',
       name: '广告系统',
       dashboardNav: [
         {
-          group: 'top-before-settings',
+          group: 'commerce',
           href: '/dashboard/ads',
           icon: 'Megaphone',
           label: '广告管理',
           permission: 'dashboard.ads',
-          order: 10,
+          order: 40,
         },
       ],
     }),
@@ -203,14 +275,33 @@ const ALL_WEB_EXTENSIONS = new Map(
       name: '会员系统',
       dashboardNav: [
         {
-          group: 'extensions',
+          group: 'commerce',
           href: '/dashboard/membership',
           icon: 'Crown',
           label: '会员管理',
           permission: 'dashboard.extensions',
-          order: 25,
+          order: 20,
         },
       ],
+      contributions: {
+        'payment.bizTypes': [
+          {
+            type: 'membership_order',
+            label: '会员直购',
+            getAdminOrderHref: (order) =>
+              order?.bizOrderNo ? buildAdminMembershipOrderHref({ keyword: order.bizOrderNo }) : null,
+          },
+        ],
+        'ledger.referenceTypes': [
+          {
+            type: 'membership_order',
+            label: '会员订单',
+            getAdminHref: (refId) =>
+              refId ? buildAdminMembershipOrderHref({ keyword: refId }) : null,
+          },
+        ],
+        'ledger.transactionTypes': ['membership_purchase', 'membership_purchase_reversal'],
+      },
       profileNav: [
         {
           group: 'rewards-shop',

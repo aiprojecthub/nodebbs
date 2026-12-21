@@ -1,7 +1,7 @@
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
 import { shopItems, shopOrders, userItems } from '../schema.js';
-import { eq, ne, and, or, gte, lt, desc, sql, count, inArray } from 'drizzle-orm';
+import { eq, ne, and, or, ilike, gte, lt, desc, sql, count, inArray } from 'drizzle-orm';
 import { notificationService } from '../../../services/notificationService.js';
 import { normalizeDurationDays } from '../../../utils/duration.js';
 import { loadLedgerCurrencyMetaMap } from '../../../utils/commerce.js';
@@ -247,7 +247,7 @@ async function placeLedgerOrder({
             },
             tx,
           });
-          ledgerTransactionId = deductRes?.transaction?.id || null;
+          ledgerTransactionId = deductRes?.id ?? deductRes?.transaction?.id ?? null;
         } catch (err) {
           await rethrowLedgerError(err, { ledger, currencyCode: item.currencyCode, totalPrice });
         }
@@ -446,6 +446,8 @@ export async function giftItem(
 export async function getShopOrders({
   userId = null,
   status = null,
+  paymentChannel = null,
+  keyword = null,
   page = 1,
   limit = 20,
   isAdmin = false,
@@ -467,6 +469,16 @@ export async function getShopOrders({
     }
   }
   if (status) conditions.push(eq(shopOrders.status, status));
+  if (paymentChannel) conditions.push(eq(shopOrders.paymentChannel, paymentChannel));
+  if (keyword && String(keyword).trim()) {
+    const pattern = `%${String(keyword).trim()}%`;
+    conditions.push(
+      or(
+        ilike(shopOrders.orderNo, pattern),
+        ilike(shopOrders.paymentOrderNo, pattern)
+      )
+    );
+  }
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
   const [rows, [{ count: total }]] = await Promise.all([
@@ -985,9 +997,11 @@ export async function refundOrder(
       }
       await ledger.reverse({
         originalTransactionId: order.ledgerTransactionId,
-        referenceType: 'shop_order_refund',
-        referenceId: order.orderNo,
-        description: reason,
+        reason,
+        metadata: {
+          orderNo: order.orderNo,
+          referenceType: 'shop_order_refund',
+        },
         tx: trx,
       });
     }

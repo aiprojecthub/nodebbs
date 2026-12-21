@@ -101,3 +101,33 @@ export function formatRemainingDays(seconds) {
   const days = Math.max(1, Math.ceil(Number(seconds) / 86400));
   return `${days} 天`;
 }
+
+function buildAdminUrl(pathname, params = {}) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== null && value !== undefined && value !== '') {
+      search.set(key, String(value));
+    }
+  }
+  const qs = search.toString();
+  return qs ? `${pathname}?${qs}` : pathname;
+}
+
+/**
+ * 构造管理后台单据深链（集中维护路由与参数约定，避免各模块散落拼接）
+ */
+export function buildAdminPaymentOrderHref({ keyword, bizType } = {}) {
+  return buildAdminUrl('/dashboard/payment', { tab: 'orders', bizType, keyword });
+}
+
+export function buildAdminLedgerTxHref({ keyword, type } = {}) {
+  return buildAdminUrl('/dashboard/ledger', { tab: 'transactions', type, keyword });
+}
+
+export function buildAdminShopOrderHref({ keyword, paymentChannel } = {}) {
+  return buildAdminUrl('/dashboard/shop', { tab: 'orders', paymentChannel, keyword });
+}
+
+export function buildAdminMembershipOrderHref({ keyword, paymentChannel } = {}) {
+  return buildAdminUrl('/dashboard/membership', { tab: 'orders', paymentChannel, keyword });
+}

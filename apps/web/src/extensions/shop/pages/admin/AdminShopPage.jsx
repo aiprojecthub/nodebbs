@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { confirm } from '@/components/common/ConfirmPopover';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -19,7 +20,20 @@ import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerConte
 
 export default function AdminShopPage() {
   const currencyName = useDefaultCurrencyName();
-  const [activeTab, setActiveTab] = useState('items');
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const keywordParam = searchParams.get('keyword') || '';
+  const paymentChannelParam = searchParams.get('paymentChannel') || 'all';
+
+  const [activeTab, setActiveTab] = useState(() =>
+    tabParam === 'orders' || tabParam === 'items' ? tabParam : 'items'
+  );
+
+  useEffect(() => {
+    if (tabParam === 'orders' || tabParam === 'items') {
+      setActiveTab(tabParam);
+    }
+  }, [tabParam]);
   const [showDialog, setShowDialog] = useState(false);
   const [dialogMode, setDialogMode] = useState('create'); // 'create' or 'edit'
   const [selectedItem, setSelectedItem] = useState(null);
@@ -115,7 +129,7 @@ export default function AdminShopPage() {
     <div className="space-y-6">
       <PageHeader
         title="商城管理"
-        description={`管理${currencyName}商城的商品与订单记录`}
+        description={`管理${currencyName}商城的商品与商城订单`}
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab}>
@@ -127,7 +141,7 @@ export default function AdminShopPage() {
             </TabsTrigger>
             <TabsTrigger value="orders" className="gap-1.5">
               <ReceiptText className="h-4 w-4" />
-              订单记录
+              商城订单
             </TabsTrigger>
           </TabsList>
 
@@ -171,7 +185,11 @@ export default function AdminShopPage() {
         </TabsContent>
 
         <TabsContent value="orders" className="mt-4">
-          <ShopOrdersTable isAdmin={true} />
+          <ShopOrdersTable
+            isAdmin={true}
+            initialKeyword={keywordParam}
+            initialPaymentChannel={paymentChannelParam}
+          />
         </TabsContent>
       </Tabs>
 

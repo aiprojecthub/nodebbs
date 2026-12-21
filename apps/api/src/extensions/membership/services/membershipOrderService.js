@@ -6,7 +6,7 @@ import {
   userMemberships,
   membershipOrders,
 } from '../schema.js';
-import { eq, and, lt, desc, sql, count } from 'drizzle-orm';
+import { eq, and, or, ilike, lt, desc, sql, count } from 'drizzle-orm';
 import { notificationService } from '../../../services/notificationService.js';
 import { normalizeDurationDays } from '../../../utils/duration.js';
 import { loadLedgerCurrencyMetaMap } from '../../../utils/commerce.js';
@@ -132,7 +132,7 @@ export async function buyMembershipWithLedger(fastify, { userId, skuId, idempote
           metadata: { orderNo, planId: plan.id, skuId: sku.id },
           tx,
         });
-        ledgerTxId = ledgerRes?.transaction?.id || null;
+        ledgerTxId = ledgerRes?.id ?? ledgerRes?.transaction?.id ?? null;
       } catch (err) {
         rethrowLedgerError(err);
       }
@@ -506,9 +506,11 @@ export async function refundMembershipOrder(
       }
       await fastify.ledger.reverse({
         originalTransactionId: order.ledgerTransactionId,
-        referenceType: 'membership_order_refund',
-        referenceId: order.orderNo,
-        description: reason,
+        reason,
+        metadata: {
+          orderNo: order.orderNo,
+          referenceType: 'membership_order_refund',
+        },
         tx,
       });
     }
@@ -744,6 +746,8 @@ export async function listUserMemberships({
 export async function listMembershipOrders({
   userId = null,
   status = null,
+  paymentChannel = null,
+  keyword = null,
   page = 1,
   limit = 20,
   fastify = null,
@@ -752,6 +756,16 @@ export async function listMembershipOrders({
   const conditions = [];
   if (userId) conditions.push(eq(membershipOrders.userId, userId));
   if (status) conditions.push(eq(membershipOrders.status, status));
+  if (paymentChannel) conditions.push(eq(membershipOrders.paymentChannel, paymentChannel));
+  if (keyword && String(keyword).trim()) {
+    const pattern = `%${String(keyword).trim()}%`;
+    conditions.push(
+      or(
+        ilike(membershipOrders.orderNo, pattern),
+        ilike(membershipOrders.paymentOrderNo, pattern)
+      )
+    );
+  }
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
   const [rows, [{ total }]] = await Promise.all([

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { Crown, Plus, Users, ReceiptText, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -21,7 +22,20 @@ import { MembershipOrdersTable } from '@/extensions/membership/components/shared
  */
 export default function AdminMembershipPage() {
   const ledgerService = clientExtensionRegistry.getService('ledger');
-  const [activeTab, setActiveTab] = useState('plans');
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const keywordParam = searchParams.get('keyword') || '';
+  const paymentChannelParam = searchParams.get('paymentChannel') || 'all';
+
+  const [activeTab, setActiveTab] = useState(() =>
+    ['plans', 'members', 'orders'].includes(tabParam) ? tabParam : 'plans'
+  );
+
+  useEffect(() => {
+    if (['plans', 'members', 'orders'].includes(tabParam)) {
+      setActiveTab(tabParam);
+    }
+  }, [tabParam]);
 
   const [plans, setPlans] = useState([]);
   const [plansLoading, setPlansLoading] = useState(true);
@@ -181,6 +195,8 @@ export default function AdminMembershipPage() {
         <TabsContent value="orders">
           <MembershipOrdersTable
             isAdmin
+            initialKeyword={keywordParam}
+            initialPaymentChannel={paymentChannelParam}
             refreshKey={ordersRefreshKey}
             onOrderChanged={() => setMembersRefreshKey((k) => k + 1)}
           />

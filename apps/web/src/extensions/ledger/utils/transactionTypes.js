@@ -17,6 +17,10 @@ export const TRANSACTION_TYPES = {
   ADMIN_DEDUCT: 'admin_deduct',
   GIFT_SENT: 'gift_sent',
   SHOP_PURCHASE: 'shop_purchase',
+  SHOP_PURCHASE_REVERSAL: 'shop_purchase_reversal',
+  GIFT_SENT_REVERSAL: 'gift_sent_reversal',
+  MEMBERSHIP_PURCHASE: 'membership_purchase',
+  MEMBERSHIP_PURCHASE_REVERSAL: 'membership_purchase_reversal',
   GENERATE_INVITATION: 'generate_invitation',
   LOTTERY_FREEZE: 'lottery_freeze',
   LOTTERY_GRANT: 'lottery_grant',
@@ -48,6 +52,10 @@ export const TRANSACTION_TYPE_LABELS = {
   [TRANSACTION_TYPES.ADMIN_DEDUCT]: '管理员扣除',
   [TRANSACTION_TYPES.GIFT_SENT]: '赠送商品',
   [TRANSACTION_TYPES.SHOP_PURCHASE]: '购买商品',
+  [TRANSACTION_TYPES.SHOP_PURCHASE_REVERSAL]: '商城退款冲正',
+  [TRANSACTION_TYPES.GIFT_SENT_REVERSAL]: '赠礼退款冲正',
+  [TRANSACTION_TYPES.MEMBERSHIP_PURCHASE]: '开通会员',
+  [TRANSACTION_TYPES.MEMBERSHIP_PURCHASE_REVERSAL]: '会员退款冲正',
   [TRANSACTION_TYPES.GENERATE_INVITATION]: '生成邀请码',
   [TRANSACTION_TYPES.LOTTERY_FREEZE]: '抽奖冻结',
   [TRANSACTION_TYPES.LOTTERY_GRANT]: '抽奖中奖',
@@ -79,6 +87,10 @@ export const TRANSACTION_TYPE_COLORS = {
   [TRANSACTION_TYPES.ADMIN_DEDUCT]: 'destructive',
   [TRANSACTION_TYPES.GIFT_SENT]: 'destructive',
   [TRANSACTION_TYPES.SHOP_PURCHASE]: 'destructive',
+  [TRANSACTION_TYPES.SHOP_PURCHASE_REVERSAL]: 'default',
+  [TRANSACTION_TYPES.GIFT_SENT_REVERSAL]: 'default',
+  [TRANSACTION_TYPES.MEMBERSHIP_PURCHASE]: 'destructive',
+  [TRANSACTION_TYPES.MEMBERSHIP_PURCHASE_REVERSAL]: 'default',
   [TRANSACTION_TYPES.GENERATE_INVITATION]: 'destructive',
   [TRANSACTION_TYPES.LOTTERY_FREEZE]: 'destructive',
   [TRANSACTION_TYPES.LOTTERY_GRANT]: 'default',
@@ -94,6 +106,19 @@ export const TRANSACTION_TYPE_COLORS = {
   [TRANSACTION_TYPES.PAYMENT_RECHARGE_REFUND]: 'destructive',
   [TRANSACTION_TYPES.PAYMENT_RECHARGE_BONUS_REFUND]: 'destructive',
 };
+
+/**
+ * 根据已启用扩展贡献的流水类型列表动态生成筛选下拉项（复用 TRANSACTION_TYPE_LABELS，零文案重复）
+ * @param {string[]} types
+ * @returns {Array<{ value: string, label: string }>}
+ */
+export function buildTransactionFilterOptions(types = []) {
+  const uniqueTypes = [...new Set(types.filter(Boolean))];
+  return uniqueTypes.map((type) => ({
+    value: type,
+    label: getTransactionTypeLabel(type),
+  }));
+}
 
 /**
  * Get the label for a transaction type

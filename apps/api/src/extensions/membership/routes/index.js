@@ -14,7 +14,10 @@ import {
   listUserMemberships,
   listMembershipOrders,
 } from '../services/membershipService.js';
-import { createMembershipExternalPaymentOrder } from '../services/membershipPaymentService.js';
+import {
+  createMembershipExternalPaymentOrder,
+  initiateMembershipExternalRefund,
+} from '../services/membershipPaymentService.js';
 import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '../../../constants/oplog.js';
 
 /** 共享 Plan 字段 Schema（消除 POST/PATCH 重复定义，已移除空壳 entitlements） */
@@ -80,6 +83,12 @@ export default async function membershipRoutes(fastify) {
       });
     }
     fastify.log.error(error, `[会员] ${request.method} ${request.url} 处理失败`);
+    if (error.statusCode && error.statusCode > 500 && error.message) {
+      return reply.code(error.statusCode).send({
+        error: error.message,
+        ...(error.code ? { code: error.code } : {}),
+      });
+    }
     return reply.code(error.statusCode || 500).send({ error: '服务器内部错误，请稍后重试' });
   });
 
@@ -189,17 +198,35 @@ export default async function membershipRoutes(fastify) {
             type: 'string',
             enum: ['pending', 'fulfilled', 'cancelled', 'refunded'],
           },
+          paymentChannel: { type: 'string', enum: ['ledger', 'external_payment', 'admin_grant'] },
+          keyword: { type: 'string', maxLength: 128 },
           scope: { type: 'string', enum: ['mine', 'all'], default: 'mine' },
           userId: { type: 'integer' },
         },
       },
     },
   }, async (request) => {
-    const { page = 1, limit = 20, status = null, scope = 'mine', userId = null } = request.query;
+    const {
+      page = 1,
+      limit = 20,
+      status = null,
+      paymentChannel = null,
+      keyword = null,
+      scope = 'mine',
+      userId = null,
+    } = request.query;
     const canManage = await fastify.permission.can(request, 'dashboard.extensions');
     const isAllScope = canManage && (scope === 'all' || Boolean(userId));
     const targetUserId = isAllScope ? (userId || null) : request.user.id;
-    return await listMembershipOrders({ userId: targetUserId, status, page, limit, fastify });
+    return await listMembershipOrders({
+      userId: targetUserId,
+      status,
+      paymentChannel,
+      keyword,
+      page,
+      limit,
+      fastify,
+    });
   });
 
   // ============ 管理后台接口（带审计操作日志） ============
@@ -450,7 +477,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['membership', 'admin'],
-      description: '管理员对站内余额结算的会员订单执行退款（自动回退时长与 RBAC 角色）',
+      description: '管理员对会员订单执行退款（支持站内货币冲正与外部法币原路全额退款，自动回退时长与 RBAC 角色）',
       security: [{ bearerAuth: [] }],
       params: {
         type: 'object',
@@ -463,19 +490,32 @@ export default async function membershipRoutes(fastify) {
       },
     },
   }, async (request) => {
-    const result = await refundMembershipOrder(fastify, request.params.orderNo, {
-      reason: request.body?.reason || '管理员会员退款',
-      forbidExternalPayment: true,
+    const reason = request.body?.reason || '管理员会员退款';
+    const externalResult = await initiateMembershipExternalRefund(fastify, {
+      orderNo: request.params.orderNo,
+      reason,
+      operatorUserId: request.user.id,
+      request,
     });
-    if (result.order?.userId) {
+    const result =
+      externalResult ||
+      (await refundMembershipOrder(fastify, request.params.orderNo, {
+        reason,
+        forbidExternalPayment: true,
+      }));
+    if (!result.alreadyRefunded && result.order?.userId) {
       recordOplog(fastify, request, {
         action: OPLOG_ACTIONS.MEMBERSHIP_REFUND,
         targetType: OPLOG_TARGET_TYPES.USER,
         targetId: result.order.userId,
         previousStatus: 'fulfilled',
-        newStatus: 'refunded',
-        reason: request.body?.reason || '管理员会员退款',
-        metadata: { orderNo: result.order.orderNo, amount: result.order.settledAmount },
+        newStatus: result.asyncPending ? 'refund_pending' : 'refunded',
+        reason,
+        metadata: {
+          orderNo: result.order.orderNo,
+          amount: result.order.settledAmount,
+          ...(result.paymentOrderNo ? { paymentOrderNo: result.paymentOrderNo } : {}),
+        },
       });
     }
     return result;
