@@ -1103,6 +1103,15 @@ export default async function postRoutes(fastify, options) {
     }
 
     const requiresApproval = moderation.status === 'pending';
+    if (requiresApproval) {
+      fastify.eventBus?.emit(EVENTS.POST_PENDING, {
+        id: newPost.id,
+        userId: newPost.userId,
+        topicId: newPost.topicId,
+        postNumber: newPost.postNumber,
+        createdAt: newPost.createdAt,
+      });
+    }
     const message = requiresApproval
       ? '您的回复已提交，等待审核后将公开显示'
       : '回复发布成功';
@@ -1250,6 +1259,14 @@ export default async function postRoutes(fastify, options) {
           topicId: post.topicId,
           postNumber: post.postNumber,
         },
+      });
+
+      fastify.eventBus?.emit(EVENTS.POST_PENDING, {
+        id: updatedPost.id,
+        userId: updatedPost.userId,
+        topicId: updatedPost.topicId,
+        postNumber: updatedPost.postNumber,
+        createdAt: updatedPost.createdAt,
       });
     }
 
@@ -1909,6 +1926,25 @@ export default async function postRoutes(fastify, options) {
             reason: '历史版本恢复重审',
           },
         });
+
+        if (post.postNumber === 1) {
+          fastify.eventBus?.emit(EVENTS.TOPIC_PENDING, {
+            id: topicVis.topic.id,
+            userId: topicVis.topic.userId,
+            title: topicVis.topic.title,
+            slug: topicVis.topic.slug,
+            categoryId: topicVis.topic.categoryId,
+            createdAt: topicVis.topic.createdAt,
+          });
+        } else {
+          fastify.eventBus?.emit(EVENTS.POST_PENDING, {
+            id: result.post?.id ?? id,
+            userId: post.userId,
+            topicId: post.topicId,
+            postNumber: post.postNumber,
+            createdAt: post.createdAt,
+          });
+        }
       }
 
       const baseMessage =

@@ -6,7 +6,23 @@ import {
   SETTING_KEYS,
   SETTINGS_MAP,
 } from '../../config/systemSettings.js';
-import { sendWebhookRequest } from '../../utils/webhook.js';
+import { sendWebhookRequest, DEFAULT_TIMEOUT_MS } from '../../utils/webhook.js';
+import {
+  WEBHOOK_CHANNELS,
+  getWebhookChannelAdapter,
+  isValidWebhookChannel,
+} from '../../utils/webhookChannels.js';
+import {
+  buildWebhookAuditSummary,
+  normalizeWebhookConfig,
+  resolveWebhookSecret,
+  sanitizeWebhookConfigForResponse,
+} from '../../utils/webhookConfig.js';
+import {
+  clearWebhookDeliveryLogs,
+  getWebhookDeliveryLogs,
+  recordWebhookDelivery,
+} from '../../services/webhookDeliveryLog.js';
 import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '../../constants/oplog.js';
 
 // 高危/代码注入/安全防护类系统配置：修改后写入操作日志以供审计追溯
@@ -19,7 +35,18 @@ const AUDITED_SETTING_LABELS = {
   rate_limit_window_ms: '访问限速时间窗口（旧版兼容键）',
   rate_limit_max_requests: '访问限速最大请求数（旧版兼容键）',
   rate_limit_auth_multiplier: '访问限速已登录倍数（旧版兼容键）',
+  webhook_config: 'Webhook 集成配置',
 };
+
+/**
+ * 对管理端接口响应中的敏感配置值做脱敏处理（不修改底层缓存引用）
+ */
+function sanitizeSettingValueForResponse(key, value) {
+  if (key === 'webhook_config') {
+    return sanitizeWebhookConfigForResponse(value);
+  }
+  return value;
+}
 
 /**
  * 检查用户是否有权限访问某个设置
@@ -48,10 +75,13 @@ function canAccessSetting(setting, canManageSettings) {
 function filterSettingsByAccess(settings, canManageSettings) {
   const filtered = {};
 
-  for (const [key, value] of Object.entries(settings)) {
+  for (const [key, entry] of Object.entries(settings)) {
     const settingConfig = SETTINGS_MAP[key];
     if (canAccessSetting(settingConfig, canManageSettings)) {
-      filtered[key] = value;
+      filtered[key] = {
+        ...entry,
+        value: sanitizeSettingValueForResponse(key, entry.value),
+      };
     }
   }
 
@@ -134,7 +164,7 @@ export default async function settingsRoutes(fastify) {
 
         return {
           key,
-          value: entry.value,
+          value: sanitizeSettingValueForResponse(key, entry.value),
           valueType: entry.valueType,
           description: entry.description,
         };
@@ -223,10 +253,26 @@ export default async function settingsRoutes(fastify) {
           });
         }
 
-        // 执行配置项自定义校验（如 URL 前缀格式检查）
+        // 解析已有值（供含密钥保留语义的配置校验使用）
+        let existingParsedValue;
+        if (existing) {
+          if (valueType === 'json') {
+            try {
+              existingParsedValue = JSON.parse(existing.value);
+            } catch {
+              existingParsedValue = undefined;
+            }
+          } else {
+            existingParsedValue = existing.value;
+          }
+        }
+
+        // 执行配置项自定义校验（如 URL 前缀格式检查、Webhook 密钥保留与加密）
         let finalValue = value;
         if (typeof settingConfig.validate === 'function') {
-          const validation = settingConfig.validate(value);
+          const validation = settingConfig.validate(value, {
+            existingValue: existingParsedValue,
+          });
           if (!validation.valid) {
             return reply.code(400).send({
               error: validation.error || '配置值格式无效',
@@ -268,11 +314,29 @@ export default async function settingsRoutes(fastify) {
         // 清除缓存
         fastify.settings.clearCache();
 
-        // 高危配置修改写入操作日志（失败不阻断配置保存）
+        // 高危配置修改写入操作日志（失败不阻断配置保存；含密钥配置严格脱敏）
         if (AUDITED_SETTING_LABELS[key] && fastify.oplog) {
           try {
             const prevLen = typeof existing?.value === 'string' ? existing.value.length : 0;
             const nextLen = typeof stringValue === 'string' ? stringValue.length : 0;
+            const auditMetadata =
+              key === 'webhook_config'
+                ? {
+                    key,
+                    ...buildWebhookAuditSummary(existingParsedValue, finalValue),
+                  }
+                : {
+                    key,
+                    previousLength: prevLen,
+                    newLength: nextLen,
+                    ...(valueType === 'json'
+                      ? {
+                          previousSummary: existing?.value ? existing.value.slice(0, 500) : null,
+                          newSummary: stringValue.slice(0, 500),
+                        }
+                      : {}),
+                  };
+
             await fastify.oplog.add({
               action: OPLOG_ACTIONS.SETTING_UPDATE,
               targetType: OPLOG_TARGET_TYPES.SETTING,
@@ -280,17 +344,7 @@ export default async function settingsRoutes(fastify) {
               moderatorId: request.user.id,
               targetLabel: AUDITED_SETTING_LABELS[key],
               ip: request.ip,
-              metadata: {
-                key,
-                previousLength: prevLen,
-                newLength: nextLen,
-                ...(valueType === 'json'
-                  ? {
-                      previousSummary: existing?.value ? existing.value.slice(0, 500) : null,
-                      newSummary: stringValue.slice(0, 500),
-                    }
-                  : {}),
-              },
+              metadata: auditMetadata,
             });
           } catch (oplogError) {
             fastify.log.error(oplogError, `[settings] 记录配置变更审计日志失败: ${key}`);
@@ -299,7 +353,7 @@ export default async function settingsRoutes(fastify) {
 
         return {
           key: updated.key,
-          value: finalValue,
+          value: sanitizeSettingValueForResponse(updated.key, finalValue),
           valueType: updated.valueType,
           description: updated.description,
           updatedAt: updated.updatedAt,
@@ -386,7 +440,66 @@ export default async function settingsRoutes(fastify) {
     }
   );
 
-  // 测试 Webhook 连接
+  // 获取当前已注册的可订阅 Webhook 事件目录（按业务分组）及内置渠道元数据
+  fastify.get(
+    '/webhook/events',
+    {
+      preHandler: [fastify.requirePermission('dashboard.settings')],
+      schema: {
+        tags: ['settings'],
+        description: '获取可订阅的 Webhook 事件列表与内置渠道元数据',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const groups = fastify.webhookEvents ? fastify.webhookEvents.listGrouped() : [];
+      const events = fastify.webhookEvents ? fastify.webhookEvents.list() : [];
+      return { groups, events, channels: WEBHOOK_CHANNELS };
+    }
+  );
+
+  // 获取近期 Webhook 投递记录（Redis 优先，内存环形缓冲降级）
+  fastify.get(
+    '/webhook/logs',
+    {
+      preHandler: [fastify.requirePermission('dashboard.settings')],
+      schema: {
+        tags: ['settings'],
+        description: '获取近期 Webhook 投递摘要记录',
+        security: [{ bearerAuth: [] }],
+        querystring: {
+          type: 'object',
+          properties: {
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+          },
+        },
+      },
+    },
+    async (request) => {
+      const limit = request.query?.limit ?? 50;
+      return await getWebhookDeliveryLogs(fastify, { limit });
+    }
+  );
+
+  // 清空近期 Webhook 投递记录
+  fastify.delete(
+    '/webhook/logs',
+    {
+      preHandler: [fastify.requirePermission('dashboard.settings')],
+      config: { rateLimitTier: 'sensitive' },
+      schema: {
+        tags: ['settings'],
+        description: '清空近期 Webhook 投递摘要记录',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const result = await clearWebhookDeliveryLogs(fastify);
+      return { success: true, ...result };
+    }
+  );
+
+  // 测试 Webhook 连接（支持切换渠道预览测试、复用同渠道已保存加密密钥、返回详细诊断信息）
   fastify.post(
     '/webhook/test',
     {
@@ -394,39 +507,115 @@ export default async function settingsRoutes(fastify) {
       config: { rateLimitTier: 'sensitive' },
       schema: {
         tags: ['settings'],
-        description: '测试 Webhook 连接',
+        description: '测试 Webhook 连接并返回投递诊断信息',
+        security: [{ bearerAuth: [] }],
         body: {
           type: 'object',
           properties: {
+            channel: { type: 'string' },
+            channelConfig: { type: 'object' },
             url: { type: 'string' },
             secret: { type: 'string' },
+            useSavedSecret: { type: 'boolean' },
+            timeout: { type: 'integer', minimum: 1000, maximum: 30000 },
           },
-          required: ['url'],
         },
       },
     },
     async (request, reply) => {
-      const { url, secret } = request.body;
+      const {
+        channel,
+        channelConfig,
+        url = '',
+        secret,
+        useSavedSecret = true,
+        timeout,
+      } = request.body || {};
 
-      try {
-        const testData = { message: 'This is a test webhook from NodeBBS' };
-        const response = await sendWebhookRequest(url, 'webhook.test', testData, { secret, timeout: 5000 });
+      const savedRaw = await fastify.settings.get('webhook_config', {});
+      const savedConfig = normalizeWebhookConfig(savedRaw);
 
-        if (!response.ok) {
-          return reply.code(400).send({
-            success: false,
-            message: `Webhook 响应错误: ${response.status}`,
-          });
+      const effectiveChannel =
+        channel === undefined ? savedConfig.channel : channel;
+      if (!isValidWebhookChannel(effectiveChannel)) {
+        return reply.code(400).send({ error: `不支持的 Webhook 渠道类型: ${String(effectiveChannel)}` });
+      }
+      const channelMeta = getWebhookChannelAdapter(effectiveChannel);
+
+      let effectiveSecret = '';
+      if (channelMeta.secretMode !== 'none') {
+        if (typeof secret === 'string' && secret.trim() !== '') {
+          effectiveSecret = secret.trim();
+        } else if (useSavedSecret && effectiveChannel === savedConfig.channel) {
+          effectiveSecret = resolveWebhookSecret(savedConfig, fastify.log);
         }
+      }
 
-        return { success: true, message: 'Webhook 测试成功' };
-      } catch (error) {
-        fastify.log.error(error, 'Webhook 测试失败');
+      const effectiveChannelConfig =
+        channelConfig && typeof channelConfig === 'object'
+          ? channelConfig
+          : effectiveChannel === savedConfig.channel
+            ? savedConfig.channelConfig
+            : {};
+
+      const effectiveUrl = (typeof url === 'string' && url.trim()) || channelMeta.defaultUrl || '';
+      const effectiveTimeout = timeout ?? savedConfig.timeout ?? DEFAULT_TIMEOUT_MS;
+      const [siteName, siteUrl] = await Promise.all([
+        fastify.settings.get('site_name', 'NodeBBS'),
+        fastify.settings.get('site_url', ''),
+      ]);
+
+      const testData = {
+        message: '这是一条来自 NodeBBS 的 Webhook 连接测试通知',
+        triggeredByUserId: request.user.id,
+      };
+
+      const result = await sendWebhookRequest(effectiveUrl, 'webhook.test', testData, {
+        channel: effectiveChannel,
+        channelConfig: effectiveChannelConfig,
+        secret: effectiveSecret,
+        timeout: effectiveTimeout,
+        attempt: 1,
+        siteName,
+        siteUrl,
+      });
+
+      await recordWebhookDelivery(fastify, {
+        id: result.deliveryId,
+        channel: effectiveChannel,
+        event: 'webhook.test',
+        url: effectiveUrl,
+        success: result.ok,
+        isTest: true,
+        attempt: 1,
+        maxAttempts: 1,
+        statusCode: result.statusCode,
+        durationMs: result.durationMs,
+        error: result.error,
+        responseSnippet: result.responseSnippet,
+      });
+
+      if (!result.ok) {
         return reply.code(400).send({
           success: false,
-          message: error.message || 'Webhook 测试失败',
+          channel: effectiveChannel,
+          error: result.error || 'Webhook 测试失败',
+          deliveryId: result.deliveryId,
+          statusCode: result.statusCode,
+          durationMs: result.durationMs,
+          responseSnippet: result.responseSnippet,
         });
       }
+
+      return {
+        success: true,
+        channel: effectiveChannel,
+        message: 'Webhook 测试成功',
+        deliveryId: result.deliveryId,
+        statusCode: result.statusCode,
+        durationMs: result.durationMs,
+        responseSnippet: result.responseSnippet,
+      };
     }
   );
 }

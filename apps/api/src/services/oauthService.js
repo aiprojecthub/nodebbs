@@ -18,6 +18,7 @@ import {
 } from './user/index.js';
 import { getSetting } from './settingsService.js';
 import { OAuthError, OAuthErrorCode } from '../plugins/oauth/errors.js';
+import { EVENTS } from '../constants/events.js';
 
 /**
  * 微信多端授权通道集合
@@ -304,6 +305,14 @@ export async function handleOAuthLogin(
         moderation: fastify.moderation,
         log: fastify.log,
         isFirstUser,
+      });
+
+      fastify.eventBus?.emit(EVENTS.USER_REGISTERED, {
+        userId: user.id,
+        username: user.username,
+        name: user.name,
+        method: `oauth:${provider}`,
+        createdAt: user.createdAt,
       });
     }
   }

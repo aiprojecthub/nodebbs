@@ -109,6 +109,7 @@ class ApiClient {
         error.resetTime = resetTime;
         error.retryAfter = retryAfter;
         error.tier = data?.tier;
+        error.data = data;
         throw error;
       }
 
@@ -1194,9 +1195,40 @@ export { adsApi } from '../extensions/ads/api';
 
 // ============= Webhook 配置 API =============
 export const webhookConfigApi = {
-  // 测试 Webhook 连接
-  async testWebhook(url, secret) {
-    return apiClient.post('/settings/webhook/test', { url, secret });
+  // 获取当前已注册的可订阅 Webhook 事件目录
+  async getEvents() {
+    return apiClient.get('/settings/webhook/events');
+  },
+
+  // 测试 Webhook 连接（支持切换渠道预览测试、复用同渠道已保存加密密钥与自定义超时）
+  async testWebhook({ channel, channelConfig, url, secret, useSavedSecret = true, timeout } = {}) {
+    const payload = { useSavedSecret };
+    if (channel) {
+      payload.channel = channel;
+    }
+    if (channelConfig && typeof channelConfig === 'object') {
+      payload.channelConfig = channelConfig;
+    }
+    if (typeof url === 'string') {
+      payload.url = url;
+    }
+    if (typeof secret === 'string' && secret.trim() !== '') {
+      payload.secret = secret.trim();
+    }
+    if (timeout !== undefined && timeout !== null) {
+      payload.timeout = Number(timeout);
+    }
+    return apiClient.post('/settings/webhook/test', payload);
+  },
+
+  // 获取近期 Webhook 投递摘要记录
+  async getLogs(limit = 50) {
+    return apiClient.get('/settings/webhook/logs', { limit });
+  },
+
+  // 清空近期 Webhook 投递摘要记录
+  async clearLogs() {
+    return apiClient.delete('/settings/webhook/logs');
   },
 };
 

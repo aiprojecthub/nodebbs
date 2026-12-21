@@ -7,6 +7,7 @@ import {
   isUserEffectivelyBanned,
   checkCanManageUser,
 } from '../../services/user/index.js';
+import { EVENTS } from '../../constants/events.js';
 
 const MANAGE_USER_ERRORS = {
   ban: {
@@ -138,6 +139,15 @@ export default async function moderationRoutes(fastify, options) {
       reason,
       status: 'pending'
     }).returning();
+
+    fastify.eventBus?.emit(EVENTS.REPORT_CREATED, {
+      id: newReport.id,
+      reportType: newReport.reportType,
+      targetId: newReport.targetId,
+      reporterId: newReport.reporterId,
+      reason: newReport.reason,
+      createdAt: newReport.createdAt,
+    });
 
     return { 
       message: '举报提交成功，我们会尽快处理', 
@@ -418,6 +428,14 @@ export default async function moderationRoutes(fastify, options) {
     // 清除用户缓存，使封禁立即生效
     await fastify.clearUserCache(id);
 
+    fastify.eventBus?.emit(EVENTS.USER_BANNED, {
+      userId: id,
+      username: user.username,
+      bannedBy: request.user.id,
+      reason: reason || null,
+      bannedUntil: bannedUntil ? bannedUntil.toISOString() : null,
+    });
+
     return {
       message: bannedUntil
         ? `用户已封禁至 ${bannedUntil.toLocaleString()}`
@@ -485,6 +503,12 @@ export default async function moderationRoutes(fastify, options) {
 
     // 清除用户缓存，使解封立即生效
     await fastify.clearUserCache(id);
+
+    fastify.eventBus?.emit(EVENTS.USER_UNBANNED, {
+      userId: id,
+      username: user.username,
+      unbannedBy: request.user.id,
+    });
 
     return { message: '用户已解封', user: updated };
   });

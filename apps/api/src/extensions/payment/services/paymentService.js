@@ -15,6 +15,7 @@ import {
   PAYMENT_REFUND_STATUS,
   PROVIDER_DEFAULT_SCENES,
 } from '../constants.js';
+import { EVENTS } from '../../../constants/events.js';
 
 function payErr(message, statusCode = 400, code = 'PAYMENT_ERROR') {
   return Object.assign(new Error(message), { statusCode, code });
@@ -506,6 +507,20 @@ export class PaymentService {
       } catch (err) {
         this.fastify?.log?.error(err, `[支付] 支付单 ${orderNo} 事务提交后副作用执行失败`);
       }
+    }
+
+    if (!txResult.deduplicated && !txResult.ignored && txResult.order) {
+      const paid = txResult.order;
+      this.fastify?.eventBus?.emit(EVENTS.PAYMENT_ORDER_PAID, {
+        orderNo: paid.orderNo,
+        bizType: paid.bizType,
+        bizOrderNo: paid.bizOrderNo,
+        userId: paid.userId,
+        amount: paid.amount,
+        currency: paid.currency,
+        provider: paid.provider,
+        paidAt: paid.paidAt,
+      });
     }
 
     return txResult;

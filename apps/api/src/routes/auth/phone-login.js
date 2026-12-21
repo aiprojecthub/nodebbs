@@ -13,6 +13,7 @@ import {
   verifyCode,
   deleteVerificationCode,
 } from '../../services/verificationService.js';
+import { EVENTS } from '../../constants/events.js';
 
 export default async function phoneLoginRoute(fastify) {
   // 手机号验证码登录（用户不存在则自动注册）
@@ -97,6 +98,14 @@ export default async function phoneLoginRoute(fastify) {
 
         // 分配默认角色
         await fastify.permission.assignDefaultRoleToUser(newUser.id, { isFirstUser: false });
+
+        fastify.eventBus?.emit(EVENTS.USER_REGISTERED, {
+          userId: newUser.id,
+          username: newUser.username,
+          name: newUser.name,
+          method: 'phone',
+          createdAt: newUser.createdAt,
+        });
 
         user = newUser;
       }

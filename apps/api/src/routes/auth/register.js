@@ -10,6 +10,7 @@ import { users } from '../../db/schema.js';
 import { count, eq } from 'drizzle-orm';
 import { normalizeEmail } from '../../utils/normalization.js';
 import { checkSpammer, formatSpamCheckMessage } from '../../services/spamService.js';
+import { EVENTS } from '../../constants/events.js';
 
 export default async function registerRoute(fastify, options) {
   fastify.post(
@@ -251,6 +252,14 @@ export default async function registerRoute(fastify, options) {
 
       // 分配默认角色（用户-角色关联）
       await fastify.permission.assignDefaultRoleToUser(newUser.id, { isFirstUser });
+
+      fastify.eventBus?.emit(EVENTS.USER_REGISTERED, {
+        userId: newUser.id,
+        username: newUser.username,
+        name: newUser.name,
+        method: 'password',
+        createdAt: newUser.createdAt,
+      });
 
       // 自定义昵称转入审核（此前已确认审核开启）；昵称在通过前保持为默认昵称。
       // 非阻断：昵称转审失败不应导致已建号的注册流程报错（与下方邀请码处理一致）。

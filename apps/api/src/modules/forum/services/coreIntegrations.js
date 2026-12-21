@@ -9,6 +9,7 @@ import { loadCategoryHierarchy } from './visibilityService.js';
 import { getPostHref } from '../utils/postHelpers.js';
 import { registerForumSitemapProviders } from '../routes/sitemap/index.js';
 import { registerForumNotifications } from './notificationRegistrations.js';
+import { EVENTS } from '#core/constants/events.js';
 
 /**
  * 将论坛模块的各项业务能力通过依赖反转注册到底座与扩展提供的标准扩展点。
@@ -270,6 +271,92 @@ export function registerForumIntegrations(fastify) {
 
   // 7.5 注册论坛通知批量增强器与全部论坛通知类型
   registerForumNotifications(fastify);
+
+  // 7.6 注册论坛可对外订阅的 Webhook 事件元数据（平台化依赖反转）
+  if (fastify.webhookEvents) {
+    fastify.webhookEvents.registerMany([
+      {
+        event: EVENTS.TOPIC_CREATED,
+        label: '话题创建',
+        description: '用户发布新话题且审核通过时触发',
+        group: 'content',
+        source: 'forum',
+        formatMessage(data, { buildSiteLink }) {
+          return {
+            title: `新话题：${data.title || `#${data.id}`}`,
+            summary: '社区有新话题发布。',
+            fields: [
+              { label: '话题 ID', value: String(data.id ?? '-') },
+              { label: '作者 ID', value: String(data.userId ?? '-') },
+              { label: '分类 ID', value: String(data.categoryId ?? '-') },
+            ],
+            url: data.id ? buildSiteLink(`/topic/${data.id}`) : null,
+            level: 'info',
+          };
+        },
+      },
+      {
+        event: EVENTS.POST_CREATED,
+        label: '回复创建',
+        description: '用户发布回复且审核通过时触发',
+        group: 'content',
+        source: 'forum',
+        formatMessage(data, { buildSiteLink }) {
+          return {
+            title: `新回复：话题 #${data.topicId ?? '-'} · ${data.postNumber ? `#${data.postNumber}楼` : ''}`.trim(),
+            summary: '社区话题收到一条新回复。',
+            fields: [
+              { label: '话题 ID', value: String(data.topicId ?? '-') },
+              { label: '楼层', value: data.postNumber ? `#${data.postNumber}` : '-' },
+              { label: '作者 ID', value: String(data.userId ?? '-') },
+            ],
+            url: data.topicId ? buildSiteLink(getPostHref(data.topicId, data.postNumber)) : null,
+            level: 'info',
+          };
+        },
+      },
+      {
+        event: EVENTS.TOPIC_PENDING,
+        label: '话题待审核',
+        description: '新话题或编辑后话题进入人工审核队列时触发',
+        group: 'moderation',
+        source: 'forum',
+        formatMessage(data, { buildSiteLink }) {
+          return {
+            title: `待审核话题：${data.title || `#${data.id}`}`,
+            summary: '有一篇话题已进入人工审核队列，请及时处理。',
+            fields: [
+              { label: '话题 ID', value: String(data.id ?? '-') },
+              { label: '作者 ID', value: String(data.userId ?? '-') },
+              { label: '分类 ID', value: String(data.categoryId ?? '-') },
+            ],
+            url: buildSiteLink('/dashboard/moderation'),
+            level: 'warning',
+          };
+        },
+      },
+      {
+        event: EVENTS.POST_PENDING,
+        label: '回复待审核',
+        description: '新回复或编辑后回复进入人工审核队列时触发',
+        group: 'moderation',
+        source: 'forum',
+        formatMessage(data, { buildSiteLink }) {
+          return {
+            title: `待审核回复：话题 #${data.topicId ?? '-'}`,
+            summary: '有一条回复已进入人工审核队列，请及时处理。',
+            fields: [
+              { label: '回复 ID', value: String(data.id ?? '-') },
+              { label: '话题 ID', value: String(data.topicId ?? '-') },
+              { label: '作者 ID', value: String(data.userId ?? '-') },
+            ],
+            url: buildSiteLink('/dashboard/moderation'),
+            level: 'warning',
+          };
+        },
+      },
+    ]);
+  }
 
   // 8. 勋章扩展指标注入（当 badges 扩展启用时）
   if (fastify.badges) {

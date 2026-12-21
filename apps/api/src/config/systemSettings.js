@@ -24,6 +24,10 @@ import {
   validateLegacyMaxRequests,
   validateLegacyAuthMultiplier,
 } from '../utils/rateLimitConfig.js';
+import {
+  DEFAULT_WEBHOOK_CONFIG_JSON,
+  validateWebhookConfig,
+} from '../utils/webhookConfig.js';
 
 /**
  * 设置访问级别
@@ -449,11 +453,12 @@ export const SETTING_KEYS = {
   // ============ Webhook 设置 ============
   WEBHOOK_CONFIG: {
     key: 'webhook_config',
-    defaultValue: '{"enabled":false,"url":"","secret":"","events":[],"retryCount":3,"timeout":5000}',
+    defaultValue: DEFAULT_WEBHOOK_CONFIG_JSON,
     valueType: 'json',
-    description: 'Webhook 综合配置',
+    description: 'Webhook 综合配置（启用状态、目标 URL、加密签名密钥、订阅事件、重试与超时策略）',
     category: 'webhook',
     accessLevel: ACCESS_LEVEL.ADMIN,
+    validate: validateWebhookConfig,
   },
 };
 

@@ -18,6 +18,7 @@ import { users, blockedUsers } from '#core/db/schema.js';
 import { createPaginator } from '#core/utils/pagination.js';
 import { userEnricher } from '#core/services/user/index.js';
 import { shouldHideUserInfo } from '#core/utils/visibility.js';
+import { EVENTS } from '#core/constants/events.js';
 import { getHighestPostNumberBase } from '../../utils/postHelpers.js';
 import { bindPollsToTopic } from '../../services/pollService.js';
 import { bindLotteriesToTopic, refundPendingLotteriesByTopicIds } from '../../services/lotteryService.js';
@@ -1126,6 +1127,16 @@ export default async function topicRoutes(fastify, options) {
       }
 
       const requiresApproval = moderation.status === 'pending';
+      if (requiresApproval) {
+        fastify.eventBus?.emit(EVENTS.TOPIC_PENDING, {
+          id: newTopic.id,
+          userId: newTopic.userId,
+          title: newTopic.title,
+          slug: newTopic.slug,
+          categoryId: newTopic.categoryId,
+          createdAt: newTopic.createdAt,
+        });
+      }
       const message = requiresApproval
         ? '您的话题已提交，等待审核后将公开显示'
         : '话题创建成功';
@@ -1383,6 +1394,15 @@ export default async function topicRoutes(fastify, options) {
             slug: updatedTopic.slug,
             preview: content !== undefined && content ? content.slice(0, 200) : null,
           },
+        });
+
+        fastify.eventBus?.emit(EVENTS.TOPIC_PENDING, {
+          id: updatedTopic.id,
+          userId: updatedTopic.userId,
+          title: updatedTopic.title,
+          slug: updatedTopic.slug,
+          categoryId: updatedTopic.categoryId,
+          createdAt: updatedTopic.createdAt,
         });
       }
 

@@ -294,6 +294,95 @@ async function registriesPlugin(fastify) {
       return Array.from(enabledExtensions.keys());
     },
   });
+
+  // ============ 8. Webhook 可订阅事件注册表 ============
+  const WEBHOOK_GROUP_ORDER = [
+    { key: 'user', label: '用户与账号' },
+    { key: 'moderation', label: '举报与审核' },
+    { key: 'content', label: '社区内容' },
+    { key: 'commerce', label: '交易与支付' },
+    { key: 'other', label: '其他事件' },
+  ];
+  const WEBHOOK_GROUP_LABELS = Object.fromEntries(
+    WEBHOOK_GROUP_ORDER.map((g) => [g.key, g.label])
+  );
+  const webhookEventRegistry = new Map();
+
+  const registerWebhookEvent = (def) => {
+    if (!def || typeof def.event !== 'string' || !def.event.trim()) {
+      return;
+    }
+    const event = def.event.trim();
+    const group = typeof def.group === 'string' && def.group.trim() ? def.group.trim() : 'other';
+    const entry = {
+      event,
+      label: def.label || event,
+      description: def.description || '',
+      group,
+      groupLabel: def.groupLabel || WEBHOOK_GROUP_LABELS[group] || group,
+      source: def.source || 'core',
+      formatMessage: typeof def.formatMessage === 'function' ? def.formatMessage : null,
+    };
+    webhookEventRegistry.set(event, entry);
+    fastify.log.debug(`[扩展点] webhookEvents 已注册: ${event} (${entry.source})`);
+  };
+
+  const toPublicWebhookEvent = ({ formatMessage: _ignored, ...rest }) => rest;
+
+  fastify.decorate('webhookEvents', {
+    /**
+     * 注册单个可对外订阅的 Webhook 事件元信息（可附带 formatMessage 供内置通知渠道格式化）
+     * @param {{ event: string, label: string, description?: string, group?: string, groupLabel?: string, source?: string, formatMessage?: Function }} def
+     */
+    register: registerWebhookEvent,
+    /**
+     * 批量注册 Webhook 事件元信息
+     * @param {Array<object>} defs
+     */
+    registerMany(defs) {
+      if (!Array.isArray(defs)) return;
+      for (const def of defs) {
+        registerWebhookEvent(def);
+      }
+    },
+    has(event) {
+      return webhookEventRegistry.has(event);
+    },
+    get(event) {
+      return webhookEventRegistry.get(event) || null;
+    },
+    list() {
+      return Array.from(webhookEventRegistry.values()).map(toPublicWebhookEvent);
+    },
+    listGrouped() {
+      const groupedMap = new Map();
+      for (const item of webhookEventRegistry.values()) {
+        if (!groupedMap.has(item.group)) {
+          groupedMap.set(item.group, {
+            key: item.group,
+            label: item.groupLabel,
+            events: [],
+          });
+        }
+        groupedMap.get(item.group).events.push(toPublicWebhookEvent(item));
+      }
+
+      const ordered = [];
+      for (const preset of WEBHOOK_GROUP_ORDER) {
+        const group = groupedMap.get(preset.key);
+        if (group && group.events.length > 0) {
+          ordered.push(group);
+          groupedMap.delete(preset.key);
+        }
+      }
+      for (const remaining of groupedMap.values()) {
+        if (remaining.events.length > 0) {
+          ordered.push(remaining);
+        }
+      }
+      return ordered;
+    },
+  });
 }
 
 export default fp(registriesPlugin, {
