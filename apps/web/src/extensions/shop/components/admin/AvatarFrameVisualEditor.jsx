@@ -486,14 +486,14 @@ export function AvatarFrameVisualEditor({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)] gap-2.5 items-end">
+            <div className="min-w-0 space-y-1">
               <Label className="text-[11px] text-muted-foreground">动态效果（仅外环，头像静止）</Label>
               <Select
                 value={cssCfg.effect}
                 onValueChange={(v) => updateCssStyle({ effect: v })}
               >
-                <SelectTrigger className="h-8 text-xs bg-background">
+                <SelectTrigger size="sm" className="w-full text-xs bg-background">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -504,13 +504,13 @@ export function AvatarFrameVisualEditor({
               </Select>
             </div>
 
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <Label className="text-[11px] text-muted-foreground">光环粗细</Label>
               <Select
                 value={String(cssCfg.thickness)}
                 onValueChange={(v) => updateCssStyle({ thickness: Number(v) })}
               >
-                <SelectTrigger className="h-8 text-xs bg-background">
+                <SelectTrigger size="sm" className="w-full text-xs bg-background">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -521,8 +521,8 @@ export function AvatarFrameVisualEditor({
               </Select>
             </div>
 
-            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 h-8">
-              <Label htmlFor="frameGlowSwitch" className="text-xs cursor-pointer">
+            <div className="min-w-0 flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 h-8">
+              <Label htmlFor="frameGlowSwitch" className="text-xs cursor-pointer whitespace-nowrap">
                 外圈柔光
               </Label>
               <Switch
