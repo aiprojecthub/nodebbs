@@ -4,8 +4,11 @@ import { useState, useEffect, useCallback } from 'react';
 import { RefreshCw, Ban, Crown } from 'lucide-react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/common/DataTable';
+import { FormDialog } from '@/components/common/FormDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Select,
   SelectContent,
@@ -13,7 +16,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { confirm } from '@/components/common/ConfirmPopover';
 import Time from '@/components/common/Time';
 import { membershipApi } from '@/extensions/membership/api';
 import { MEMBER_STATUS_META } from '@/extensions/membership/constants';
@@ -27,6 +29,9 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('all');
   const [loading, setLoading] = useState(true);
+  const [revokeTarget, setRevokeTarget] = useState(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revoking, setRevoking] = useState(false);
 
   const limit = 20;
 
@@ -54,23 +59,20 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
     fetchMembers(page, statusFilter);
   }, [page, statusFilter, refreshKey, fetchMembers]);
 
-  const handleRevoke = async (e, row) => {
-    const displayName = row.user?.name || row.user?.username || `#${row.userId}`;
-    const ok = await confirm(e, {
-      title: '撤销会员记录',
-      description: `确认撤销用户「${displayName}」的「${row.planName}」吗？将同步回收该等级对应的 RBAC 角色权限。`,
-      confirmText: '确认撤销',
-      variant: 'destructive',
-    });
-    if (!ok) return;
-
+  const handleConfirmRevoke = async () => {
+    if (!revokeTarget) return;
+    setRevoking(true);
     try {
-      await membershipApi.admin.revokeMember(row.id, '管理员手动撤销');
+      await membershipApi.admin.revokeMember(revokeTarget.id, revokeReason.trim());
       toast.success('已撤销会员并同步角色权限');
+      setRevokeTarget(null);
+      setRevokeReason('');
       await fetchMembers(page, statusFilter);
       onChanged?.();
     } catch (error) {
       toast.error(error.message || '撤销失败');
+    } finally {
+      setRevoking(false);
     }
   };
 
@@ -109,7 +111,7 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
     },
     {
       key: 'expiry',
-      label: '有效期',
+      label: '有效期 / 撤销说明',
       render: (_, row) => {
         if (row.status === 'active') {
           return row.expiresAt ? (
@@ -120,6 +122,28 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
             <Badge variant="outline" className="text-xs">
               终身有效
             </Badge>
+          );
+        }
+        if (row.status === 'revoked') {
+          return (
+            <div className="space-y-0.5 text-xs">
+              {row.revokedAt && (
+                <div className="text-muted-foreground">
+                  撤销于 <Time date={row.revokedAt} />
+                </div>
+              )}
+              {row.revokedReason && (
+                <div
+                  className="max-w-[220px] truncate text-[11px] text-destructive/90"
+                  title={`撤销原因：${row.revokedReason}`}
+                >
+                  原因：{row.revokedReason}
+                </div>
+              )}
+              {!row.revokedAt && !row.revokedReason && (
+                <span className="text-muted-foreground">-</span>
+              )}
+            </div>
           );
         }
         return <span className="text-xs text-muted-foreground">-</span>;
@@ -149,7 +173,10 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
             variant="outline"
             size="sm"
             className="h-7 px-2 text-xs gap-1 text-destructive hover:text-destructive"
-            onClick={(e) => handleRevoke(e, row)}
+            onClick={() => {
+              setRevokeTarget(row);
+              setRevokeReason('');
+            }}
           >
             <Ban className="h-3.5 w-3.5" />
             撤销
@@ -192,6 +219,32 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
         pagination={{ page, limit, total, onPageChange: setPage }}
         emptyMessage="暂无用户会员记录"
       />
+
+      <FormDialog
+        open={!!revokeTarget}
+        onOpenChange={(open) => !open && setRevokeTarget(null)}
+        title="撤销会员资格"
+        description={
+          revokeTarget
+            ? `确认撤销用户「${revokeTarget.user?.name || revokeTarget.user?.username || `#${revokeTarget.userId}`}」的「${revokeTarget.planName}」全部剩余权益吗？将同步回收对应 RBAC 角色权限，并在前后台记录表中留痕（不影响已支付订单的财务状态）。`
+            : ''
+        }
+        submitText="确认撤销"
+        submitClassName="bg-destructive text-white hover:bg-destructive/90"
+        loading={revoking}
+        onSubmit={handleConfirmRevoke}
+      >
+        <div className="space-y-2 py-2">
+          <Label htmlFor="memberRevokeReason">撤销原因（选填，将展示给用户）</Label>
+          <Input
+            id="memberRevokeReason"
+            value={revokeReason}
+            onChange={(e) => setRevokeReason(e.target.value)}
+            placeholder="例如：违反社区规范 / 误操作回收（留空默认“管理员手动撤销”）"
+            maxLength={200}
+          />
+        </div>
+      </FormDialog>
     </div>
   );
 }

@@ -77,6 +77,12 @@ export const membershipApi = {
       return apiClient.post(`/membership/admin/members/${id}/revoke`, { reason });
     },
 
+    async revokeOrder(orderNo, reason = '') {
+      return apiClient.post(`/membership/admin/orders/${encodeURIComponent(orderNo)}/revoke`, {
+        reason,
+      });
+    },
+
     async refundOrder(orderNo, reason = '') {
       return apiClient.post(`/membership/admin/orders/${encodeURIComponent(orderNo)}/refund`, {
         reason,

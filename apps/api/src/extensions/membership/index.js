@@ -102,6 +102,20 @@ async function membershipPlugin(fastify) {
         };
       },
     });
+
+    fastify.notification.registerType('membership_revoked', {
+      category: 'system',
+      icon: 'crown',
+      tone: 'danger',
+      actorMode: 'system',
+      format(item) {
+        return {
+          text: item.message || '您的会员权益已被管理员撤销',
+          actionUrl: item.actionUrl || '/profile/membership?tab=orders',
+          actionLabel: '查看记录',
+        };
+      },
+    });
   }
 
   // 注册定时到期结算与孤儿 pending 订单清理任务

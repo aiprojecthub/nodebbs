@@ -27,6 +27,7 @@ export {
   refundMembershipOrder,
   adminGrantMembership,
   adminRevokeUserMembership,
+  adminRevokeGrantOrder,
   listUserMemberships,
   listMembershipOrders,
 } from './membershipOrderService.js';

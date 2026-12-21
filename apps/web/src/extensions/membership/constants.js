@@ -37,12 +37,14 @@ export const ORDER_STATUS_META = {
   fulfilled: { label: '已完成', variant: 'default' },
   cancelled: { label: '已取消', variant: 'secondary' },
   refunded: { label: '已退款', variant: 'secondary' },
+  revoked: { label: '已撤销', variant: 'destructive' },
 };
 
 export const ACTION_TYPE_LABELS = {
   purchase: '开通',
   renew: '续费',
   admin_grant: '后台授予',
+  admin_revoke: '后台撤销',
 };
 
 export const PLAN_COLOR_PRESETS = [

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { ReceiptText, Crown } from 'lucide-react';
 import { toast } from 'sonner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -18,9 +19,19 @@ import { generateIdemKey } from '@/lib/commerce';
  */
 export default function UserMembershipPage() {
   const { isAuthenticated, openLoginDialog, checkAuth } = useAuth();
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get('tab');
   const ledgerService = clientExtensionRegistry.getService('ledger');
   const paymentService = clientExtensionRegistry.getService('payment');
   const PaymentCheckoutDialog = paymentService?.CheckoutDialog;
+
+  const [activeTab, setActiveTab] = useState(() => (tabParam === 'orders' ? 'orders' : 'plans'));
+
+  useEffect(() => {
+    if (tabParam === 'orders' || tabParam === 'plans') {
+      setActiveTab(tabParam);
+    }
+  }, [tabParam]);
 
   const [plans, setPlans] = useState([]);
   const [plansLoading, setPlansLoading] = useState(true);
@@ -192,7 +203,11 @@ export default function UserMembershipPage() {
         onCancelPending={paymentService?.api?.cancelOrder ? handleCancelPending : null}
       />
 
-      <Tabs defaultValue="plans" className="space-y-4">
+      <Tabs
+        value={isAuthenticated ? activeTab : 'plans'}
+        onValueChange={setActiveTab}
+        className="space-y-4"
+      >
         <TabsList>
           <TabsTrigger value="plans" className="gap-1.5">
             <Crown className="h-4 w-4" />
@@ -201,7 +216,7 @@ export default function UserMembershipPage() {
           {isAuthenticated && (
             <TabsTrigger value="orders" className="gap-1.5">
               <ReceiptText className="h-4 w-4" />
-              开通记录
+              会员记录
             </TabsTrigger>
           )}
         </TabsList>

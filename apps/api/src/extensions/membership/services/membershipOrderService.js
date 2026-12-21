@@ -6,7 +6,7 @@ import {
   userMemberships,
   membershipOrders,
 } from '../schema.js';
-import { eq, and, or, ilike, lt, desc, sql, count } from 'drizzle-orm';
+import { eq, and, or, ilike, lt, desc, sql, count, inArray } from 'drizzle-orm';
 import { notificationService } from '../../../services/notificationService.js';
 import { normalizeDurationDays } from '../../../utils/duration.js';
 import { loadLedgerCurrencyMetaMap } from '../../../utils/commerce.js';
@@ -15,11 +15,20 @@ import {
   generateMembershipOrderNo,
   scopeMembershipIdempotencyKey,
   buildPlanSnapshot,
+  buildRevokePlanSnapshot,
+  isMembershipRecordActive,
+  checkGrantOrderRevokeEligibility,
+  getLatestPlanRevokeOrder,
   assertCanAcquirePlan,
   grantPlanDurationInTx,
-  recomputeUserPlanAfterRefund,
+  recomputeUserPlanFromOrders,
   syncUserPlanRole,
 } from './membershipStateService.js';
+
+function normalizeReason(reason, fallback = null) {
+  const trimmed = reason != null ? String(reason).trim().slice(0, 200) : '';
+  return trimmed || fallback;
+}
 
 function rethrowLedgerError(error) {
   const msg = error?.message || '';
@@ -467,10 +476,14 @@ export async function refundMembershipOrder(
 
     if (order.paymentChannel === 'admin_grant') {
       throw memberErr(
-        '后台手动授予记录不可执行退款，请前往「会员名单」执行撤销操作',
+        '后台手动授予记录不可执行退款，请直接对该记录执行「撤回」操作',
         400,
         'ADMIN_GRANT_NOT_REFUNDABLE'
       );
+    }
+
+    if (order.actionType === 'admin_revoke') {
+      throw memberErr('后台撤销记录不可执行退款', 400, 'ADMIN_REVOKE_NOT_REFUNDABLE');
     }
 
     if (forbidExternalPayment && order.paymentChannel === 'external_payment') {
@@ -523,10 +536,10 @@ export async function refundMembershipOrder(
         .where(eq(membershipPlans.id, order.planId))
         .limit(1);
       if (plan) {
-        await recomputeUserPlanAfterRefund(tx, fastify, {
+        await recomputeUserPlanFromOrders(tx, fastify, {
           userId: order.userId,
           plan,
-          excludeOrderId: order.id,
+          emptyStatus: 'expired',
           now,
           onAfterCommit: registerHook,
         });
@@ -594,7 +607,7 @@ export async function adminGrantMembership(
         metadata: {
           operatorUserId,
           durationDays: normalizedDays,
-          reason: reason ? String(reason).trim().slice(0, 200) : null,
+          reason: normalizeReason(reason, null),
         },
       })
       .returning();
@@ -615,17 +628,28 @@ export async function adminGrantMembership(
 }
 
 /**
- * 管理员撤销指定用户会员记录
+ * 管理员撤销指定用户会员记录（整卡撤销：清零该等级当前权益并写入一条后台撤销流水作为重放截断点）
  */
 export async function adminRevokeUserMembership(
   fastify,
   { operatorUserId, userMembershipId, reason = null }
 ) {
-  const safeReason = reason ? String(reason).trim().slice(0, 200) : '管理员手动撤销';
+  const safeReason = normalizeReason(reason, '管理员手动撤销');
   const afterCommit = [];
 
   const result = await db.transaction(async (tx) => {
     const now = new Date();
+    // 先无锁获取 userId，再按统一锁序获取 advisory lock -> user_memberships 行锁，避免与授予/撤回并发 AB-BA 死锁
+    const [target] = await tx
+      .select({ userId: userMemberships.userId })
+      .from(userMemberships)
+      .where(eq(userMemberships.id, userMembershipId))
+      .limit(1);
+
+    if (!target) throw memberErr('会员记录不存在', 404, 'RECORD_NOT_FOUND');
+
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${target.userId}`}))`);
+
     const [row] = await tx
       .select({ record: userMemberships, plan: membershipPlans })
       .from(userMemberships)
@@ -638,8 +662,9 @@ export async function adminRevokeUserMembership(
     if (row.record.status === 'revoked') {
       throw memberErr('该会员记录已被撤销', 400, 'ALREADY_REVOKED');
     }
-
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${row.record.userId}`}))`);
+    if (!isMembershipRecordActive(row.record, now)) {
+      throw memberErr('该会员记录已过期，无需撤销', 400, 'MEMBERSHIP_NOT_ACTIVE');
+    }
 
     const [updated] = await tx
       .update(userMemberships)
@@ -658,8 +683,37 @@ export async function adminRevokeUserMembership(
       onAfterCommit: (fn) => afterCommit.push(fn),
     });
 
+    const orderNo = generateMembershipOrderNo();
+    const snapshot = buildRevokePlanSnapshot(row.plan, row.record, now);
+    const [revokeOrder] = await tx
+      .insert(membershipOrders)
+      .values({
+        orderNo,
+        userId: row.record.userId,
+        planId: row.plan.id,
+        skuId: null,
+        planSnapshot: snapshot,
+        actionType: 'admin_revoke',
+        paymentChannel: 'admin_revoke',
+        settledCurrency: 'FREE',
+        settledAmount: 0,
+        status: 'revoked',
+        userMembershipId: updated.id,
+        fulfilledAt: now,
+        metadata: {
+          operatorUserId,
+          reason: safeReason,
+          previousStatus: row.record.status,
+          previousExpiresAt: row.record.expiresAt
+            ? new Date(row.record.expiresAt).toISOString()
+            : null,
+        },
+      })
+      .returning();
+
     return {
       record: updated,
+      order: revokeOrder,
       previousStatus: row.record.status,
       planName: row.plan.name,
       reason: safeReason,
@@ -671,14 +725,137 @@ export async function adminRevokeUserMembership(
   await notificationService
     .send({
       userId: result.record.userId,
-      type: 'membership_expired',
-      actionUrl: '/profile/membership',
+      type: 'membership_revoked',
+      actionUrl: '/profile/membership?tab=orders',
       message: `您的「${result.planName}」已被管理员撤销（原因：${result.reason}）`,
-      metadata: { planName: result.planName, reason: result.reason },
+      metadata: {
+        planName: result.planName,
+        reason: result.reason,
+        scope: 'membership',
+        orderNo: result.order?.orderNo || null,
+      },
     })
     .catch(() => {});
 
   return { message: '已撤销该会员记录', ...result };
+}
+
+/**
+ * 管理员单笔撤回后台手动授予订单（标记原授予单为 revoked，并按时间线重放重算剩余有效期）
+ */
+export async function adminRevokeGrantOrder(
+  fastify,
+  { operatorUserId, orderNo, reason = null }
+) {
+  const safeReason = normalizeReason(reason, '管理员撤回后台授予');
+  const afterCommit = [];
+
+  const result = await db.transaction(async (tx) => {
+    const now = new Date();
+    const [order] = await tx
+      .select()
+      .from(membershipOrders)
+      .where(eq(membershipOrders.orderNo, orderNo))
+      .for('update')
+      .limit(1);
+
+    if (!order) throw memberErr(`会员订单 ${orderNo} 不存在`, 404, 'ORDER_NOT_FOUND');
+    if (order.paymentChannel === 'admin_grant' && order.status === 'revoked') {
+      return { order, alreadyRevoked: true };
+    }
+    if (!order.userId) {
+      throw memberErr('关联用户已不存在，无法撤回该授予记录', 400, 'USER_NOT_FOUND');
+    }
+
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${order.userId}`}))`);
+
+    const [[membership], [plan], latestRevoke] = await Promise.all([
+      tx
+        .select()
+        .from(userMemberships)
+        .where(and(eq(userMemberships.userId, order.userId), eq(userMemberships.planId, order.planId)))
+        .limit(1),
+      tx.select().from(membershipPlans).where(eq(membershipPlans.id, order.planId)).limit(1),
+      getLatestPlanRevokeOrder(tx, order.userId, order.planId),
+    ]);
+
+    if (!plan) throw memberErr('关联会员等级不存在', 404, 'PLAN_NOT_FOUND');
+
+    const eligibility = checkGrantOrderRevokeEligibility(order, membership, latestRevoke, now);
+    if (!eligibility.eligible) {
+      throw memberErr(eligibility.message, eligibility.statusCode, eligibility.code);
+    }
+
+    const [updatedOrder] = await tx
+      .update(membershipOrders)
+      .set({
+        status: 'revoked',
+        metadata: {
+          ...(order.metadata || {}),
+          revokeReason: safeReason,
+          revokedBy: operatorUserId,
+          revokedAt: now.toISOString(),
+        },
+      })
+      .where(eq(membershipOrders.id, order.id))
+      .returning();
+
+    const recomputed = await recomputeUserPlanFromOrders(tx, fastify, {
+      userId: order.userId,
+      plan,
+      emptyStatus: 'revoked',
+      revokeMeta: { reason: safeReason, operatorUserId },
+      now,
+      onAfterCommit: (fn) => afterCommit.push(fn),
+    });
+
+    const durationDays =
+      order.planSnapshot?.durationDays !== undefined
+        ? order.planSnapshot.durationDays
+        : (order.metadata?.durationDays ?? null);
+
+    return {
+      order: updatedOrder,
+      record: recomputed?.record || null,
+      stillActive: Boolean(recomputed?.stillActive),
+      expiresAt: recomputed?.expiresAt || null,
+      planName: plan.name,
+      durationDays,
+      reason: safeReason,
+      alreadyRevoked: false,
+    };
+  });
+
+  for (const fn of afterCommit) fn();
+
+  if (result.alreadyRevoked) {
+    return { message: '该授予记录已撤回', ...result };
+  }
+
+  const durationText = result.durationDays ? `${result.durationDays} 天` : '终身有效';
+  const outcomeText = result.stillActive ? '当前有效期已同步更新' : '该等级会员已失效';
+
+  await notificationService
+    .send({
+      userId: result.order.userId,
+      type: 'membership_revoked',
+      actionUrl: '/profile/membership?tab=orders',
+      message: `管理员撤回了一笔「${result.planName}」后台授予（${durationText}），原因：${result.reason}，${outcomeText}`,
+      metadata: {
+        planName: result.planName,
+        durationDays: result.durationDays,
+        reason: result.reason,
+        scope: 'order',
+        orderNo: result.order.orderNo,
+        stillActive: result.stillActive,
+      },
+    })
+    .catch(() => {});
+
+  return {
+    message: result.stillActive ? '已撤回该笔授予并重算有效期' : '已撤回该笔授予并回收会员权限',
+    ...result,
+  };
 }
 
 /**
@@ -750,6 +927,7 @@ export async function listMembershipOrders({
   keyword = null,
   page = 1,
   limit = 20,
+  includeCanRevoke = false,
   fastify = null,
 } = {}) {
   const offset = (page - 1) * limit;
@@ -790,12 +968,78 @@ export async function listMembershipOrders({
     .map((r) => r.order.settledCurrency);
   const currencyMap = await loadLedgerCurrencyMetaMap(fastify?.ledger, ledgerCodes);
 
+  // 管理端批量计算后台授予单是否处于可撤回状态
+  const membershipMap = new Map();
+  const latestRevokeMap = new Map();
+  const now = new Date();
+  if (includeCanRevoke) {
+    const grantCandidates = rows.filter(
+      (r) => r.order.paymentChannel === 'admin_grant' && r.order.status === 'fulfilled' && r.order.userId
+    );
+    if (grantCandidates.length > 0) {
+      const candidateUserIds = [...new Set(grantCandidates.map((r) => r.order.userId))];
+      const candidatePlanIds = [...new Set(grantCandidates.map((r) => r.order.planId))];
+      const [membershipRows, revokeRows] = await Promise.all([
+        db
+          .select()
+          .from(userMemberships)
+          .where(
+            and(
+              inArray(userMemberships.userId, candidateUserIds),
+              inArray(userMemberships.planId, candidatePlanIds)
+            )
+          ),
+        db
+          .select({
+            id: membershipOrders.id,
+            userId: membershipOrders.userId,
+            planId: membershipOrders.planId,
+            fulfilledAt: membershipOrders.fulfilledAt,
+            createdAt: membershipOrders.createdAt,
+          })
+          .from(membershipOrders)
+          .where(
+            and(
+              inArray(membershipOrders.userId, candidateUserIds),
+              inArray(membershipOrders.planId, candidatePlanIds),
+              eq(membershipOrders.actionType, 'admin_revoke')
+            )
+          )
+          .orderBy(
+            desc(sql`COALESCE(${membershipOrders.fulfilledAt}, ${membershipOrders.createdAt})`),
+            desc(membershipOrders.id)
+          ),
+      ]);
+
+      for (const m of membershipRows) {
+        membershipMap.set(`${m.userId}:${m.planId}`, m);
+      }
+      for (const rev of revokeRows) {
+        const key = `${rev.userId}:${rev.planId}`;
+        if (!latestRevokeMap.has(key)) {
+          latestRevokeMap.set(key, rev);
+        }
+      }
+    }
+  }
+
   return {
     items: rows.map((r) => {
       const curr =
         r.order.paymentChannel === 'ledger' ? currencyMap.get(r.order.settledCurrency) : null;
+      const pairKey = r.order.userId ? `${r.order.userId}:${r.order.planId}` : null;
+      const canRevoke =
+        includeCanRevoke && pairKey
+          ? checkGrantOrderRevokeEligibility(
+              r.order,
+              membershipMap.get(pairKey) || null,
+              latestRevokeMap.get(pairKey) || null,
+              now
+            ).eligible
+          : false;
       return {
         ...r.order,
+        ...(includeCanRevoke ? { canRevoke } : {}),
         currencyName: curr?.name || r.order.settledCurrency,
         currencySymbol: curr?.symbol || '',
         currencyPrecision: curr?.precision ?? 0,

@@ -151,16 +151,16 @@ export const membershipOrders = pgTable(
       .references(() => membershipPlans.id, { onDelete: 'restrict' }),
     skuId: integer('sku_id').references(() => membershipSkus.id, { onDelete: 'set null' }),
     planSnapshot: jsonb('plan_snapshot').notNull(),
-    // purchase(首开) | renew(续费) | admin_grant(后台授予)
+    // purchase(首开) | renew(续费) | admin_grant(后台授予) | admin_revoke(后台撤销)
     actionType: varchar('action_type', { length: 20 }).notNull().default('purchase'),
-    // ledger | external_payment | admin_grant
+    // ledger | external_payment | admin_grant | admin_revoke
     paymentChannel: varchar('payment_channel', { length: 30 }).notNull().default('ledger'),
     settledCurrency: varchar('settled_currency', { length: 20 }).notNull().default('credits'),
     settledAmount: bigint('settled_amount', { mode: 'number' }).notNull().default(0),
     paymentOrderNo: varchar('payment_order_no', { length: 64 }),
     ledgerTransactionId: integer('ledger_transaction_id'),
     idempotencyKey: varchar('idempotency_key', { length: 128 }),
-    // pending | fulfilled | cancelled | refunded
+    // pending | fulfilled | cancelled | refunded | revoked
     status: varchar('status', { length: 24 }).notNull().default('fulfilled'),
     userMembershipId: integer('user_membership_id').references(() => userMemberships.id, {
       onDelete: 'set null',

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { RotateCcw, XCircle } from 'lucide-react';
+import { RotateCcw, XCircle, Ban } from 'lucide-react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/common/DataTable';
 import {
@@ -26,11 +26,13 @@ import {
   buildAdminLedgerTxHref,
   buildAdminPaymentOrderHref,
 } from '@/lib/commerce';
+import { cn } from '@/lib/utils';
 
 const PAYMENT_CHANNEL_LABELS = {
   ledger: '站内货币',
   external_payment: '在线支付',
   admin_grant: '后台授予',
+  admin_revoke: '后台撤销',
 };
 
 const MEMBERSHIP_STATUS_OPTIONS = [
@@ -39,6 +41,7 @@ const MEMBERSHIP_STATUS_OPTIONS = [
   { value: 'pending', label: '待支付' },
   { value: 'cancelled', label: '已取消' },
   { value: 'refunded', label: '已退款' },
+  { value: 'revoked', label: '已撤销' },
 ];
 
 const MEMBERSHIP_CHANNEL_OPTIONS = [
@@ -46,7 +49,26 @@ const MEMBERSHIP_CHANNEL_OPTIONS = [
   { value: 'ledger', label: PAYMENT_CHANNEL_LABELS.ledger },
   { value: 'external_payment', label: PAYMENT_CHANNEL_LABELS.external_payment },
   { value: 'admin_grant', label: PAYMENT_CHANNEL_LABELS.admin_grant },
+  { value: 'admin_revoke', label: PAYMENT_CHANNEL_LABELS.admin_revoke },
 ];
+
+function getOrderReasonNote(row) {
+  const meta = row?.metadata;
+  if (!meta) return null;
+  if (row.actionType === 'admin_revoke' && meta.reason) {
+    return { label: '撤销原因', text: meta.reason, isDestructive: true };
+  }
+  if (row.status === 'revoked' && meta.revokeReason) {
+    return { label: '撤回原因', text: meta.revokeReason, isDestructive: true };
+  }
+  if (row.status === 'refunded' && meta.refundReason) {
+    return { label: '退款原因', text: meta.refundReason, isDestructive: false };
+  }
+  if (row.actionType === 'admin_grant' && meta.reason) {
+    return { label: '授予原因', text: meta.reason, isDestructive: false };
+  }
+  return null;
+}
 
 /**
  * 会员订单列表组件（管理后台与个人中心会员页共用，消除两处内联重复）
@@ -81,6 +103,9 @@ export function MembershipOrdersTable({
   const [refundTarget, setRefundTarget] = useState(null);
   const [refundReason, setRefundReason] = useState('');
   const [refunding, setRefunding] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revoking, setRevoking] = useState(false);
 
   const limit = isAdmin ? 20 : 10;
 
@@ -178,6 +203,27 @@ export function MembershipOrdersTable({
     }
   };
 
+  const handleConfirmRevoke = async () => {
+    if (!revokeTarget) return;
+    setRevoking(true);
+    try {
+      const res = await membershipApi.admin.revokeOrder(revokeTarget.orderNo, revokeReason.trim());
+      if (res?.alreadyRevoked) {
+        toast.info('该授予记录已撤回');
+      } else {
+        toast.success(res?.message || '已撤回该笔后台授予');
+      }
+      setRevokeTarget(null);
+      setRevokeReason('');
+      await fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
+      onOrderChanged?.();
+    } catch (error) {
+      toast.error(error.message || '撤回失败');
+    } finally {
+      setRevoking(false);
+    }
+  };
+
   const columns = [
     {
       key: 'orderNo',
@@ -230,20 +276,37 @@ export function MembershipOrdersTable({
     {
       key: 'planSnapshot',
       label: '套餐',
-      render: (snap) => (
-        <div className="text-sm">
-          <div className="font-medium">{snap?.planName || '-'}</div>
-          <div className="text-xs text-muted-foreground">
-            {snap?.skuName || (snap?.durationDays ? `${snap.durationDays} 天` : '终身')}
+      render: (snap, row) => {
+        const note = getOrderReasonNote(row);
+        return (
+          <div className="text-sm space-y-0.5">
+            <div className="font-medium">{snap?.planName || '-'}</div>
+            <div className="text-xs text-muted-foreground">
+              {snap?.skuName || (snap?.durationDays ? `${snap.durationDays} 天` : '终身')}
+            </div>
+            {note && (
+              <div
+                className={cn(
+                  'max-w-[240px] truncate text-[11px]',
+                  note.isDestructive ? 'text-destructive/90' : 'text-muted-foreground'
+                )}
+                title={`${note.label}：${note.text}`}
+              >
+                {note.label}：{note.text}
+              </div>
+            )}
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'actionType',
       label: '类型',
       render: (val) => (
-        <Badge variant="outline" className="text-xs">
+        <Badge
+          variant={val === 'admin_revoke' ? 'destructive' : 'outline'}
+          className="text-xs"
+        >
           {ACTION_TYPE_LABELS[val] || val}
         </Badge>
       ),
@@ -255,7 +318,9 @@ export function MembershipOrdersTable({
         const channelText = PAYMENT_CHANNEL_LABELS[row.paymentChannel] || row.paymentChannel;
         return (
           <div className="space-y-0.5">
-            {row.paymentChannel === 'admin_grant' || row.settledCurrency === 'FREE' ? (
+            {row.actionType === 'admin_revoke' ? (
+              <div className="text-xs text-destructive">后台手动撤销</div>
+            ) : row.paymentChannel === 'admin_grant' || row.settledCurrency === 'FREE' ? (
               <div className="text-xs text-muted-foreground">后台免费授予</div>
             ) : row.settledCurrency === 'CNY' ? (
               <div className="text-sm font-medium tabular-nums">¥{formatFen(val)}</div>
@@ -308,7 +373,28 @@ export function MembershipOrdersTable({
           return null;
         }
 
-        const canRefund = row.status === 'fulfilled' && row.paymentChannel !== 'admin_grant';
+        const canRefund =
+          row.status === 'fulfilled' &&
+          row.paymentChannel !== 'admin_grant' &&
+          row.paymentChannel !== 'admin_revoke';
+        const canRevoke = Boolean(row.canRevoke);
+
+        if (canRevoke) {
+          return (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs gap-1 text-destructive hover:text-destructive"
+              onClick={() => {
+                setRevokeTarget(row);
+                setRevokeReason('');
+              }}
+            >
+              <Ban className="h-3.5 w-3.5" />
+              撤回
+            </Button>
+          );
+        }
 
         if (!canRefund) return null;
 
@@ -374,49 +460,77 @@ export function MembershipOrdersTable({
           total,
           onPageChange: setPage,
         }}
-        emptyMessage="暂无会员订单记录"
+        emptyMessage={isAdmin ? '暂无会员订单记录' : '暂无会员记录'}
       />
 
       {isAdmin && (
-        <FormDialog
-          open={!!refundTarget}
-          onOpenChange={(open) => !open && setRefundTarget(null)}
-          title={isExternalRefund ? '会员订单原路退款' : '会员订单退款'}
-          description={
-            refundTarget
-              ? isExternalRefund
-                ? `确认对订单 ${refundTarget.orderNo}（${refundTarget.planSnapshot?.planName || ''}）向原支付渠道全额退回 ¥${formatFen(refundTarget.settledAmount)} 吗？退款完成后将自动回退会员时长与 RBAC 角色。`
-                : `确认对订单 ${refundTarget.orderNo}（${refundTarget.planSnapshot?.planName || ''}）执行退款吗？将冲正站内资金流水并自动回退会员时长与 RBAC 角色。`
-              : ''
-          }
-          submitText={isExternalRefund ? '确认原路退款' : '确认退款'}
-          loading={refunding}
-          onSubmit={handleConfirmRefund}
-        >
-          <div className="space-y-4 py-2">
-            {isExternalRefund && (
-              <ExternalRefundNotice
-                paymentOrderNo={refundTarget?.paymentOrderNo}
-                paymentHref={
-                  paymentEnabled && refundTarget?.paymentOrderNo
-                    ? buildAdminPaymentOrderHref({ keyword: refundTarget.paymentOrderNo })
-                    : null
-                }
-                description="外部支付退款将调用微信/支付宝原路全额退回（不支持部分退款）。微信渠道可能异步到账，完成后自动更新本单状态并回退会员权益。"
-              />
-            )}
-            <div className="space-y-2">
-              <Label htmlFor="memberRefundReason">退款原因</Label>
+        <>
+          <FormDialog
+            open={!!refundTarget}
+            onOpenChange={(open) => !open && setRefundTarget(null)}
+            title={isExternalRefund ? '会员订单原路退款' : '会员订单退款'}
+            description={
+              refundTarget
+                ? isExternalRefund
+                  ? `确认对订单 ${refundTarget.orderNo}（${refundTarget.planSnapshot?.planName || ''}）向原支付渠道全额退回 ¥${formatFen(refundTarget.settledAmount)} 吗？退款完成后将自动回退会员时长与 RBAC 角色。`
+                  : `确认对订单 ${refundTarget.orderNo}（${refundTarget.planSnapshot?.planName || ''}）执行退款吗？将冲正站内资金流水并自动回退会员时长与 RBAC 角色。`
+                : ''
+            }
+            submitText={isExternalRefund ? '确认原路退款' : '确认退款'}
+            loading={refunding}
+            onSubmit={handleConfirmRefund}
+          >
+            <div className="space-y-4 py-2">
+              {isExternalRefund && (
+                <ExternalRefundNotice
+                  paymentOrderNo={refundTarget?.paymentOrderNo}
+                  paymentHref={
+                    paymentEnabled && refundTarget?.paymentOrderNo
+                      ? buildAdminPaymentOrderHref({ keyword: refundTarget.paymentOrderNo })
+                      : null
+                  }
+                  description="外部支付退款将调用微信/支付宝原路全额退回（不支持部分退款）。微信渠道可能异步到账，完成后自动更新本单状态并回退会员权益。"
+                />
+              )}
+              <div className="space-y-2">
+                <Label htmlFor="memberRefundReason">退款原因</Label>
+                <Input
+                  id="memberRefundReason"
+                  value={refundReason}
+                  onChange={(e) => setRefundReason(e.target.value)}
+                  placeholder="例如：用户申请退回"
+                  maxLength={200}
+                />
+              </div>
+            </div>
+          </FormDialog>
+
+          <FormDialog
+            open={!!revokeTarget}
+            onOpenChange={(open) => !open && setRevokeTarget(null)}
+            title="撤回后台授予记录"
+            description={
+              revokeTarget
+                ? `确认撤回授予单 ${revokeTarget.orderNo}（${revokeTarget.planSnapshot?.planName || ''} · ${revokeTarget.planSnapshot?.skuName || ''}）吗？系统将基于该用户剩余有效订单自动重算有效期与 RBAC 角色（不会误伤用户自购时长）。`
+                : ''
+            }
+            submitText="确认撤回"
+            submitClassName="bg-destructive text-white hover:bg-destructive/90"
+            loading={revoking}
+            onSubmit={handleConfirmRevoke}
+          >
+            <div className="space-y-2 py-2">
+              <Label htmlFor="memberOrderRevokeReason">撤回原因（选填，将展示给用户）</Label>
               <Input
-                id="memberRefundReason"
-                value={refundReason}
-                onChange={(e) => setRefundReason(e.target.value)}
-                placeholder="例如：用户申请退回"
+                id="memberOrderRevokeReason"
+                value={revokeReason}
+                onChange={(e) => setRevokeReason(e.target.value)}
+                placeholder="例如：误授予回收（留空默认“管理员撤回后台授予”）"
                 maxLength={200}
               />
             </div>
-          </div>
-        </FormDialog>
+          </FormDialog>
+        </>
       )}
     </div>
   );

@@ -11,6 +11,7 @@ import {
   refundMembershipOrder,
   adminGrantMembership,
   adminRevokeUserMembership,
+  adminRevokeGrantOrder,
   listUserMemberships,
   listMembershipOrders,
 } from '../services/membershipService.js';
@@ -196,9 +197,12 @@ export default async function membershipRoutes(fastify) {
           limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
           status: {
             type: 'string',
-            enum: ['pending', 'fulfilled', 'cancelled', 'refunded'],
+            enum: ['pending', 'fulfilled', 'cancelled', 'refunded', 'revoked'],
           },
-          paymentChannel: { type: 'string', enum: ['ledger', 'external_payment', 'admin_grant'] },
+          paymentChannel: {
+            type: 'string',
+            enum: ['ledger', 'external_payment', 'admin_grant', 'admin_revoke'],
+          },
           keyword: { type: 'string', maxLength: 128 },
           scope: { type: 'string', enum: ['mine', 'all'], default: 'mine' },
           userId: { type: 'integer' },
@@ -225,6 +229,7 @@ export default async function membershipRoutes(fastify) {
       keyword,
       page,
       limit,
+      includeCanRevoke: isAllScope,
       fastify,
     });
   });
@@ -468,8 +473,54 @@ export default async function membershipRoutes(fastify) {
       previousStatus: result.previousStatus,
       newStatus: 'revoked',
       reason: result.reason,
-      metadata: { userMembershipId: result.record.id, planId: result.record.planId },
+      metadata: {
+        scope: 'membership',
+        userMembershipId: result.record.id,
+        planId: result.record.planId,
+        orderNo: result.order?.orderNo || null,
+      },
     });
+    return result;
+  });
+
+  fastify.post('/admin/orders/:orderNo/revoke', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['membership', 'admin'],
+      description: '管理员单笔撤回后台手动授予订单（自动重算会员有效期与 RBAC 角色）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['orderNo'],
+        properties: { orderNo: { type: 'string' } },
+      },
+      body: {
+        type: 'object',
+        properties: { reason: { type: 'string', maxLength: 200 } },
+      },
+    },
+  }, async (request) => {
+    const result = await adminRevokeGrantOrder(fastify, {
+      operatorUserId: request.user.id,
+      orderNo: request.params.orderNo,
+      reason: request.body?.reason,
+    });
+    if (!result.alreadyRevoked && result.order?.userId) {
+      recordOplog(fastify, request, {
+        action: OPLOG_ACTIONS.MEMBERSHIP_REVOKE,
+        targetType: OPLOG_TARGET_TYPES.USER,
+        targetId: result.order.userId,
+        previousStatus: 'fulfilled',
+        newStatus: 'revoked',
+        reason: result.reason,
+        metadata: {
+          scope: 'order',
+          orderNo: result.order.orderNo,
+          planId: result.order.planId,
+          stillActive: result.stillActive,
+        },
+      });
+    }
     return result;
   });
 

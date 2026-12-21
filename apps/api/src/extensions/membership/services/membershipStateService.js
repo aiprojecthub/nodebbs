@@ -1,7 +1,7 @@
 import db from '../../../db/index.js';
 import { userRoles } from '../../../db/rbac-schema.js';
 import { membershipPlans, userMemberships, membershipOrders } from '../schema.js';
-import { eq, ne, and, or, desc, gt, isNull, isNotNull, sql } from 'drizzle-orm';
+import { eq, and, or, desc, gt, isNull, isNotNull, sql } from 'drizzle-orm';
 import { computeStackedExpiry, recomputeExpiryFromGrants } from '../../../utils/duration.js';
 import { generateOrderNo, scopeIdempotencyKey } from '../../../utils/commerce.js';
 
@@ -64,6 +64,123 @@ export function buildPlanSnapshot(plan, sku = null, durationDaysOverride = undef
     billingCycle: sku?.billingCycle || (durationDays ? 'custom' : 'lifetime'),
     durationDays,
   };
+}
+
+/**
+ * 构建管理员整卡撤销记录的不可变快照
+ */
+export function buildRevokePlanSnapshot(plan, record, now = new Date()) {
+  let skuName = '撤销全部权益';
+  if (record?.status === 'active') {
+    if (record.expiresAt === null) {
+      skuName = '撤销全部权益（原为终身）';
+    } else {
+      const remainingMs = new Date(record.expiresAt).getTime() - now.getTime();
+      if (remainingMs > 0) {
+        const remainingDays = Math.max(1, Math.ceil(remainingMs / (SECONDS_PER_DAY * 1000)));
+        skuName = `撤销全部权益（原余 ${remainingDays} 天）`;
+      }
+    }
+  }
+  return {
+    planId: plan.id,
+    planSlug: plan.slug,
+    planName: plan.name,
+    tierLevel: plan.tierLevel,
+    color: plan.color || null,
+    skuId: null,
+    skuName,
+    billingCycle: 'revoke',
+    durationDays: null,
+  };
+}
+
+/**
+ * 判断一条订单是否晚于最近一次整卡撤销截断点（同毫秒以主键 id 兜底排序）
+ */
+export function isOrderAfterRevokeBarrier(order, latestRevoke) {
+  if (!latestRevoke) return true;
+  const orderTs = new Date(order.fulfilledAt || order.createdAt).getTime();
+  const revokeTs = new Date(latestRevoke.fulfilledAt || latestRevoke.createdAt).getTime();
+  if (orderTs !== revokeTs) return orderTs > revokeTs;
+  return Number(order.id) > Number(latestRevoke.id);
+}
+
+/**
+ * 统一校验单笔 admin_grant 订单当前是否允许撤回（供列表 canRevoke 与撤回接口共用，消除双写漂移）
+ */
+export function checkGrantOrderRevokeEligibility(order, membership, latestRevoke, now = new Date()) {
+  if (!order || order.paymentChannel !== 'admin_grant') {
+    return {
+      eligible: false,
+      statusCode: 400,
+      code: 'NOT_ADMIN_GRANT_ORDER',
+      message: '仅后台手动授予的记录支持撤回，付费订单请使用退款功能',
+    };
+  }
+  if (order.status !== 'fulfilled') {
+    return {
+      eligible: false,
+      statusCode: 409,
+      code: 'INVALID_ORDER_STATUS',
+      message: `订单当前状态为 ${order.status}，无法撤回`,
+    };
+  }
+  if (!isMembershipRecordActive(membership, now)) {
+    return {
+      eligible: false,
+      statusCode: 400,
+      code: 'MEMBERSHIP_NOT_ACTIVE',
+      message: '该用户该等级会员当前未生效，无需撤回此授予记录',
+    };
+  }
+  if (!isOrderAfterRevokeBarrier(order, latestRevoke)) {
+    return {
+      eligible: false,
+      statusCode: 400,
+      code: 'ORDER_SUPERSEDED_BY_REVOKE',
+      message: '该授予记录已被后续整卡撤销覆盖，无法重复撤回',
+    };
+  }
+  if (membership.startsAt) {
+    const orderTs = new Date(order.fulfilledAt || order.createdAt).getTime();
+    const startsTs = new Date(membership.startsAt).getTime();
+    if (orderTs < startsTs) {
+      return {
+        eligible: false,
+        statusCode: 400,
+        code: 'ORDER_OUTSIDE_ACTIVE_PERIOD',
+        message: '该授予记录属于已过期周期，不再计入当前有效期，无需撤回',
+      };
+    }
+  }
+  return { eligible: true };
+}
+
+/**
+ * 查询某用户某等级最近一次管理员整卡撤销记录（COALESCE 避免 PG DESC NULLS FIRST 错序）
+ */
+export async function getLatestPlanRevokeOrder(tx, userId, planId) {
+  const [latest] = await tx
+    .select({
+      id: membershipOrders.id,
+      fulfilledAt: membershipOrders.fulfilledAt,
+      createdAt: membershipOrders.createdAt,
+    })
+    .from(membershipOrders)
+    .where(
+      and(
+        eq(membershipOrders.userId, userId),
+        eq(membershipOrders.planId, planId),
+        eq(membershipOrders.actionType, 'admin_revoke')
+      )
+    )
+    .orderBy(
+      desc(sql`COALESCE(${membershipOrders.fulfilledAt}, ${membershipOrders.createdAt})`),
+      desc(membershipOrders.id)
+    )
+    .limit(1);
+  return latest || null;
 }
 
 /**
@@ -199,12 +316,20 @@ export async function grantPlanDurationInTx(
 }
 
 /**
- * 退款后基于该等级剩余有效订单按时间正序重放重算到期时间（复用 utils/duration.js，彻底消除多单扣减偏差）
+ * 基于该等级当前生效周期与最近一次整卡撤销之后的剩余有效订单按时间正序重放，精确重算到期时间与 RBAC 角色
+ * 供「退款」与「单笔撤回后台授予」共用（调用前需已将目标订单状态改离 fulfilled）
  */
-export async function recomputeUserPlanAfterRefund(
+export async function recomputeUserPlanFromOrders(
   tx,
   fastify,
-  { userId, plan, excludeOrderId, now = new Date(), onAfterCommit = null }
+  {
+    userId,
+    plan,
+    emptyStatus = 'expired',
+    revokeMeta = null,
+    now = new Date(),
+    onAfterCommit = null,
+  }
 ) {
   const [record] = await tx
     .select()
@@ -216,8 +341,12 @@ export async function recomputeUserPlanAfterRefund(
     return null;
   }
 
-  const remainingOrders = await tx
+  const latestRevoke = await getLatestPlanRevokeOrder(tx, userId, plan.id);
+  const startsTs = record.startsAt ? new Date(record.startsAt).getTime() : null;
+
+  const candidateOrders = await tx
     .select({
+      id: membershipOrders.id,
       fulfilledAt: membershipOrders.fulfilledAt,
       createdAt: membershipOrders.createdAt,
       planSnapshot: membershipOrders.planSnapshot,
@@ -228,10 +357,19 @@ export async function recomputeUserPlanAfterRefund(
       and(
         eq(membershipOrders.userId, userId),
         eq(membershipOrders.planId, plan.id),
-        eq(membershipOrders.status, 'fulfilled'),
-        ne(membershipOrders.id, excludeOrderId)
+        eq(membershipOrders.status, 'fulfilled')
       )
     );
+
+  // 同时按整卡撤销截断点与当前生效周期 startsAt 过滤，兼顾新流水与存量历史撤销记录防复活
+  const remainingOrders = candidateOrders.filter((o) => {
+    if (!isOrderAfterRevokeBarrier(o, latestRevoke)) return false;
+    if (startsTs !== null) {
+      const orderTs = new Date(o.fulfilledAt || o.createdAt).getTime();
+      if (orderTs < startsTs) return false;
+    }
+    return true;
+  });
 
   const grants = remainingOrders.map((o) => ({
     grantedAt: o.fulfilledAt || o.createdAt,
@@ -246,21 +384,29 @@ export async function recomputeUserPlanAfterRefund(
     recomputed.hasAny &&
     (recomputed.isPermanent || (recomputed.expiresAt && recomputed.expiresAt.getTime() > now.getTime()));
 
-  const nextStatus = stillActive ? 'active' : 'expired';
+  const nextStatus = stillActive ? 'active' : emptyStatus;
   const nextExpiresAt = stillActive
     ? recomputed.isPermanent
       ? null
       : recomputed.expiresAt
     : (recomputed.expiresAt || now);
 
+  const updateFields = {
+    status: nextStatus,
+    expiresAt: nextExpiresAt,
+    expiringNotifiedAt: null,
+    updatedAt: now,
+  };
+
+  if (!stillActive && nextStatus === 'revoked') {
+    updateFields.revokedReason = revokeMeta?.reason || '管理员撤回后台授予';
+    updateFields.revokedBy = revokeMeta?.operatorUserId || null;
+    updateFields.revokedAt = now;
+  }
+
   const [updated] = await tx
     .update(userMemberships)
-    .set({
-      status: nextStatus,
-      expiresAt: nextExpiresAt,
-      expiringNotifiedAt: null,
-      updatedAt: now,
-    })
+    .set(updateFields)
     .where(eq(userMemberships.id, record.id))
     .returning();
 
@@ -270,7 +416,11 @@ export async function recomputeUserPlanAfterRefund(
     onAfterCommit,
   });
 
-  return updated;
+  return {
+    record: updated,
+    stillActive,
+    expiresAt: nextExpiresAt,
+  };
 }
 
 /**
