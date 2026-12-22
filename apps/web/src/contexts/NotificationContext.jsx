@@ -34,6 +34,7 @@ export function NotificationProvider({ children }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const lastFetchTimeRef = useRef(0);
   const inFlightRef = useRef(false);
+  const prevUserIdRef = useRef(currentUserId);
   const activeUserIdRef = useRef(currentUserId);
   const reqSeqRef = useRef(0);
   const listenersRef = useRef(new Set());
@@ -120,8 +121,12 @@ export function NotificationProvider({ children }) {
     [refreshUnreadCount]
   );
 
-  // 账号登出或切换时立即失效在途请求并复位未读状态
+  // 仅在账号真正登出或切换时失效在途请求并复位未读状态（避免 StrictMode 模拟重挂载误清去重状态）
   useEffect(() => {
+    if (prevUserIdRef.current === currentUserId) {
+      return;
+    }
+    prevUserIdRef.current = currentUserId;
     reqSeqRef.current += 1;
     inFlightRef.current = false;
     lastFetchTimeRef.current = 0;

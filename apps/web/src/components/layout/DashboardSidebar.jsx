@@ -34,10 +34,13 @@ import {
 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import { cn } from '@/lib/utils';
+import { useAuth } from '@/contexts/AuthContext';
 import { usePermission } from '@/hooks/usePermission';
 import { extensionRegistry } from '@/extensions';
-import { moderationApi } from '@/lib/api';
-import { REPORTS_UPDATED_EVENT } from '@/hooks/dashboard/useReportManagement';
+import {
+  REPORTS_UPDATED_EVENT,
+  fetchReportCaseStat,
+} from '@/hooks/dashboard/useReportManagement';
 
 const EXTENSION_ICON_MAP = {
   Coins,
@@ -192,7 +195,9 @@ export function resolveDashboardBreadcrumb(pathname) {
 
 export default function DashboardSidebar({ onNavigate }) {
   const pathname = usePathname();
+  const { user } = useAuth();
   const { hasPermission } = usePermission();
+  const currentUserId = user?.id ?? null;
   const canViewReports = hasPermission('dashboard.reports');
   const [pendingReportsCount, setPendingReportsCount] = useState(0);
 
@@ -203,9 +208,12 @@ export default function DashboardSidebar({ onNavigate }) {
     }
 
     let cancelled = false;
-    const fetchPendingReports = async () => {
+    const fetchPendingReports = async ({ force = false } = {}) => {
       try {
-        const data = await moderationApi.getReportCaseStat();
+        const data = await fetchReportCaseStat({
+          userId: currentUserId,
+          force,
+        });
         if (!cancelled) {
           setPendingReportsCount(Number(data?.pendingTotal) || 0);
         }
@@ -214,13 +222,26 @@ export default function DashboardSidebar({ onNavigate }) {
       }
     };
 
+    const handleReportsUpdated = (event) => {
+      if (
+        event?.detail &&
+        typeof event.detail.pendingTotal === 'number'
+      ) {
+        if (!cancelled) {
+          setPendingReportsCount(event.detail.pendingTotal);
+        }
+        return;
+      }
+      fetchPendingReports({ force: true });
+    };
+
     fetchPendingReports();
-    window.addEventListener(REPORTS_UPDATED_EVENT, fetchPendingReports);
+    window.addEventListener(REPORTS_UPDATED_EVENT, handleReportsUpdated);
     return () => {
       cancelled = true;
-      window.removeEventListener(REPORTS_UPDATED_EVENT, fetchPendingReports);
+      window.removeEventListener(REPORTS_UPDATED_EVENT, handleReportsUpdated);
     };
-  }, [canViewReports]);
+  }, [canViewReports, currentUserId]);
 
   const [openMenus, setOpenMenus] = useState({
     content: true,

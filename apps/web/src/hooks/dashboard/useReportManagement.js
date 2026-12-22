@@ -1,16 +1,96 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
 import { useAdminList } from './useAdminList';
 import { moderationApi } from '@/lib/api';
 import { toast } from 'sonner';
 
 export const REPORTS_UPDATED_EVENT = 'dashboard:reports-updated';
 
-function emitReportsUpdated() {
+const EMPTY_REPORT_STAT = Object.freeze({
+  pendingTotal: 0,
+  byType: {},
+  byStatus: { pending: 0, resolved: 0, dismissed: 0 },
+  types: [],
+  reasonCategories: [],
+});
+
+// 短窗口去重：合并 DashboardSidebar 与举报管理页并发挂载、StrictMode 重挂载及移动端抽屉挂载
+const REPORT_STAT_DEDUPE_MS = 3000;
+let statReqSeq = 0;
+let cachedReportStat = null; // { userId, data, fetchedAt }
+let inflightReportStat = null; // { userId, promise }
+
+function normalizeReportCaseStat(data) {
+  return {
+    pendingTotal: Number(data?.pendingTotal) || 0,
+    byType: data?.byType || {},
+    byStatus: data?.byStatus || { pending: 0, resolved: 0, dismissed: 0 },
+    types: Array.isArray(data?.types) ? data.types : [],
+    reasonCategories: Array.isArray(data?.reasonCategories)
+      ? data.reasonCategories
+      : [],
+  };
+}
+
+function emitReportsUpdated(stat = null) {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(REPORTS_UPDATED_EVENT));
+    window.dispatchEvent(
+      new CustomEvent(REPORTS_UPDATED_EVENT, { detail: stat })
+    );
   }
+}
+
+/**
+ * 拉取举报案件统计与元数据（在途去重 + 短窗口缓存 + 自动同步侧边栏角标）
+ * @param {{ userId?: number|null, force?: boolean }} [options]
+ */
+export function fetchReportCaseStat({ userId = null, force = false } = {}) {
+  const normalizedUserId = userId ?? null;
+
+  if (cachedReportStat && cachedReportStat.userId !== normalizedUserId) {
+    cachedReportStat = null;
+  }
+
+  if (!force) {
+    if (
+      inflightReportStat &&
+      inflightReportStat.userId === normalizedUserId
+    ) {
+      return inflightReportStat.promise;
+    }
+    if (
+      cachedReportStat &&
+      Date.now() - cachedReportStat.fetchedAt < REPORT_STAT_DEDUPE_MS
+    ) {
+      return Promise.resolve(cachedReportStat.data);
+    }
+  }
+
+  const seq = ++statReqSeq;
+  const promise = moderationApi
+    .getReportCaseStat()
+    .then((raw) => {
+      const normalized = normalizeReportCaseStat(raw);
+      if (seq === statReqSeq) {
+        cachedReportStat = {
+          userId: normalizedUserId,
+          data: normalized,
+          fetchedAt: Date.now(),
+        };
+        emitReportsUpdated(normalized);
+      }
+      return normalized;
+    })
+    .finally(() => {
+      if (inflightReportStat?.promise === promise) {
+        inflightReportStat = null;
+      }
+    });
+
+  inflightReportStat = { userId: normalizedUserId, promise };
+  return promise;
 }
 
 /**
@@ -20,33 +100,34 @@ function emitReportsUpdated() {
  * - 驱动一站式案件详情、组合处置与重开闭环
  */
 export function useReportManagement() {
-  const [stat, setStat] = useState({
-    pendingTotal: 0,
-    byType: {},
-    byStatus: { pending: 0, resolved: 0, dismissed: 0 },
-    types: [],
-    reasonCategories: [],
-  });
+  const { user } = useAuth();
+  const currentUserId = user?.id ?? null;
+
+  const [stat, setStat] = useState(() =>
+    cachedReportStat && cachedReportStat.userId === currentUserId
+      ? cachedReportStat.data
+      : EMPTY_REPORT_STAT
+  );
   const [statLoading, setStatLoading] = useState(true);
   const [targetUserFilterLabel, setTargetUserFilterLabel] = useState('');
 
-  const loadStat = useCallback(async () => {
-    setStatLoading(true);
-    try {
-      const data = await moderationApi.getReportCaseStat();
-      setStat({
-        pendingTotal: data.pendingTotal || 0,
-        byType: data.byType || {},
-        byStatus: data.byStatus || { pending: 0, resolved: 0, dismissed: 0 },
-        types: data.types || [],
-        reasonCategories: data.reasonCategories || [],
-      });
-    } catch (err) {
-      console.error('加载举报统计失败:', err);
-    } finally {
-      setStatLoading(false);
-    }
-  }, []);
+  const loadStat = useCallback(
+    async ({ force = false } = {}) => {
+      setStatLoading(true);
+      try {
+        const data = await fetchReportCaseStat({
+          userId: currentUserId,
+          force,
+        });
+        setStat(data);
+      } catch (err) {
+        console.error('加载举报统计失败:', err);
+      } finally {
+        setStatLoading(false);
+      }
+    },
+    [currentUserId]
+  );
 
   useEffect(() => {
     loadStat();
@@ -140,8 +221,7 @@ export function useReportManagement() {
         setActiveCaseId(null);
         setCaseDetail(null);
         refreshList();
-        loadStat();
-        emitReportsUpdated();
+        loadStat({ force: true });
         return true;
       } catch (err) {
         console.error('处理举报案件失败:', err);
@@ -164,8 +244,7 @@ export function useReportManagement() {
         toast.success(res.message || '案件已重新打开');
         await loadCaseDetail(activeCaseId);
         refreshList();
-        loadStat();
-        emitReportsUpdated();
+        loadStat({ force: true });
         return true;
       } catch (err) {
         console.error('重开案件失败:', err);

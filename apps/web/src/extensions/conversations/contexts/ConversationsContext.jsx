@@ -15,6 +15,7 @@ import { conversationApi } from '@/lib/api';
 
 const FALLBACK_POLL_INTERVAL_MS = 60000;
 const HIDDEN_DISCONNECT_DELAY_MS = 30000;
+const SSE_HANDSHAKE_FALLBACK_DELAY_MS = 4000;
 const BROADCAST_CHANNEL_NAME = 'platform-conversations';
 
 export const CONVERSATION_EVENTS = Object.freeze({
@@ -36,6 +37,7 @@ export function ConversationsProvider({ children }) {
   const [mutedUnread, setMutedUnread] = useState(0);
   const [streamConnected, setStreamConnected] = useState(false);
 
+  const prevUserIdRef = useRef(currentUserId);
   const activeUserIdRef = useRef(currentUserId);
   activeUserIdRef.current = currentUserId;
   const isVisibleRef = useRef(isVisible);
@@ -46,6 +48,8 @@ export function ConversationsProvider({ children }) {
   const eventSourceRef = useRef(null);
   const hasConnectedOnceRef = useRef(false);
   const hiddenTimerRef = useRef(null);
+  const handshakeFallbackTimerRef = useRef(null);
+  const lastUnreadSyncTimeRef = useRef(0);
   const inFlightUnreadRef = useRef(false);
   const reqSeqRef = useRef(0);
 
@@ -76,6 +80,7 @@ export function ConversationsProvider({ children }) {
         Number(data?.totalUnread ?? data?.count ?? 0)
       );
       const nextMuted = Math.max(0, Number(data?.mutedUnread ?? 0));
+      lastUnreadSyncTimeRef.current = Date.now();
       setUnreadCount(nextTotal);
       setMutedUnread(nextMuted);
       if (broadcast) {
@@ -102,6 +107,7 @@ export function ConversationsProvider({ children }) {
 
       inFlightUnreadRef.current = true;
       const seq = ++reqSeqRef.current;
+      lastUnreadSyncTimeRef.current = Date.now();
       try {
         const data = await conversationApi.getUnreadCount();
         if (
@@ -128,21 +134,44 @@ export function ConversationsProvider({ children }) {
     [applyUnreadSnapshot]
   );
 
+  const refreshUnreadCountIfStale = useCallback(() => {
+    const elapsed = Date.now() - lastUnreadSyncTimeRef.current;
+    if (
+      lastUnreadSyncTimeRef.current === 0 ||
+      elapsed >= FALLBACK_POLL_INTERVAL_MS
+    ) {
+      refreshUnreadCount();
+    }
+  }, [refreshUnreadCount]);
+
+  const clearHandshakeFallbackTimer = useCallback(() => {
+    if (handshakeFallbackTimerRef.current) {
+      clearTimeout(handshakeFallbackTimerRef.current);
+      handshakeFallbackTimerRef.current = null;
+    }
+  }, []);
+
   const closeStream = useCallback(() => {
-    if (eventSourceRef.current) {
+    clearHandshakeFallbackTimer();
+    const es = eventSourceRef.current;
+    eventSourceRef.current = null;
+    if (es) {
       try {
-        eventSourceRef.current.close();
+        es.close();
       } catch {
         // 忽略关闭异常
       }
-      eventSourceRef.current = null;
     }
     setStreamConnected(false);
-  }, []);
+  }, [clearHandshakeFallbackTimer]);
 
   const openStream = useCallback(() => {
     const uid = activeUserIdRef.current;
-    if (!uid || typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    if (!uid || typeof window === 'undefined') {
+      return;
+    }
+    if (typeof EventSource === 'undefined') {
+      refreshUnreadCountIfStale();
       return;
     }
     if (eventSourceRef.current) {
@@ -153,16 +182,36 @@ export function ConversationsProvider({ children }) {
     const es = new EventSource(url, { withCredentials: true });
     eventSourceRef.current = es;
 
+    // 正常情况下由 SSE connected 握手帧直接下发 unread 快照；
+    // 若握手超时未到达（如代理缓冲或建连卡住），降级为 REST 拉取一次
+    clearHandshakeFallbackTimer();
+    handshakeFallbackTimerRef.current = setTimeout(() => {
+      handshakeFallbackTimerRef.current = null;
+      if (
+        eventSourceRef.current === es &&
+        activeUserIdRef.current === uid &&
+        isVisibleRef.current
+      ) {
+        refreshUnreadCountIfStale();
+      }
+    }, SSE_HANDSHAKE_FALLBACK_DELAY_MS);
+
     es.addEventListener('connected', (event) => {
       if (eventSourceRef.current !== es || activeUserIdRef.current !== uid) return;
+      clearHandshakeFallbackTimer();
       setStreamConnected(true);
+      let hasUnreadSnapshot = false;
       try {
         const payload = JSON.parse(event.data || '{}');
         if (payload?.unread) {
           applyUnreadSnapshot(payload.unread, { broadcast: true });
+          hasUnreadSnapshot = true;
         }
       } catch {
         // 忽略格式异常
+      }
+      if (!hasUnreadSnapshot) {
+        refreshUnreadCountIfStale();
       }
 
       if (hasConnectedOnceRef.current) {
@@ -226,27 +275,40 @@ export function ConversationsProvider({ children }) {
 
     es.onerror = () => {
       if (eventSourceRef.current === es) {
+        clearHandshakeFallbackTimer();
         setStreamConnected(false);
+        if (isVisibleRef.current) {
+          refreshUnreadCountIfStale();
+        }
       }
     };
-  }, [applyUnreadSnapshot, closeStream, emitLocal, postToChannel, refreshUnreadCount]);
+  }, [
+    applyUnreadSnapshot,
+    clearHandshakeFallbackTimer,
+    closeStream,
+    emitLocal,
+    postToChannel,
+    refreshUnreadCount,
+    refreshUnreadCountIfStale,
+  ]);
 
-  // 账号登出或切换时清理连接与状态
+  // 仅在账号真正登出或切换时清理连接与状态（避免 StrictMode 模拟重挂载误清去重状态）
   useEffect(() => {
+    if (prevUserIdRef.current === currentUserId) {
+      return;
+    }
+    prevUserIdRef.current = currentUserId;
     reqSeqRef.current += 1;
     inFlightUnreadRef.current = false;
+    lastUnreadSyncTimeRef.current = 0;
     hasConnectedOnceRef.current = false;
     activeConversationIdRef.current = null;
     closeStream();
     setUnreadCount(0);
     setMutedUnread(0);
+  }, [currentUserId, closeStream]);
 
-    if (currentUserId) {
-      refreshUnreadCount({ force: true });
-    }
-  }, [currentUserId, closeStream, refreshUnreadCount]);
-
-  // 页面可见性联动 SSE 生命周期（切后台 30 秒后主动释放长连接，回归即重连并补拉）
+  // 页面可见性联动 SSE 生命周期（切后台 30 秒后主动释放长连接；回归时若已断开则重连并由 connected 握手同步未读数）
   useEffect(() => {
     if (!currentUserId) return;
 
@@ -257,9 +319,6 @@ export function ConversationsProvider({ children }) {
 
     if (isVisible) {
       openStream();
-      if (hasConnectedOnceRef.current) {
-        refreshUnreadCount();
-      }
     } else {
       hiddenTimerRef.current = setTimeout(() => {
         closeStream();
@@ -272,7 +331,7 @@ export function ConversationsProvider({ children }) {
         hiddenTimerRef.current = null;
       }
     };
-  }, [currentUserId, isVisible, openStream, closeStream, refreshUnreadCount]);
+  }, [currentUserId, isVisible, openStream, closeStream]);
 
   // 卸载时断开 SSE
   useEffect(() => {
@@ -281,13 +340,43 @@ export function ConversationsProvider({ children }) {
     };
   }, [closeStream]);
 
-  // 降级轮询：SSE 未连接且页面可见时，每 60 秒轮询一次未读数兜底
+  // 降级轮询：SSE 未连接且页面可见时，按 60 秒最小间隔兜底轮询未读数（补足剩余间隔，避免切回聚焦重复拉取）
   useEffect(() => {
     if (!currentUserId || !isVisible || streamConnected) return;
-    const timer = setInterval(() => {
+
+    let timeoutId = null;
+    let intervalId = null;
+    const elapsed = Date.now() - lastUnreadSyncTimeRef.current;
+    const remaining = FALLBACK_POLL_INTERVAL_MS - elapsed;
+
+    const startInterval = () => {
+      intervalId = setInterval(() => {
+        refreshUnreadCount();
+      }, FALLBACK_POLL_INTERVAL_MS);
+    };
+
+    // 若当前正在进行新的 SSE 握手（如首屏挂载或切后台 >30s 后重连），
+    // 等待 connected 握手帧下发未读数（超时/失败由握手兜底处理），避免与握手并行重复发 REST
+    const isHandshaking = handshakeFallbackTimerRef.current !== null;
+
+    if (!isHandshaking && lastUnreadSyncTimeRef.current > 0 && remaining <= 0) {
       refreshUnreadCount();
-    }, FALLBACK_POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
+      startInterval();
+    } else {
+      const waitMs =
+        isHandshaking || lastUnreadSyncTimeRef.current === 0
+          ? FALLBACK_POLL_INTERVAL_MS
+          : remaining;
+      timeoutId = setTimeout(() => {
+        refreshUnreadCount();
+        startInterval();
+      }, waitMs);
+    }
+
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (intervalId) clearInterval(intervalId);
+    };
   }, [currentUserId, isVisible, streamConnected, refreshUnreadCount]);
 
   // 跨标签页 BroadcastChannel 同步
