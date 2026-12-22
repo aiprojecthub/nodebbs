@@ -19,6 +19,9 @@
  *   RBAC_ROLE_PERMISSIONS_CHANGED → { roleId, roleSlug }
  *   BADGE_DELETED → { badgeId }
  *   NOTIFICATION_CREATED → { id, userId, category, type, targetType, targetId, triggeredByUserId, createdAt }
+ *   CONVERSATION_MESSAGE_CREATED → { conversationId, conversationType, messageId, senderId, recipientIds, type, content, metadata, createdAt }
+ *   CONVERSATION_MESSAGE_RECALLED → { conversationId, messageId, recalledBy, participantIds, recalledAt }
+ *   CONVERSATION_READ → { conversationId, userId, participantIds, lastReadMessageId, readAt }
  */
 export const EVENTS = {
   TOPIC_CREATED: 'topic.created',
@@ -37,4 +40,7 @@ export const EVENTS = {
   RBAC_ROLE_PERMISSIONS_CHANGED: 'rbac.role_permissions_changed',
   BADGE_DELETED: 'badge.deleted',
   NOTIFICATION_CREATED: 'notification.created',
+  CONVERSATION_MESSAGE_CREATED: 'conversations.message_created',
+  CONVERSATION_MESSAGE_RECALLED: 'conversations.message_recalled',
+  CONVERSATION_READ: 'conversations.read',
 };

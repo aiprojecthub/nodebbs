@@ -735,3 +735,9 @@ html {
   border-radius: var(--radius);
 }
 
+/* 全视口工作台模式（如站内信 /messages）：保留全站一致的 html.overflow-y-scroll 滚动条轨道避免页面切换横向抖动，
+   仅禁止根视口弹性回弹，实际内容高度由 AppShellFrame (h-dvh overflow-hidden) 锁定并由内部面板各自滚动 */
+html:has([data-nb-viewport="locked"]) {
+  overscroll-behavior-y: none;
+}
+

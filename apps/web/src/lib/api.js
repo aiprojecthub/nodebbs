@@ -664,8 +664,8 @@ export const systemApi = {
 // ============= 会话 API =============
 export const conversationApi = {
   // 获取会话列表
-  async getList(page = 1, limit = 20) {
-    return apiClient.get('/conversations', { page, limit });
+  async getList(page = 1, limit = 20, options = {}) {
+    return apiClient.get('/conversations', { page, limit, ...options });
   },
 
   // 获取未读总数
@@ -673,30 +673,98 @@ export const conversationApi = {
     return apiClient.get('/conversations/unread-count');
   },
 
-  // 获取与某用户的消息记录（cursor 分页）
-  async getMessages(userId, cursor, limit = 20) {
-    const params = { limit, cursor: cursor || '1' };
-    return apiClient.get(`/conversations/${userId}`, params);
+  // 获取 SSE 实时推送流地址（配合 EventSource { withCredentials: true }）
+  getStreamUrl() {
+    return `${apiClient.baseURL}/conversations/stream`;
   },
 
-  // 向某用户发送消息（自动创建会话）
-  async send(userId, { content }) {
-    return apiClient.post(`/conversations/${userId}`, { content });
+  // 获取个人站内信隐私偏好
+  async getPreferences() {
+    return apiClient.get('/conversations/preferences');
   },
 
-  // 标记该会话所有消息已读
-  async markAsRead(userId) {
-    return apiClient.post(`/conversations/${userId}/read`);
+  // 更新个人站内信隐私偏好
+  async updatePreferences(permission) {
+    return apiClient.patch('/conversations/preferences', { permission });
   },
 
-  // 删除与某用户的会话
-  async deleteConversation(userId) {
-    return apiClient.delete(`/conversations/${userId}`);
+  // 按对方 userId 获取或创建 1v1 直接会话
+  async openDirect(recipientId) {
+    return apiClient.post('/conversations/direct', { recipientId });
   },
 
-  // 删除单条消息
-  async deleteMessage(messageId) {
-    return apiClient.delete(`/conversations/messages/${messageId}`);
+  // 搜索可发起站内信的站内用户
+  async searchRecipients(q, limit = 10) {
+    return apiClient.get('/conversations/recipients', { q, limit });
+  },
+
+  // 获取会话详情（含成员、已读水位线与发信资格）
+  async getDetail(conversationId) {
+    return apiClient.get(`/conversations/${conversationId}`);
+  },
+
+  // 纯读获取会话消息记录（支持 cursor 历史翻页或 afterId 增量补拉）
+  async getMessages(conversationId, options = {}) {
+    const params = {};
+    if (options.limit) params.limit = options.limit;
+    if (options.afterId) {
+      params.afterId = options.afterId;
+    } else {
+      params.cursor = options.cursor || '1';
+    }
+    return apiClient.get(`/conversations/${conversationId}/messages`, params);
+  },
+
+  // 向指定会话发送消息
+  async sendMessage(conversationId, { content, type = 'text', clientMessageId } = {}) {
+    return apiClient.post(`/conversations/${conversationId}/messages`, {
+      content,
+      type,
+      ...(clientMessageId ? { clientMessageId } : {}),
+    });
+  },
+
+  // 显式标记会话已读
+  async markAsRead(conversationId, { lastReadMessageId } = {}) {
+    return apiClient.post(
+      `/conversations/${conversationId}/read`,
+      lastReadMessageId ? { lastReadMessageId } : {}
+    );
+  },
+
+  // 更新单会话置顶 / 免打扰偏好
+  async updateConversationPreferences(conversationId, patch = {}) {
+    return apiClient.patch(`/conversations/${conversationId}/preferences`, patch);
+  },
+
+  // O(1) 清空会话历史记录（保留会话在列表）
+  async clearConversation(conversationId) {
+    return apiClient.post(`/conversations/${conversationId}/clear`);
+  },
+
+  // O(1) 删除（隐藏）会话
+  async deleteConversation(conversationId) {
+    return apiClient.delete(`/conversations/${conversationId}`);
+  },
+
+  // 限时撤回消息
+  async recallMessage(conversationId, messageId) {
+    return apiClient.post(`/conversations/${conversationId}/messages/${messageId}/recall`);
+  },
+
+  // 按人软删除单条消息
+  async deleteMessage(conversationId, messageId) {
+    return apiClient.delete(`/conversations/${conversationId}/messages/${messageId}`);
+  },
+
+  // 管理员获取站内信治理配置
+  async getAdminConfig() {
+    return apiClient.get('/conversations/admin/config');
+  },
+
+  // 管理员更新站内信治理配置
+  async updateAdminConfig(config) {
+    return apiClient.patch('/conversations/admin/config', config);
   },
 };
 

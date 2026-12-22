@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, Suspense } from 'react';
+import { useState, useMemo, Suspense } from 'react';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { cn } from '@/lib/utils';
+import { clientExtensionRegistry } from '@/extensions/client';
 import {
   Select,
   SelectContent,
@@ -46,8 +47,8 @@ import { MessageSettings } from './components/MessageSettings';
 import { StorageSettings } from './components/StorageProviderCard';
 import { WebhookSettings } from './components/WebhookSettings';
 
-// 扁平化的全局导航菜单
-const navigationGroups = [
+// 底座核心系统配置导航分组
+const BASE_NAVIGATION_GROUPS = [
   {
     group: '基础配置',
     items: [
@@ -82,24 +83,52 @@ const navigationGroups = [
   {
     group: '外部服务',
     items: [
-      { id: 'message', label: '消息服务', icon: Send, description: '邮件(SMTP/Resend)与短信通道' },
+      { id: 'message', label: '发信通道', icon: Send, description: '邮件(SMTP/Resend)与短信外发通道' },
       { id: 'storage', label: '存储服务', icon: HardDrive, description: '本地存储与 S3 兼容对象存储' },
       { id: 'webhook', label: 'Webhook 集成', icon: Webhook, description: '事件通知与外部系统集成' },
     ]
   }
 ];
 
-// 提取所有 items 为一维数组方便查找
-const flatNavigationItems = navigationGroups.flatMap(group => group.items);
+function buildNavigationGroups() {
+  const groups = BASE_NAVIGATION_GROUPS.map((g) => ({
+    ...g,
+    items: [...g.items],
+  }));
+  const groupMap = new Map(groups.map((g) => [g.group, g]));
+
+  for (const tab of clientExtensionRegistry.getSettingsTabs()) {
+    const groupName = tab.group || '扩展配置';
+    let targetGroup = groupMap.get(groupName);
+    if (!targetGroup) {
+      targetGroup = { group: groupName, items: [] };
+      groupMap.set(groupName, targetGroup);
+      groups.push(targetGroup);
+    }
+    targetGroup.items.push(tab);
+  }
+
+  return groups;
+}
 
 function SystemSettingsContent() {
   const { settings, loading, updateSetting } = useSettings();
   const [saving, setSaving] = useState(false);
-  
+
+  const navigationGroups = useMemo(() => buildNavigationGroups(), []);
+  const flatNavigationItems = useMemo(
+    () => navigationGroups.flatMap((group) => group.items),
+    [navigationGroups]
+  );
+
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const activeTab = searchParams.get('tab') || 'general';
+  const requestedTab = searchParams.get('tab') || 'general';
+  const activeItem =
+    flatNavigationItems.find((item) => item.id === requestedTab) ||
+    flatNavigationItems[0];
+  const activeTab = activeItem?.id || 'general';
 
   const setActiveTab = (tabId) => {
     const params = new URLSearchParams(searchParams?.toString() || '');
@@ -169,9 +198,12 @@ function SystemSettingsContent() {
     return <Loading text='加载中...' className='min-h-100' />;
   }
 
-  const activeItem = flatNavigationItems.find(item => item.id === activeTab);
-
   const renderContent = () => {
+    if (activeItem?.component) {
+      const ExtensionPanel = activeItem.component;
+      return <ExtensionPanel />;
+    }
+
     switch (activeTab) {
       case 'general':
         return <GeneralSettings settings={settings} handleChange={handleChange} handleInputBlur={handleInputBlur} saving={saving} />;

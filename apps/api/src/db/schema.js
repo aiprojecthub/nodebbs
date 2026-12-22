@@ -36,9 +36,10 @@ export const users = pgTable(
     isDeleted: boolean('is_deleted').notNull().default(false),
     deletedAt: timestamp('deleted_at'),
     lastSeenAt: timestamp('last_seen_at'),
+    // @deprecated 已迁移至 extensions/conversations 的 user_conversation_preferences（Expand → Backfill → Contract 过渡保留）
     messagePermission: varchar('message_permission', { length: 20 })
       .notNull()
-      .default('everyone'), // 'everyone' (所有人), 'followers' (粉丝), 'disabled' (关闭)
+      .default('everyone'), // 'everyone' | 'existing_only' | 'disabled'
     contentVisibility: varchar('content_visibility', { length: 20 })
       .notNull()
       .default('everyone'), // 'everyone' (所有人), 'authenticated' (登录用户), 'private' (仅自己)
@@ -548,7 +549,10 @@ export * from '../extensions/emojis/schema.js';
 // ============ Invitations System (邀请码系统) ============
 export * from '../extensions/invitations/schema.js';
 
-// ============ Social System (社交系统：关注/私信/拉黑) ============
+// ============ Conversations System (会话系统：站内信/多场景对话) ============
+export * from '../extensions/conversations/schema.js';
+
+// ============ Social System (社交系统：拉黑) ============
 export * from '../extensions/social/schema.js';
 
 // ============ Membership System (会员计划：多等级/周期定价/高阶优先队列/RBAC联动) ============

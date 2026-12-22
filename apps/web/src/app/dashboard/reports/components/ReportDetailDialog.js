@@ -3,6 +3,7 @@ import { Label } from '@/components/ui/label';
 import Link from '@/components/common/Link';
 import Time from '@/components/common/Time';
 import { ReportTypeBadge, ReportStatusBadge, getReportTargetLink } from './ReportBadges';
+import { clientExtensionRegistry } from '@/extensions/client';
 
 export function ReportDetailDialog({
   open,
@@ -74,16 +75,22 @@ export function ReportDetailDialog({
                 )}
                 {report.reportType === 'user' && (
                   <div>
-                    <p className='font-medium'>
+                    <p className="font-medium">
                       {report.targetInfo.username}
                     </p>
                     {report.targetInfo.name && (
-                      <p className='text-xs text-muted-foreground mt-1'>
+                      <p className="text-xs text-muted-foreground mt-1">
                         {report.targetInfo.name}
                       </p>
                     )}
                   </div>
                 )}
+                {(() => {
+                  const ExtDetail = clientExtensionRegistry.getReportTarget(
+                    report.reportType
+                  )?.detail;
+                  return ExtDetail ? <ExtDetail report={report} /> : null;
+                })()}
               </div>
               {getReportTargetLink(report) && (
                 <Link

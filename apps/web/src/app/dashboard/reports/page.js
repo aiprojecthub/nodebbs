@@ -10,6 +10,7 @@ import { useReportManagement } from '@/hooks/dashboard/useReportManagement';
 import { ReportResolveDialog } from './components/ReportResolveDialog';
 import { ReportDetailDialog } from './components/ReportDetailDialog';
 import { ReportTypeBadge, ReportStatusBadge, getReportTargetLink } from './components/ReportBadges';
+import { clientExtensionRegistry } from '@/extensions/client';
 
 export default function ReportsManagement() {
   const {
@@ -81,12 +82,18 @@ export default function ReportsManagement() {
             {row.reportType === 'user' && (
               <Link
                 href={getReportTargetLink(row)}
-                className='text-primary hover:underline text-sm'
-                target='_blank'
+                className="text-primary hover:underline text-sm"
+                target="_blank"
               >
                 {row.targetInfo.username}
               </Link>
             )}
+            {(() => {
+              const ExtPreview = clientExtensionRegistry.getReportTarget(
+                row.reportType
+              )?.preview;
+              return ExtPreview ? <ExtPreview report={row} /> : null;
+            })()}
           </div>
         );
       },
@@ -169,6 +176,10 @@ export default function ReportsManagement() {
         { value: 'topic', label: '话题' },
         { value: 'post', label: '回复' },
         { value: 'user', label: '用户' },
+        ...clientExtensionRegistry.getReportTargets().map((t) => ({
+          value: t.type,
+          label: t.label,
+        })),
       ],
       width: 'w-full sm:w-[150px]',
     },

@@ -27,7 +27,6 @@ const VALID_DEDUPE_MODES = new Set(['none', 'ignore', 'upsert']);
 /** @type {Map<string, { key: string, label: string, order: number }>} */
 const categoryRegistry = new Map([
   ['interaction', { key: 'interaction', label: '互动', order: 10 }],
-  ['social', { key: 'social', label: '私信', order: 20 }],
   ['reward', { key: 'reward', label: '奖励', order: 30 }],
   ['system', { key: 'system', label: '系统', order: 40 }],
 ]);

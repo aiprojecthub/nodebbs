@@ -14,6 +14,7 @@ import rewardsPlugin from './rewards/index.js';
 import adsPlugin from './ads/index.js';
 import emojisPlugin from './emojis/index.js';
 import invitationsPlugin from './invitations/index.js';
+import conversationsPlugin from './conversations/index.js';
 import socialPlugin from './social/index.js';
 import membershipPlugin from './membership/index.js';
 
@@ -73,6 +74,11 @@ const ALL_EXTENSIONS = new Map(
       id: 'invitations',
       name: '邀请码系统',
       plugin: invitationsPlugin,
+    }),
+    defineExtension({
+      id: 'conversations',
+      name: '会话系统',
+      plugin: conversationsPlugin,
     }),
     defineExtension({
       id: 'social',

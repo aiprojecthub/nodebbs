@@ -6,6 +6,7 @@ import RouteScrollReset from '@/components/common/RouteScrollReset';
 import { useForumTheme } from '@/contexts/ThemeContext';
 import { isDashboardPath } from '@/lib/theme';
 import { isSameTopicPath, isTopicFloorPath } from '@/utils/topicHref';
+import { clientExtensionRegistry } from '@/extensions/client';
 import ForumAnnouncementBar from '@/modules/forum/ui/components/ForumAnnouncementBar';
 
 // 话题非首楼直达路由（/topic/:id/:postNumber，postNumber > 1）及同话题楼层间原地切换由 useTopicDetail 接管定位
@@ -22,6 +23,7 @@ export default function AppShellFrame({ header, banners, footer, children }) {
   const pathname = usePathname();
   const { isSafeThemeMode } = useForumTheme();
   const isDashboard = isDashboardPath(pathname);
+  const isViewportLocked = clientExtensionRegistry.isViewportLockedPath(pathname);
 
   if (isDashboard) {
     return <>{children}</>;
@@ -30,11 +32,16 @@ export default function AppShellFrame({ header, banners, footer, children }) {
   return (
     <div
       data-nb="app-shell"
-      className="min-h-screen bg-background text-foreground flex flex-col font-sans"
+      data-nb-viewport={isViewportLocked ? 'locked' : undefined}
+      className={
+        isViewportLocked
+          ? 'h-dvh overflow-hidden bg-background text-foreground flex flex-col font-sans'
+          : 'min-h-screen bg-background text-foreground flex flex-col font-sans'
+      }
       style={{ '--header-offset': '5.5rem' }}
     >
       {isSafeThemeMode && (
-        <div className="bg-amber-500/15 border-b border-amber-500/30 text-foreground text-xs px-4 py-2 text-center">
+        <div className="bg-amber-500/15 border-b border-amber-500/30 text-foreground text-xs px-4 py-2 text-center shrink-0">
           当前处于主题安全模式（<code>?safe_theme=1</code>），已临时禁用自定义 CSS。
           <Link href="/dashboard/appearance" className="underline ml-2 font-medium text-primary">
             前往外观主题修复
@@ -44,8 +51,17 @@ export default function AppShellFrame({ header, banners, footer, children }) {
       <ForumAnnouncementBar />
       {header}
       {banners}
-      <main data-nb="main" className="flex-1 flex flex-col">{children}</main>
-      {footer}
+      <main
+        data-nb="main"
+        className={
+          isViewportLocked
+            ? 'flex-1 min-h-0 flex flex-col overflow-hidden'
+            : 'flex-1 flex flex-col'
+        }
+      >
+        {children}
+      </main>
+      {!isViewportLocked && footer}
       <RouteScrollReset shouldSkip={shouldSkipForumScrollReset} />
     </div>
   );

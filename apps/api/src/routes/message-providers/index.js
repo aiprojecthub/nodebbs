@@ -449,7 +449,7 @@ export default async function messageProvidersRoutes(fastify) {
               moderatorId: request.user.id,
               previousStatus: existing.isEnabled ? 'enabled' : 'disabled',
               newStatus: updatedRow.isEnabled ? 'enabled' : 'disabled',
-              targetLabel: `消息服务（${channelLabel} / ${updatedRow.displayName || provider}）`,
+              targetLabel: `发信通道（${channelLabel} / ${updatedRow.displayName || provider}）`,
               ip: request.ip,
               metadata: {
                 channel,
@@ -589,7 +589,7 @@ export default async function messageProvidersRoutes(fastify) {
                 <p style="margin: 0 0 14px; color: #52525b;">如果你收到这封邮件，说明当前邮件服务配置正确且可正常投递。</p>
                 <p style="margin: 18px 0 0; font-size: 12px; color: #71717a;">发送时间：${escapeHtml(sentAt)}</p>
               `.trim(),
-              footerHtml: '本邮件由管理后台「消息服务」测试功能触发。',
+              footerHtml: '本邮件由管理后台「发信通道」测试功能触发。',
             });
 
             await fastify.message.send({

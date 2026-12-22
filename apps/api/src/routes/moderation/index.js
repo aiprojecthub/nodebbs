@@ -111,7 +111,9 @@ export default async function moderationRoutes(fastify, options) {
       return reply.code(400).send({ error: `不支持的举报类型: ${reportType}` });
     }
 
-    const { exists: targetExists } = await targetHandler.exists(targetId);
+    const { exists: targetExists } = await targetHandler.exists(targetId, {
+      reporterId: request.user.id,
+    });
     if (!targetExists) {
       return reply.code(404).send({ error: '举报目标不存在或已被删除' });
     }
@@ -139,6 +141,18 @@ export default async function moderationRoutes(fastify, options) {
       reason,
       status: 'pending'
     }).returning();
+
+    // 可选钩子：由扩展固化举报瞬间的上下文取证快照（如站内信消息前后文）
+    if (typeof targetHandler.onReportCreated === 'function') {
+      try {
+        await targetHandler.onReportCreated(newReport);
+      } catch (snapshotErr) {
+        fastify.log.error(
+          snapshotErr,
+          `[举报] 目标 ${reportType}#${targetId} 采集证据快照失败`
+        );
+      }
+    }
 
     fastify.eventBus?.emit(EVENTS.REPORT_CREATED, {
       id: newReport.id,
@@ -225,7 +239,10 @@ export default async function moderationRoutes(fastify, options) {
       const targetHandler = fastify.reports?.getTarget(report.reportType);
       let targetInfo = null;
       if (targetHandler?.getDetail) {
-        targetInfo = await targetHandler.getDetail(report.targetId);
+        targetInfo = await targetHandler.getDetail(report.targetId, {
+          reportId: report.id,
+          reporterId: report.reporterId,
+        });
       }
 
       return {

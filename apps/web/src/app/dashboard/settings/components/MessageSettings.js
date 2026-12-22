@@ -6,7 +6,7 @@ import { EmailSettings, SmsSettings } from '@/app/dashboard/settings/components/
 import { MessageLogsPanel } from '@/app/dashboard/settings/components/MessageLogsPanel';
 
 /**
- * 消息服务设置
+ * 发信通道设置
  * 包含 邮件服务、短信服务、发送日志 三个子 Tab
  */
 export function MessageSettings() {

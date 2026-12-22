@@ -25,6 +25,16 @@ import {
   HeaderMembershipSubtitle,
   HeaderMembershipMenuItem,
 } from '@/extensions/membership/components/HeaderMembershipSlots';
+import { Mail } from 'lucide-react';
+import { HeaderConversationsBadgeButton } from '@/extensions/conversations/components/HeaderConversationsSlots';
+import { ConversationsProvider } from '@/extensions/conversations/contexts/ConversationsContext';
+import { ProfileSendMessageSlot } from '@/extensions/conversations/components/ProfileSendMessageSlot';
+import { PrivacyConversationSection } from '@/extensions/conversations/components/PrivacyConversationSection';
+import { ConversationsSettingsPanel } from '@/extensions/conversations/components/admin/ConversationsSettingsPanel';
+import {
+  ConversationReportPreview,
+  ConversationReportDetail,
+} from '@/extensions/conversations/components/admin/ConversationReportRenderers';
 import { PaymentCheckoutDialog } from '@/extensions/payment/components/user/PaymentCheckoutDialog';
 import { PaymentProvider, usePayment } from '@/extensions/payment/contexts/PaymentContext';
 import {
@@ -58,6 +68,10 @@ function PaymentExtensionProvider({ initialData, children }) {
   );
 }
 
+function ConversationsExtensionProvider({ children }) {
+  return <ConversationsProvider>{children}</ConversationsProvider>;
+}
+
 const CLIENT_BINDINGS = {
   ledger: {
     providers: [LedgerExtensionProvider],
@@ -88,6 +102,48 @@ const CLIENT_BINDINGS = {
   badges: {
     service: {
       api: badgesApi,
+    },
+  },
+  conversations: {
+    providers: [ConversationsExtensionProvider],
+    viewportLockedPaths: ['/messages'],
+    reportTargets: [
+      {
+        type: 'message',
+        label: '站内信消息',
+        badgeVariant: 'destructive',
+        preview: ConversationReportPreview,
+        detail: ConversationReportDetail,
+      },
+      {
+        type: 'conversation',
+        label: '站内信会话',
+        badgeVariant: 'destructive',
+        preview: ConversationReportPreview,
+        detail: ConversationReportDetail,
+      },
+    ],
+    settingsTabs: [
+      {
+        id: 'conversations',
+        group: '扩展配置',
+        label: '站内信',
+        description: '站内信发送开关、消息限制、防骚扰配额与同步敏感词拦截',
+        icon: Mail,
+        order: 10,
+        component: ConversationsSettingsPanel,
+      },
+    ],
+    slots: {
+      'header.actions': [
+        { key: 'conversations-badge', order: 10, component: HeaderConversationsBadgeButton },
+      ],
+      'user.profile.actions': [
+        { key: 'send-message', order: 10, component: ProfileSendMessageSlot },
+      ],
+      'profile.privacy.sections': [
+        { key: 'conversation-privacy', order: 10, component: PrivacyConversationSection },
+      ],
     },
   },
   membership: {
@@ -142,5 +198,54 @@ export const clientExtensionRegistry = {
     }
     items.sort((a, b) => a.order - b.order);
     return items;
+  },
+  getSettingsTabs() {
+    const tabs = [];
+    for (const ext of clientExtensions) {
+      const list = ext.settingsTabs;
+      if (!Array.isArray(list)) continue;
+      for (const tab of list) {
+        if (!tab?.id || !tab?.component) continue;
+        tabs.push({
+          group: '扩展配置',
+          order: 100,
+          ...tab,
+          extensionId: ext.id,
+        });
+      }
+    }
+    tabs.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+    return tabs;
+  },
+  getReportTargets() {
+    const targets = [];
+    for (const ext of clientExtensions) {
+      if (!Array.isArray(ext.reportTargets)) continue;
+      for (const target of ext.reportTargets) {
+        if (target?.type) targets.push(target);
+      }
+    }
+    return targets;
+  },
+  getReportTarget(type) {
+    if (!type) return null;
+    for (const ext of clientExtensions) {
+      if (!Array.isArray(ext.reportTargets)) continue;
+      const found = ext.reportTargets.find((t) => t?.type === type);
+      if (found) return found;
+    }
+    return null;
+  },
+  isViewportLockedPath(pathname) {
+    if (!pathname) return false;
+    for (const ext of clientExtensions) {
+      if (!Array.isArray(ext.viewportLockedPaths)) continue;
+      for (const prefix of ext.viewportLockedPaths) {
+        if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
+          return true;
+        }
+      }
+    }
+    return false;
   },
 };

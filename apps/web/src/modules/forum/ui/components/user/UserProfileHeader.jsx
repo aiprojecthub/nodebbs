@@ -8,7 +8,8 @@ import { Button } from '@/components/ui/button';
 import Time from '@/components/common/Time';
 import UserAvatar from '@/components/user/UserAvatar';
 import { UserRoleBadge, UserBadgesList } from '@/components/user/UserIdentityBadges';
-import SendMessageButton from '@/components/user/SendMessageButton';
+import { ExtensionSlot } from '@/extensions/ExtensionSlot';
+import { isExtensionEnabled } from '@/extensions';
 import UserMoreMenu from '@/components/user/UserMoreMenu';
 import { BanUserDialog, UnbanUserDialog } from '@/components/user/BanUserDialog';
 import { useAuth } from '@/contexts/AuthContext';
@@ -45,7 +46,7 @@ export default function UserProfileHeader({ user }) {
   } = useUserProfileModeration({ user, isSelf });
 
   useEffect(() => {
-    if (!isAuthenticated || !currentUser || isSelf || !user?.id) {
+    if (!isExtensionEnabled('social') || !isAuthenticated || !currentUser || isSelf || !user?.id) {
       setBlockStatus({ checked: true, isBlocked: false, blockedByMe: false });
       return;
     }
@@ -123,16 +124,9 @@ export default function UserProfileHeader({ user }) {
                 </Link>
               ) : (
                 <>
-                  <SendMessageButton
-                    recipientId={user.id}
-                    recipientName={user.name || user.username}
-                    recipientUsername={user.username}
-                    recipientAvatar={user.avatar}
-                    recipientAvatarFrame={user.avatarFrame?.itemMetadata}
-                    recipientMessagePermission={user.messagePermission}
-                    variant="outline"
-                    className=""
-                    externalBlockStatus={blockStatus}
+                  <ExtensionSlot
+                    name="user.profile.actions"
+                    slotProps={{ targetUser: user, blockStatus }}
                   />
                   <UserMoreMenu
                     userId={user.id}

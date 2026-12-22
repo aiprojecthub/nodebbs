@@ -21,6 +21,7 @@ export const MODULE_OPTIONS = [
   { value: 'post', label: '回复' },
   { value: 'tag', label: '标签' },
   { value: 'user', label: '用户' },
+  { value: 'conversation', label: '站内信' },
   { value: 'upload', label: '上传' },
   { value: 'system', label: '系统' },
   { value: 'dashboard', label: '管理后台' },
@@ -38,6 +39,11 @@ export const COMMON_ACTIONS = [
 export const MODULE_SPECIAL_ACTIONS = {
   topic: [
     { value: 'close', label: '关闭' },
+  ],
+  conversation: [
+    { value: 'send', label: '发送站内信' },
+    { value: 'initiate', label: '发起新会话' },
+    { value: 'bypass_privacy', label: '穿透限制' },
   ],
   upload: [
     { value: 'avatars', label: '头像' },
@@ -420,6 +426,35 @@ export const SYSTEM_PERMISSIONS = [
     conditions: [],
   },
 
+  // ========== 站内信权限 ==========
+  {
+    slug: 'conversation.send',
+    name: '发送站内信',
+    description: '在已有站内信会话中发送和回复消息（条件未配置时回退至系统配置默认值）',
+    module: 'conversation',
+    action: 'send',
+    isSystem: true,
+    conditions: ['rateLimit', 'accountAge', 'timeRange'],
+  },
+  {
+    slug: 'conversation.initiate',
+    name: '发起新站内信',
+    description: '向无历史记录的陌生用户主动发起新会话（条件未配置时回退至系统配置默认值）',
+    module: 'conversation',
+    action: 'initiate',
+    isSystem: true,
+    conditions: ['rateLimit', 'accountAge', 'timeRange'],
+  },
+  {
+    slug: 'conversation.bypass_privacy',
+    name: '穿透站内信限制',
+    description: '允许跳过对方隐私设置、普通拉黑与全站发送开关（适用于管理员、版主或官方客服）',
+    module: 'conversation',
+    action: 'bypass_privacy',
+    isSystem: true,
+    conditions: [],
+  },
+
   // ========== 管理后台权限 ==========
   {
     slug: 'dashboard.access',
@@ -667,6 +702,8 @@ export const ROLE_PERMISSION_MAP = {
     'upload.attachments',
     // 标签
     'tag.read', 'tag.create',
+    // 站内信
+    'conversation.send', 'conversation.initiate',
   ],
 
   // 访客：只有查看权限
@@ -709,7 +746,7 @@ export const ALLOWED_ROLES_PERMISSIONS = {
     .filter(
       p =>
         !p.slug.startsWith('dashboard.') &&
-        !['user.update', 'user.delete', 'system.bypass_rate_limit'].includes(p.slug)
+        !['user.update', 'user.delete', 'system.bypass_rate_limit', 'conversation.bypass_privacy'].includes(p.slug)
     )
     .map(p => p.slug),
 };

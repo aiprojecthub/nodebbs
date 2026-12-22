@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { Mail } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -9,7 +10,9 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import UserAvatar from '@/components/user/UserAvatar';
 import { conversationApi, blockedUsersApi } from '@/lib/api';
+import { isExtensionEnabled } from '@/extensions';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePermission } from '@/hooks/usePermission';
 
 const MAX_MESSAGE_LENGTH = 2000;
 
@@ -24,18 +27,26 @@ export default function SendMessageButton({
   className = 'w-full',
   externalBlockStatus = null,
 }) {
+  const router = useRouter();
   const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
+  const { hasPermission } = usePermission();
+  const hasBypass = hasPermission('conversation.bypass_privacy');
+  const canInitiate = hasBypass || hasPermission('conversation.initiate');
   const [isOpen, setIsOpen] = useState(false);
   const [content, setContent] = useState('');
   const [sending, setSending] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
   const [checkingBlock, setCheckingBlock] = useState(!externalBlockStatus);
 
-  // 检查拉黑状态（若父组件已传入合并结果则跳过重复请求）
+  // 检查拉黑状态（仅当 social 扩展启用时调用，若父组件已传入合并结果则跳过重复请求）
   useEffect(() => {
     if (externalBlockStatus) {
       setIsBlocked(Boolean(externalBlockStatus.isBlocked));
       setCheckingBlock(!externalBlockStatus.checked);
+      return;
+    }
+    if (!isExtensionEnabled('social')) {
+      setCheckingBlock(false);
       return;
     }
     if (isAuthenticated && user && recipientId) {
@@ -61,19 +72,28 @@ export default function SendMessageButton({
     return null;
   }
 
-  // 如果接收者禁用了站内信（历史存量 followers 同样保守视为禁用），不显示按钮
-  if (recipientMessagePermission && recipientMessagePermission !== 'everyone') {
+  // 已登录用户若当前角色没有「发起新站内信」权限，隐藏陌生人主页发信按钮
+  if (isAuthenticated && !canInitiate) {
     return null;
   }
 
-  // 如果当前用户禁用了站内信，不显示按钮
-  if (user && user.messagePermission === 'disabled') {
-    return null;
-  }
+  // 若无穿透权限，按对方与自己的隐私设置及拉黑关系隐藏按钮
+  if (!hasBypass) {
+    if (
+      recipientMessagePermission &&
+      recipientMessagePermission !== 'everyone' &&
+      recipientMessagePermission !== 'existing_only'
+    ) {
+      return null;
+    }
 
-  // 如果存在拉黑关系，不显示按钮
-  if (!checkingBlock && isBlocked) {
-    return null;
+    if (user && user.messagePermission === 'disabled') {
+      return null;
+    }
+
+    if (!checkingBlock && isBlocked) {
+      return null;
+    }
   }
 
   const canSend = !sending && content.trim().length > 0;
@@ -87,11 +107,24 @@ export default function SendMessageButton({
     setSending(true);
 
     try {
-      await conversationApi.send(recipientId, {
+      const { conversation } = await conversationApi.openDirect(recipientId);
+      if (!conversation?.id) {
+        throw new Error('无法创建会话');
+      }
+      if (conversation.canSend === false) {
+        throw new Error(conversation.disableReason || '当前无法向该用户发送站内信');
+      }
+
+      await conversationApi.sendMessage(conversation.id, {
         content: content.trim(),
       });
 
-      toast.success('站内信发送成功');
+      toast.success('站内信发送成功', {
+        action: {
+          label: '查看对话',
+          onClick: () => router.push(`/messages/${conversation.id}`),
+        },
+      });
       setIsOpen(false);
       setContent('');
     } catch (err) {

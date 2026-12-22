@@ -24,6 +24,7 @@ export const ENABLED_WEB_EXTENSIONS = [
   'ads',
   'emojis',
   'invitations',
+  'conversations',
   'social',
   'membership',
 ];
@@ -251,16 +252,22 @@ const ALL_WEB_EXTENSIONS = new Map(
       ],
     }),
     defineWebExtension({
-      id: 'social',
-      name: '社交系统',
+      id: 'conversations',
+      name: '会话系统',
       profileNav: [
         {
           group: 'messages',
-          href: '/profile/messages',
+          href: '/messages',
           icon: 'Mail',
           label: '站内信',
           order: 10,
         },
+      ],
+    }),
+    defineWebExtension({
+      id: 'social',
+      name: '社交系统',
+      profileNav: [
         {
           group: 'account',
           href: '/profile/blocked',

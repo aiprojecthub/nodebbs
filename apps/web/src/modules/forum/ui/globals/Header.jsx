@@ -14,7 +14,6 @@ import {
   MessageSquare,
   LogOut,
   User,
-  Mail,
   Shield,
   Wallet,
   ChevronDown,
@@ -247,6 +246,11 @@ export default function Header() {
                 <>
                   <ThemeSwitcher />
 
+                  <ExtensionSlot
+                    name="header.actions"
+                    slotProps={{ isAuthenticated, user }}
+                  />
+
                   {isAuthenticated && <NotificationPopover />}
 
                   {isAuthenticated ? (
@@ -306,13 +310,6 @@ export default function Header() {
                             <Link href="/profile/topics" className="cursor-pointer">
                               <MessageSquare className="h-4 w-4" />
                               我的话题
-                            </Link>
-                          </DropdownMenuItem>
-
-                          <DropdownMenuItem asChild>
-                            <Link href="/profile/messages" className="cursor-pointer">
-                              <Mail className="h-4 w-4" />
-                              站内信
                             </Link>
                           </DropdownMenuItem>
 

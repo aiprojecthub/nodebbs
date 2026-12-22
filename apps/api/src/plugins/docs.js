@@ -47,7 +47,7 @@ async function docsPlugin(fastify, opts) {
         { name: 'captcha', description: '验证码服务' },
         { name: 'dashboard', description: '管理仪表盘' },
         { name: 'roles', description: 'RBAC 角色权限管理' },
-        { name: 'message-providers', description: '消息服务提供商（邮件、短信）' },
+        { name: 'message-providers', description: '发信通道提供商（邮件、短信）' },
         { name: 'upload', description: '文件上传' },
         { name: 'storage-providers', description: '存储服务商管理' },
         { name: 'files', description: '文件管理' },

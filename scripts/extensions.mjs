@@ -81,13 +81,19 @@ const EXTENSION_CATALOG = {
     webDir: null,
     webRoutes: ['apps/web/src/app/dashboard/invitations'],
   },
+  conversations: {
+    scope: 'fullstack',
+    dependencies: [],
+    apiDir: 'apps/api/src/extensions/conversations',
+    webDir: 'apps/web/src/extensions/conversations',
+    webRoutes: ['apps/web/src/app/messages'],
+  },
   social: {
     scope: 'fullstack',
     dependencies: [],
     apiDir: 'apps/api/src/extensions/social',
     webDir: null,
     webRoutes: [
-      'apps/web/src/app/profile/messages',
       'apps/web/src/app/profile/blocked',
     ],
   },
@@ -259,8 +265,8 @@ async function runCheck() {
     'apps/web/src/extensions/client.js',
     'apps/web/src/extensions/server.js',
   ]);
-  const strictSlotOnlyExtensions = new Set(['membership']);
-  const strictCrossExtChecked = new Set(['membership', 'shop', 'payment']);
+  const strictSlotOnlyExtensions = new Set(['membership', 'conversations']);
+  const strictCrossExtChecked = new Set(['membership', 'conversations', 'shop', 'payment']);
 
   for (const filePath of walkSourceFiles(path.join(ROOT, 'apps/web/src'), ['.js', '.jsx'])) {
     const relPath = path.relative(ROOT, filePath).replace(/\\/g, '/');

@@ -1,17 +1,34 @@
 import { Badge } from '@/components/ui/badge';
 import { AlertTriangle, CheckCircle, XCircle } from 'lucide-react';
 import { getPostHref } from '@/utils/topicHref';
+import { clientExtensionRegistry } from '@/extensions/client';
 
-const TYPE_TEXT = { topic: '话题', post: '回复', user: '用户' };
-const TYPE_VARIANTS = { topic: 'default', post: 'secondary', user: 'outline' };
+const TYPE_TEXT = {
+  topic: '话题',
+  post: '回复',
+  user: '用户',
+};
+const TYPE_VARIANTS = {
+  topic: 'default',
+  post: 'secondary',
+  user: 'outline',
+};
 
 export function getReportTypeText(type) {
-  return TYPE_TEXT[type] || type;
+  return (
+    TYPE_TEXT[type] ||
+    clientExtensionRegistry.getReportTarget(type)?.label ||
+    type
+  );
 }
 
 export function ReportTypeBadge({ type }) {
+  const variant =
+    TYPE_VARIANTS[type] ||
+    clientExtensionRegistry.getReportTarget(type)?.badgeVariant ||
+    'secondary';
   return (
-    <Badge variant={TYPE_VARIANTS[type] || 'secondary'} className='text-xs'>
+    <Badge variant={variant} className="text-xs">
       {getReportTypeText(type)}
     </Badge>
   );

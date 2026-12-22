@@ -105,8 +105,9 @@ async function registriesPlugin(fastify) {
      * @param {string} type - 目标类型标识（如 'user' | 'topic' | 'post'）
      * @param {object} handler
      * @param {string} handler.label - 展示名称（用于通知文案）
-     * @param {(targetId: number) => Promise<{ exists: boolean, name?: string }>} handler.exists
-     * @param {(targetId: number) => Promise<object|null>} handler.getDetail
+     * @param {(targetId: number, context?: { reporterId?: number }) => Promise<{ exists: boolean, name?: string }>} handler.exists
+     * @param {(targetId: number, context?: { reportId?: number, reporterId?: number }) => Promise<object|null>} handler.getDetail
+     * @param {(report: object) => Promise<void>} [handler.onReportCreated]
      * @param {(targetId: number) => Promise<object>} [handler.getNotificationMeta]
      */
     registerTarget(type, handler) {

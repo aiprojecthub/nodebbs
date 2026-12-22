@@ -6,48 +6,34 @@ import { userApi } from '@/lib/api';
 import { toast } from 'sonner';
 
 /**
- * 隐私设置 Hook
- * 管理站内信权限和内容可见性等隐私设置
+ * 底座隐私设置 Hook
+ * 管理通用内容可见性（站内信权限已解耦至 extensions/conversations 插槽）
  */
 export function usePrivacySettings() {
   const { user, refreshUser } = useAuth();
 
-  // ===== 表单状态 =====
   const [formData, setFormData] = useState({
-    messagePermission: 'everyone',
     contentVisibility: 'everyone',
   });
-
-  // ===== 加载状态 =====
   const [loading, setLoading] = useState(false);
-
-  // ===== 同步用户数据到表单（仅在初始加载时） =====
   const [initialized, setInitialized] = useState(false);
 
   useEffect(() => {
     if (user && !initialized) {
-      // 历史存量 'followers' 保守降级为 'disabled'
-      const normalizedMsgPerm = !user.messagePermission || user.messagePermission === 'everyone'
-        ? 'everyone'
-        : 'disabled';
       setFormData({
-        messagePermission: normalizedMsgPerm,
         contentVisibility: user.contentVisibility || 'everyone',
       });
       setInitialized(true);
     }
   }, [user, initialized]);
 
-  // ===== 更新表单字段 =====
   const updateField = useCallback((field, value) => {
-    // 防止 Radix UI Select 意外触发的空值
     if (value === '' || value === undefined || value === null) {
       return;
     }
     setFormData((prev) => ({ ...prev, [field]: value }));
   }, []);
 
-  // ===== 提交表单 =====
   const handleSubmit = useCallback(async (e) => {
     e.preventDefault();
 
@@ -55,7 +41,6 @@ export function usePrivacySettings() {
 
     try {
       await userApi.updateProfile({
-        messagePermission: formData.messagePermission,
         contentVisibility: formData.contentVisibility,
       });
 
@@ -70,18 +55,9 @@ export function usePrivacySettings() {
   }, [formData, refreshUser]);
 
   return {
-    // ===== 表单数据 =====
-    /** 表单数据 */
     formData,
-
-    // ===== 操作函数 =====
-    /** 更新表单字段 */
     updateField,
-    /** 提交表单 */
     handleSubmit,
-
-    // ===== 加载状态 =====
-    /** 表单提交中 */
     loading,
   };
 }

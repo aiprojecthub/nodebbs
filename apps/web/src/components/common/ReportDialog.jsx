@@ -7,6 +7,7 @@ import { FormDialog } from '@/components/common/FormDialog';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { moderationApi } from '@/lib/api';
+import { clientExtensionRegistry } from '@/extensions/client';
 import { cn } from '@/lib/utils';
 
 const MIN_REASON_LENGTH = 10;
@@ -89,7 +90,7 @@ function getTypeText(reportType) {
     case 'user':
       return '用户';
     default:
-      return '内容';
+      return clientExtensionRegistry.getReportTarget(reportType)?.label || '内容';
   }
 }
 
