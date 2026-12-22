@@ -97,33 +97,7 @@ async function registriesPlugin(fastify) {
   });
 
   // ============ 3. 举报目标注册表 ============
-  const reportTargets = new Map();
-
-  fastify.decorate('reports', {
-    /**
-     * 注册可被举报的目标类型
-     * @param {string} type - 目标类型标识（如 'user' | 'topic' | 'post'）
-     * @param {object} handler
-     * @param {string} handler.label - 展示名称（用于通知文案）
-     * @param {(targetId: number, context?: { reporterId?: number }) => Promise<{ exists: boolean, name?: string }>} handler.exists
-     * @param {(targetId: number, context?: { reportId?: number, reporterId?: number }) => Promise<object|null>} handler.getDetail
-     * @param {(report: object) => Promise<void>} [handler.onReportCreated]
-     * @param {(targetId: number) => Promise<object>} [handler.getNotificationMeta]
-     */
-    registerTarget(type, handler) {
-      reportTargets.set(type, handler);
-      fastify.log.debug(`[扩展点] reports.target 已注册: ${type}`);
-    },
-    hasTarget(type) {
-      return reportTargets.has(type);
-    },
-    getTarget(type) {
-      return reportTargets.get(type) || null;
-    },
-    listTargetTypes() {
-      return Array.from(reportTargets.keys());
-    },
-  });
+  // 已升级为独立底座服务插件 plugins/reports.js（fastify.reports = ReportService）
 
   // ============ 4. 用户生命周期同步钩子 ============
   const beforeDeleteHooks = new Map();

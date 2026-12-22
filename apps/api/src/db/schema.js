@@ -140,40 +140,102 @@ export const notificationsRelations = relations(notifications, ({ one }) => ({
   }),
 }));
 
-// ============ Reports (举报) ============
+// ============ Report Cases (举报案件聚合表) ============
+export const reportCases = pgTable(
+  'report_cases',
+  {
+    ...$defaults,
+    reportType: varchar('report_type', { length: 50 }).notNull(), // 目标类型（如 user / topic / post / message / conversation）
+    targetId: integer('target_id').notNull(), // 被举报对象 ID
+    targetUserId: integer('target_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }), // 被举报主体用户 ID（便于累犯统计与用户处罚）
+    status: varchar('status', { length: 20 }).notNull().default('pending'), // pending | resolved | dismissed
+    reportCount: integer('report_count').notNull().default(1), // 聚合举报人次
+    priority: integer('priority').notNull().default(0), // 优先级分（按 desc 排序）
+    maxSeverity: varchar('max_severity', { length: 20 }).notNull().default('low'), // low | medium | high | critical
+    reasonSummary: jsonb('reason_summary').notNull().default({}), // 各 reasonCategory 计数汇总
+    targetSnapshot: jsonb('target_snapshot'), // 建案时固化的标准目标取证快照
+    latestReportedAt: timestamp('latest_reported_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(), // 最近一次追加举报时间
+    resolvedBy: integer('resolved_by').references(() => users.id, {
+      onDelete: 'set null',
+    }), // 处理人
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }), // 处理时间
+    resolutionActions: jsonb('resolution_actions'), // 执行过的处置动作及结果记录
+    resolverNote: text('resolver_note'), // 内部审计备注（不直接展示给用户）
+    reopenedCount: integer('reopened_count').notNull().default(0), // 重开次数
+  },
+  (table) => [
+    uniqueIndex('report_cases_active_target_uidx')
+      .on(table.reportType, table.targetId)
+      .where(sql`${table.status} = 'pending'`),
+    index('report_cases_status_priority_idx').on(
+      table.status,
+      table.priority,
+      table.latestReportedAt
+    ),
+    index('report_cases_target_idx').on(table.reportType, table.targetId),
+    index('report_cases_target_user_idx').on(table.targetUserId),
+    index('report_cases_type_status_idx').on(table.reportType, table.status),
+  ]
+);
+
+export const reportCasesRelations = relations(reportCases, ({ one, many }) => ({
+  targetUser: one(users, {
+    fields: [reportCases.targetUserId],
+    references: [users.id],
+    relationName: 'reportedTargetUser',
+  }),
+  resolver: one(users, {
+    fields: [reportCases.resolvedBy],
+    references: [users.id],
+    relationName: 'reportCaseResolver',
+  }),
+  reports: many(reports),
+}));
+
+// ============ Reports (举报明细表) ============
 export const reports = pgTable(
   'reports',
   {
     ...$defaults,
-    reportType: varchar('report_type', { length: 20 }).notNull(), // topic (话题), post (帖子), user (用户)
-    targetId: integer('target_id').notNull(), // 被举报对象的ID
+    caseId: integer('case_id')
+      .notNull()
+      .references(() => reportCases.id, { onDelete: 'cascade' }), // 所属聚合案件
+    reportType: varchar('report_type', { length: 50 }).notNull(),
+    targetId: integer('target_id').notNull(),
     reporterId: integer('reporter_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }), // 举报人
-    reason: text('reason').notNull(), // 举报原因
-    status: varchar('status', { length: 20 }).notNull().default('pending'), // pending (待处理), resolved (已解决), dismissed (已驳回)
-    resolvedBy: integer('resolved_by').references(() => users.id), // 处理人
-    resolvedAt: timestamp('resolved_at'), // 处理时间
-    resolverNote: text('resolver_note'), // 处理备注
+    reasonCategory: varchar('reason_category', { length: 50 })
+      .notNull()
+      .default('other'), // 结构化原因分类 key
+    reason: text('reason').notNull(), // 举报详细说明
+    evidenceSnapshot: jsonb('evidence_snapshot'), // 可选：按举报人视角独立固化的证据快照（如站内信前后文）
   },
   (table) => [
-    index('reports_type_idx').on(table.reportType),
-    index('reports_target_idx').on(table.targetId),
+    uniqueIndex('reports_case_reporter_uidx').on(table.caseId, table.reporterId),
+    index('reports_case_idx').on(table.caseId),
+    index('reports_target_reporter_idx').on(
+      table.reportType,
+      table.targetId,
+      table.reporterId
+    ),
     index('reports_reporter_idx').on(table.reporterId),
-    index('reports_status_idx').on(table.status),
   ]
 );
 
 export const reportsRelations = relations(reports, ({ one }) => ({
+  reportCase: one(reportCases, {
+    fields: [reports.caseId],
+    references: [reportCases.id],
+  }),
   reporter: one(users, {
     fields: [reports.reporterId],
     references: [users.id],
     relationName: 'reporter',
-  }),
-  resolver: one(users, {
-    fields: [reports.resolvedBy],
-    references: [users.id],
-    relationName: 'resolver',
   }),
 }));
 

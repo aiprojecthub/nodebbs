@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { AlertTriangle, Info } from 'lucide-react';
 import { toast } from 'sonner';
 import { FormDialog } from '@/components/common/FormDialog';
@@ -13,31 +13,30 @@ import { cn } from '@/lib/utils';
 const MIN_REASON_LENGTH = 10;
 const MAX_REASON_LENGTH = 500;
 
-const CONTENT_REPORT_PRESETS = [
+const FALLBACK_REASONS = [
   {
     key: 'spam',
     label: '垃圾广告',
     defaultReason: '涉嫌发布垃圾广告或违规推广引流内容',
+    requireDetail: false,
   },
   {
     key: 'harassment',
     label: '人身攻击',
     defaultReason: '存在人身攻击、辱骂或不友善言论',
+    requireDetail: false,
   },
   {
     key: 'illegal',
     label: '违法违规',
     defaultReason: '涉嫌发布违法违规、低俗或敏感不当内容',
-  },
-  {
-    key: 'flood',
-    label: '灌水刷屏',
-    defaultReason: '存在恶意灌水、重复刷屏或无意义内容',
+    requireDetail: false,
   },
   {
     key: 'misinfo',
     label: '虚假 / 侵权',
     defaultReason: '涉嫌传播虚假信息或抄袭侵犯他人权益',
+    requireDetail: false,
   },
   {
     key: 'other',
@@ -47,51 +46,25 @@ const CONTENT_REPORT_PRESETS = [
   },
 ];
 
-const USER_REPORT_PRESETS = [
-  {
-    key: 'spam',
-    label: '垃圾广告',
-    defaultReason: '该用户涉嫌发布垃圾广告或恶意营销引流',
-  },
-  {
-    key: 'harassment',
-    label: '恶意骚扰',
-    defaultReason: '该用户存在人身攻击、辱骂或恶意骚扰行为',
-  },
-  {
-    key: 'impersonation',
-    label: '冒充他人',
-    defaultReason: '该用户涉嫌冒充他人身份或使用虚假信息',
-  },
-  {
-    key: 'profile',
-    label: '资料违规',
-    defaultReason: '该用户的头像、昵称或个人简介包含违规内容',
-  },
-  {
-    key: 'flood',
-    label: '恶意刷屏',
-    defaultReason: '该用户存在持续灌水、刷屏等破坏社区秩序行为',
-  },
-  {
-    key: 'other',
-    label: '其他原因',
-    defaultReason: '',
-    requireDetail: true,
-  },
-];
+// 模块级元数据缓存（避免每次打开弹窗重复请求）
+let cachedReportMeta = null;
+let inflightMetaPromise = null;
 
-function getTypeText(reportType) {
-  switch (reportType) {
-    case 'topic':
-      return '话题';
-    case 'post':
-      return '回复';
-    case 'user':
-      return '用户';
-    default:
-      return clientExtensionRegistry.getReportTarget(reportType)?.label || '内容';
+function fetchReportMetaOnce() {
+  if (cachedReportMeta) return Promise.resolve(cachedReportMeta);
+  if (!inflightMetaPromise) {
+    inflightMetaPromise = moderationApi
+      .getReportMeta()
+      .then((data) => {
+        cachedReportMeta = data;
+        return data;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflightMetaPromise = null;
+      });
   }
+  return inflightMetaPromise;
 }
 
 export default function ReportDialog({
@@ -101,12 +74,39 @@ export default function ReportDialog({
   targetId,
   targetTitle,
 }) {
+  const [meta, setMeta] = useState(cachedReportMeta);
   const [selectedPresetKey, setSelectedPresetKey] = useState('');
   const [detail, setDetail] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const typeText = getTypeText(reportType);
-  const presets = reportType === 'user' ? USER_REPORT_PRESETS : CONTENT_REPORT_PRESETS;
+  useEffect(() => {
+    if (!open || meta) return;
+    let active = true;
+    fetchReportMetaOnce().then((data) => {
+      if (active && data) {
+        setMeta(data);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, meta]);
+
+  const targetMeta = meta?.targets?.[reportType] || null;
+  const typeText =
+    targetMeta?.label ||
+    clientExtensionRegistry.getReportTarget(reportType)?.label ||
+    '内容';
+
+  const presets = useMemo(() => {
+    if (Array.isArray(targetMeta?.reasons) && targetMeta.reasons.length > 0) {
+      return targetMeta.reasons;
+    }
+    if (Array.isArray(meta?.defaultReasons) && meta.defaultReasons.length > 0) {
+      return meta.defaultReasons;
+    }
+    return FALLBACK_REASONS;
+  }, [targetMeta, meta]);
 
   const selectedPreset = useMemo(
     () => presets.find((item) => item.key === selectedPresetKey) || null,
@@ -121,36 +121,29 @@ export default function ReportDialog({
     return trimmed.replace(prefixRegex, '') || trimmed;
   }, [targetTitle, typeText]);
 
-  const prefixText = selectedPreset ? `【${selectedPreset.label}】` : '';
-  const maxDetailLength = MAX_REASON_LENGTH - prefixText.length;
+  const trimmedDetail = detail.trim();
+  const isDetailRequired = !selectedPreset || Boolean(selectedPreset.requireDetail);
+  const remainingChars = Math.max(0, MIN_REASON_LENGTH - trimmedDetail.length);
 
-  // 组合提交给后端的举报原因
+  // 构造提交给后端的举报说明文本（原因分类单独走结构化 reasonCategory 字段）
   const finalReason = useMemo(() => {
-    const trimmedDetail = detail.trim();
     if (selectedPreset) {
       if (selectedPreset.requireDetail) {
-        return trimmedDetail ? `${prefixText}${trimmedDetail}` : '';
+        return trimmedDetail;
       }
       if (!trimmedDetail) {
-        return `${prefixText}${selectedPreset.defaultReason}`;
+        return selectedPreset.defaultReason || selectedPreset.label;
       }
-      const combined = `${prefixText}${trimmedDetail}`;
-      if (combined.length >= MIN_REASON_LENGTH) {
-        return combined;
-      }
-      return `${prefixText}${selectedPreset.defaultReason}；补充：${trimmedDetail}`;
+      return trimmedDetail;
     }
     return trimmedDetail;
-  }, [detail, prefixText, selectedPreset]);
+  }, [selectedPreset, trimmedDetail]);
 
-  const isDetailRequired = !selectedPreset || Boolean(selectedPreset.requireDetail);
-  const effectiveLength = detail.trim().length;
-  const remainingChars = Math.max(0, MIN_REASON_LENGTH - effectiveLength);
   const canSubmit =
     !submitting &&
     (isDetailRequired
-      ? effectiveLength >= MIN_REASON_LENGTH
-      : finalReason.length >= MIN_REASON_LENGTH);
+      ? trimmedDetail.length >= MIN_REASON_LENGTH
+      : finalReason.length >= 2);
 
   const resetForm = () => {
     setSelectedPresetKey('');
@@ -166,29 +159,26 @@ export default function ReportDialog({
 
   const handleSelectPreset = (preset) => {
     if (submitting) return;
-    if (selectedPresetKey === preset.key) {
-      setSelectedPresetKey('');
-      return;
-    }
-    setSelectedPresetKey(preset.key);
-    const nextPrefixLen = `【${preset.label}】`.length;
-    const nextMax = MAX_REASON_LENGTH - nextPrefixLen;
-    if (detail.length > nextMax) {
-      setDetail((prev) => prev.slice(0, nextMax));
-    }
+    setSelectedPresetKey((prev) => (prev === preset.key ? '' : preset.key));
   };
 
   const handleSubmit = async () => {
-    if (finalReason.length < MIN_REASON_LENGTH) {
-      toast.error(`请输入至少 ${MIN_REASON_LENGTH} 个字符的举报原因`);
+    if (!canSubmit) {
+      toast.error(`请输入至少 ${MIN_REASON_LENGTH} 个字符的举报说明`);
       return;
     }
 
     setSubmitting(true);
 
     try {
-      await moderationApi.createReport(reportType, targetId, finalReason);
-      toast.success('举报提交成功，我们会尽快处理');
+      const reasonCategory = selectedPreset?.key || 'other';
+      await moderationApi.createReport(
+        reportType,
+        targetId,
+        finalReason,
+        reasonCategory
+      );
+      toast.success('举报提交成功，我们会尽快核实处理');
       resetForm();
       onOpenChange(false);
     } catch (err) {
@@ -218,7 +208,7 @@ export default function ReportDialog({
           <span>举报{typeText}</span>
         </span>
       }
-      description="选择常见原因或填写具体说明，审核团队会尽快核实处理"
+      description="选择违规类型或填写具体说明，系统将固化取证上下文并交由审核团队核实处理"
       submitText="提交举报"
       onSubmit={handleSubmit}
       loading={submitting}
@@ -239,9 +229,9 @@ export default function ReportDialog({
           </div>
         )}
 
-        {/* 快捷举报原因标签 */}
+        {/* 快捷举报原因标签（由后端适配器元数据动态驱动） */}
         <div className="space-y-2">
-          <Label className="text-sm font-medium">举报类型</Label>
+          <Label className="text-sm font-medium">违规类型</Label>
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="快捷举报类型">
             {presets.map((preset) => {
               const isSelected = selectedPresetKey === preset.key;
@@ -271,7 +261,7 @@ export default function ReportDialog({
           <Label htmlFor="report-reason" className="text-sm font-medium">
             {isDetailRequired ? (
               <>
-                举报原因
+                举报说明
                 <span className="text-destructive ml-0.5">*</span>
               </>
             ) : (
@@ -293,19 +283,19 @@ export default function ReportDialog({
             onKeyDown={handleKeyDown}
             disabled={submitting}
             className="min-h-24 max-h-48 resize-none overflow-y-auto"
-            maxLength={maxDetailLength}
+            maxLength={MAX_REASON_LENGTH}
             autoFocus
           />
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
               {isDetailRequired && remainingChars > 0
-                ? effectiveLength > 0
+                ? trimmedDetail.length > 0
                   ? `还需输入 ${remainingChars} 个字符`
                   : `至少 ${MIN_REASON_LENGTH} 个字符，Ctrl/⌘ + Enter 快速提交`
                 : '按 Ctrl/⌘ + Enter 快速提交'}
             </span>
             <span className="tabular-nums shrink-0">
-              {detail.length}/{maxDetailLength}
+              {detail.length}/{MAX_REASON_LENGTH}
             </span>
           </div>
         </div>
@@ -313,7 +303,7 @@ export default function ReportDialog({
         {/* 轻量须知 */}
         <p className="flex items-start gap-1.5 text-xs text-muted-foreground leading-relaxed">
           <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-          <span>请如实提交举报，恶意或虚假举报将受到处罚；处理结果将在 24 小时内通过站内通知告知。</span>
+          <span>请如实提交举报，恶意或虚假举报将受到限制；处理结果将通过站内通知告知，您的身份不会泄露给被举报人。</span>
         </p>
       </div>
     </FormDialog>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import {
   LayoutDashboard,
@@ -36,6 +36,8 @@ import Link from '@/components/common/Link';
 import { cn } from '@/lib/utils';
 import { usePermission } from '@/hooks/usePermission';
 import { extensionRegistry } from '@/extensions';
+import { moderationApi } from '@/lib/api';
+import { REPORTS_UPDATED_EVENT } from '@/hooks/dashboard/useReportManagement';
 
 const EXTENSION_ICON_MAP = {
   Coins,
@@ -191,6 +193,35 @@ export function resolveDashboardBreadcrumb(pathname) {
 export default function DashboardSidebar({ onNavigate }) {
   const pathname = usePathname();
   const { hasPermission } = usePermission();
+  const canViewReports = hasPermission('dashboard.reports');
+  const [pendingReportsCount, setPendingReportsCount] = useState(0);
+
+  useEffect(() => {
+    if (!canViewReports) {
+      setPendingReportsCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const fetchPendingReports = async () => {
+      try {
+        const data = await moderationApi.getReportCaseStat();
+        if (!cancelled) {
+          setPendingReportsCount(Number(data?.pendingTotal) || 0);
+        }
+      } catch {
+        // 静默忽略侧边栏待办角标拉取失败
+      }
+    };
+
+    fetchPendingReports();
+    window.addEventListener(REPORTS_UPDATED_EVENT, fetchPendingReports);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(REPORTS_UPDATED_EVENT, fetchPendingReports);
+    };
+  }, [canViewReports]);
+
   const [openMenus, setOpenMenus] = useState({
     content: true,
     assets: true,
@@ -278,7 +309,12 @@ export default function DashboardSidebar({ onNavigate }) {
               active ? 'text-primary' : 'text-muted-foreground group-hover:text-sidebar-foreground',
             )}
           />
-          <span className="truncate">{item.label}</span>
+          <span className="truncate flex-1">{item.label}</span>
+          {item.href === '/dashboard/reports' && pendingReportsCount > 0 && (
+            <span className="ml-auto shrink-0 rounded-full bg-destructive px-1.5 py-0.5 text-[11px] leading-none font-medium text-white tabular-nums">
+              {pendingReportsCount > 99 ? '99+' : pendingReportsCount}
+            </span>
+          )}
         </Link>
       </div>
     );

@@ -94,6 +94,20 @@ async function notificationPlugin(fastify) {
     },
   });
 
+  notificationService.registerType('report_action_taken', {
+    category: 'system',
+    icon: 'alert-circle',
+    tone: 'danger',
+    actorMode: 'system',
+    format(item) {
+      return {
+        text: item.message || '管理员已对您的违规内容或行为进行了处理，请遵守社区规范',
+        actionUrl: item.actionUrl || null,
+        actionLabel: item.actionUrl ? '查看详情' : null,
+      };
+    },
+  });
+
   notificationService.registerType('moderation_approved', {
     category: 'system',
     icon: 'check-circle',

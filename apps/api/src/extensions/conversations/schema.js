@@ -12,7 +12,7 @@ import {
   primaryKey,
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
-import { users, reports } from '../../db/schema.js';
+import { users } from '../../db/schema.js';
 import { $defaults, $createdAt, $updatedAt } from '../../db/columns.js';
 
 // ============ Conversations (通用会话主表) ============
@@ -259,43 +259,6 @@ export const userConversationPreferencesRelations = relations(
   ({ one }) => ({
     user: one(users, {
       fields: [userConversationPreferences.userId],
-      references: [users.id],
-    }),
-  })
-);
-
-// ============ Conversation Report Snapshots (举报证据上下文快照表) ============
-// 举报站内信消息或会话时固化前后若干条上下文，防止对方撤回/删除销毁证据，
-// 同时保障管理员仅在受理举报时查阅本次取证片段，不开放无理由翻看用户私信。
-export const conversationReportSnapshots = pgTable(
-  'conversation_report_snapshots',
-  {
-    reportId: integer('report_id')
-      .primaryKey()
-      .references(() => reports.id, { onDelete: 'cascade' }),
-    reportType: varchar('report_type', { length: 20 }).notNull(), // 'message' | 'conversation'
-    conversationId: integer('conversation_id').notNull(),
-    targetMessageId: integer('target_message_id'),
-    reporterId: integer('reporter_id').references(() => users.id, {
-      onDelete: 'set null',
-    }),
-    snapshot: jsonb('snapshot').notNull(),
-    createdAt: $createdAt,
-  },
-  (table) => [
-    index('conversation_report_snapshots_conv_idx').on(table.conversationId),
-  ]
-);
-
-export const conversationReportSnapshotsRelations = relations(
-  conversationReportSnapshots,
-  ({ one }) => ({
-    report: one(reports, {
-      fields: [conversationReportSnapshots.reportId],
-      references: [reports.id],
-    }),
-    reporter: one(users, {
-      fields: [conversationReportSnapshots.reporterId],
       references: [users.id],
     }),
   })

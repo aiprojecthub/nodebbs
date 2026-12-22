@@ -634,6 +634,92 @@ export function createMessageService(fastify, conversationService, governanceSer
   }
 
   /**
+   * 内部共用撤回落库与未读扣减逻辑（支持外部事务 tx 参与原子提交）
+   */
+  async function executeRecallInTx(tx, msg, { enforceSenderId = null, now = new Date() } = {}) {
+    const updateConds = [
+      eq(messages.id, msg.id),
+      eq(messages.conversationId, msg.conversationId),
+      eq(messages.isRecalled, false),
+    ];
+    if (enforceSenderId != null) {
+      updateConds.push(eq(messages.senderId, enforceSenderId));
+    }
+
+    // 原子条件更新 is_recalled = false，彻底消除并发撤回导致的重复扣减竞态
+    const updated = await tx
+      .update(messages)
+      .set({ isRecalled: true, recalledAt: now })
+      .where(and(...updateConds))
+      .returning({ id: messages.id });
+
+    if (updated.length === 0) {
+      return { didRecall: false, affectedUserIds: [] };
+    }
+
+    const unreadConds = [
+      eq(conversationParticipants.conversationId, msg.conversationId),
+      sql`${conversationParticipants.unreadCount} > 0`,
+      or(
+        isNull(conversationParticipants.lastReadMessageId),
+        lt(conversationParticipants.lastReadMessageId, msg.id)
+      ),
+      or(
+        isNull(conversationParticipants.clearedBeforeMessageId),
+        lt(conversationParticipants.clearedBeforeMessageId, msg.id)
+      ),
+      sql`NOT EXISTS (
+        SELECT 1 FROM message_deletions md
+        WHERE md.message_id = ${msg.id}
+          AND md.user_id = ${conversationParticipants.userId}
+      )`,
+    ];
+    if (msg.senderId != null) {
+      unreadConds.push(sql`${conversationParticipants.userId} <> ${msg.senderId}`);
+    }
+
+    const unreadParticipants = await tx
+      .select({
+        id: conversationParticipants.id,
+        userId: conversationParticipants.userId,
+      })
+      .from(conversationParticipants)
+      .where(and(...unreadConds));
+
+    const affectedUserIds = [];
+    for (const p of unreadParticipants) {
+      affectedUserIds.push(p.userId);
+      await tx
+        .update(conversationParticipants)
+        .set({
+          unreadCount: sql`GREATEST(${conversationParticipants.unreadCount} - 1, 0)`,
+        })
+        .where(eq(conversationParticipants.id, p.id));
+    }
+
+    return { didRecall: true, affectedUserIds };
+  }
+
+  /**
+   * 撤回提交后的统一副作用（清未读缓存 + 广播 SSE 实时撤回事件）
+   */
+  async function finalizeRecallEffects(msg, { actorId, affectedUserIds, recalledAt }) {
+    if (affectedUserIds.length > 0) {
+      await conversationService.invalidateUnreadCache(affectedUserIds);
+    }
+    if (fastify.eventBus) {
+      const participantIds = await conversationService.listParticipantIds(msg.conversationId);
+      fastify.eventBus.emit(EVENTS.CONVERSATION_MESSAGE_RECALLED, {
+        conversationId: msg.conversationId,
+        messageId: msg.id,
+        recalledBy: actorId,
+        participantIds,
+        recalledAt: recalledAt.toISOString(),
+      });
+    }
+  }
+
+  /**
    * 限时撤回消息（事务内条件更新防并发双扣，自动跳过已读/已清空/已删该消息的成员）
    * @param {number} conversationId
    * @param {number} messageId
@@ -677,84 +763,15 @@ export function createMessageService(fastify, conversationService, governanceSer
     }
 
     const now = new Date();
-    const affectedUserIds = [];
-    let didRecall = false;
+    const { didRecall, affectedUserIds } = await db.transaction((tx) =>
+      executeRecallInTx(tx, msg, { enforceSenderId: currentUserId, now })
+    );
 
-    await db.transaction(async (tx) => {
-      // 原子条件更新 is_recalled = false，彻底消除并发撤回导致的重复扣减竞态
-      const updated = await tx
-        .update(messages)
-        .set({ isRecalled: true, recalledAt: now })
-        .where(
-          and(
-            eq(messages.id, messageId),
-            eq(messages.conversationId, conversationId),
-            eq(messages.senderId, currentUserId),
-            eq(messages.isRecalled, false)
-          )
-        )
-        .returning({ id: messages.id });
-
-      if (updated.length === 0) {
-        return;
-      }
-      didRecall = true;
-
-      // 仅对尚未读到、未清空、且未单人删除此消息的其他成员扣减未读计数
-      const unreadParticipants = await tx
-        .select({
-          id: conversationParticipants.id,
-          userId: conversationParticipants.userId,
-        })
-        .from(conversationParticipants)
-        .where(
-          and(
-            eq(conversationParticipants.conversationId, conversationId),
-            sql`${conversationParticipants.userId} <> ${currentUserId}`,
-            sql`${conversationParticipants.unreadCount} > 0`,
-            or(
-              isNull(conversationParticipants.lastReadMessageId),
-              lt(conversationParticipants.lastReadMessageId, messageId)
-            ),
-            or(
-              isNull(conversationParticipants.clearedBeforeMessageId),
-              lt(conversationParticipants.clearedBeforeMessageId, messageId)
-            ),
-            sql`NOT EXISTS (
-              SELECT 1 FROM message_deletions md
-              WHERE md.message_id = ${messageId}
-                AND md.user_id = ${conversationParticipants.userId}
-            )`
-          )
-        );
-
-      for (const p of unreadParticipants) {
-        affectedUserIds.push(p.userId);
-        await tx
-          .update(conversationParticipants)
-          .set({
-            unreadCount: sql`GREATEST(${conversationParticipants.unreadCount} - 1, 0)`,
-          })
-          .where(eq(conversationParticipants.id, p.id));
-      }
-    });
-
-    if (!didRecall) {
-      return { success: true, messageId, recalledAt: now };
-    }
-
-    if (affectedUserIds.length > 0) {
-      await conversationService.invalidateUnreadCache(affectedUserIds);
-    }
-
-    if (fastify.eventBus) {
-      const participantIds = await conversationService.listParticipantIds(conversationId);
-      fastify.eventBus.emit(EVENTS.CONVERSATION_MESSAGE_RECALLED, {
-        conversationId,
-        messageId,
-        recalledBy: currentUserId,
-        participantIds,
-        recalledAt: now.toISOString(),
+    if (didRecall) {
+      await finalizeRecallEffects(msg, {
+        actorId: currentUserId,
+        affectedUserIds,
+        recalledAt: now,
       });
     }
 
@@ -830,12 +847,63 @@ export function createMessageService(fastify, conversationService, governanceSer
     return { success: true };
   }
 
+  /**
+   * 管理员治理强制撤回消息（不受发送者身份与限时窗口约束，支持外部事务 tx 参与原子提交）
+   * @param {number} messageId
+   * @param {number} moderatorId
+   * @param {{ tx?: object }} [options]
+   */
+  async function forceRecallMessage(messageId, moderatorId, { tx: externalTx = null } = {}) {
+    const executor = externalTx || db;
+    const [msg] = await executor
+      .select({
+        id: messages.id,
+        conversationId: messages.conversationId,
+        senderId: messages.senderId,
+        isRecalled: messages.isRecalled,
+        recalledAt: messages.recalledAt,
+      })
+      .from(messages)
+      .where(eq(messages.id, messageId))
+      .limit(1);
+
+    if (!msg) {
+      return { success: false, alreadyRecalled: false, notFound: true };
+    }
+
+    if (msg.isRecalled) {
+      return { success: true, alreadyRecalled: true, messageId, recalledAt: msg.recalledAt };
+    }
+
+    const now = new Date();
+    const { didRecall, affectedUserIds } = externalTx
+      ? await executeRecallInTx(externalTx, msg, { now })
+      : await db.transaction((tx) => executeRecallInTx(tx, msg, { now }));
+
+    const afterCommit = didRecall
+      ? () => finalizeRecallEffects(msg, { actorId: moderatorId, affectedUserIds, recalledAt: now })
+      : null;
+
+    if (!externalTx && afterCommit) {
+      await afterCommit();
+    }
+
+    return {
+      success: true,
+      alreadyRecalled: !didRecall,
+      messageId,
+      recalledAt: now,
+      afterCommit,
+    };
+  }
+
   return {
     checkCanSend,
     getConversationDetail,
     listMessages,
     sendMessage,
     recallMessage,
+    forceRecallMessage,
     deleteMessageForUser,
   };
 }

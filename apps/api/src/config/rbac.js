@@ -21,6 +21,7 @@ export const MODULE_OPTIONS = [
   { value: 'post', label: '回复' },
   { value: 'tag', label: '标签' },
   { value: 'user', label: '用户' },
+  { value: 'report', label: '举报' },
   { value: 'conversation', label: '站内信' },
   { value: 'upload', label: '上传' },
   { value: 'system', label: '系统' },
@@ -426,6 +427,16 @@ export const SYSTEM_PERMISSIONS = [
     conditions: [],
   },
 
+  // ========== 举报权限 ==========
+  {
+    slug: 'report.create',
+    name: '提交举报',
+    module: 'report',
+    action: 'create',
+    isSystem: true,
+    conditions: ['rateLimit', 'accountAge', 'timeRange'],
+  },
+
   // ========== 站内信权限 ==========
   {
     slug: 'conversation.send',
@@ -704,6 +715,8 @@ export const ROLE_PERMISSION_MAP = {
     'tag.read', 'tag.create',
     // 站内信
     'conversation.send', 'conversation.initiate',
+    // 举报
+    'report.create',
   ],
 
   // 访客：只有查看权限

@@ -60,5 +60,5 @@ async function conversationsPlugin(fastify) {
 
 export default fp(conversationsPlugin, {
   name: 'conversations',
-  dependencies: ['db', 'settings', 'event-bus', 'registries'],
+  dependencies: ['db', 'settings', 'event-bus', 'registries', 'reports'],
 });

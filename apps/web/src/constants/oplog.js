@@ -38,6 +38,8 @@ export const ACTION_VERB_LABELS = {
   anonymize: '匿名化',
   report_resolve: '处理',
   report_dismiss: '驳回',
+  report_reopen: '重开',
+  warn: '警告',
   setting_update: '修改',
 };
 
@@ -65,6 +67,8 @@ export const ACTION_COLORS = {
   anonymize: 'text-red-600',
   report_resolve: 'text-green-600',
   report_dismiss: 'text-yellow-600',
+  report_reopen: 'text-blue-600',
+  warn: 'text-orange-600',
   oauth_link: 'text-blue-600',
   oauth_unlink: 'text-yellow-600',
   delete_revision: 'text-red-600',
@@ -91,6 +95,8 @@ export const ACTION_FILTER_OPTIONS = [
   { value: 'edit_resubmit', label: '编辑后重新提交' },
   { value: 'report_resolve', label: '处理举报' },
   { value: 'report_dismiss', label: '驳回举报' },
+  { value: 'report_reopen', label: '重开举报' },
+  { value: 'warn', label: '警告用户' },
   { value: 'oauth_link', label: '关联三方账号' },
   { value: 'oauth_unlink', label: '解绑三方账号' },
   { value: 'delete_revision', label: '删除编辑历史' },

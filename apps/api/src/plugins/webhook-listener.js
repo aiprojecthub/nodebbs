@@ -135,16 +135,47 @@ const CORE_WEBHOOK_EVENTS = [
     group: 'moderation',
     source: 'core',
     formatMessage(data, { buildSiteLink }) {
+      const caseTag = data.caseId ? `案件 #${data.caseId}` : `#${data.id ?? '-'}`;
       return {
-        title: `收到新举报 (#${data.id ?? '-'})`,
-        summary: data.reason ? `举报原因：${String(data.reason).slice(0, 200)}` : '收到一条新的违规举报，请及时处理。',
+        title: `收到新举报 (${caseTag})`,
+        summary: data.reason
+          ? `举报原因：${String(data.reason).slice(0, 200)}`
+          : '收到一条新的违规举报，请及时处理。',
         fields: [
           { label: '举报类型', value: String(data.reportType || '-') },
           { label: '目标 ID', value: String(data.targetId ?? '-') },
+          { label: '原因分类', value: String(data.reasonCategory || '-') },
+          { label: '严重级别', value: String(data.severity || 'low') },
+          { label: '累计举报人数', value: String(data.reportCount ?? 1) },
           { label: '举报人 ID', value: String(data.reporterId ?? '-') },
         ],
         url: buildSiteLink('/dashboard/reports'),
         level: 'danger',
+      };
+    },
+  },
+  {
+    event: EVENTS.REPORT_CASE_RESOLVED,
+    label: '举报案件结案',
+    description: '管理员处理或驳回举报案件时触发，可用于外部治理审计归档',
+    group: 'moderation',
+    source: 'core',
+    formatMessage(data, { buildSiteLink }) {
+      const verdictText = data.verdict === 'resolve' ? '确认违规并处理' : '驳回举报';
+      const actionLabels = Array.isArray(data.resolutionActions)
+        ? data.resolutionActions.map((a) => a.label || a.key).filter(Boolean).join('、')
+        : '';
+      return {
+        title: `举报案件已结案 (#${data.caseId ?? '-'})`,
+        summary: `处理结果：${verdictText}${actionLabels ? `（${actionLabels}）` : ''}`,
+        fields: [
+          { label: '案件 ID', value: String(data.caseId ?? '-') },
+          { label: '举报类型', value: String(data.reportType || '-') },
+          { label: '目标 ID', value: String(data.targetId ?? '-') },
+          { label: '处理管理员 ID', value: String(data.resolvedBy ?? '-') },
+        ],
+        url: buildSiteLink('/dashboard/reports'),
+        level: data.verdict === 'resolve' ? 'warning' : 'info',
       };
     },
   },

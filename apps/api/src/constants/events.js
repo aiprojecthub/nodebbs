@@ -14,7 +14,8 @@
  *   USER_CHECKIN  → { userId, streak }
  *   USER_DELETION_REQUESTED → { userId, username }
  *   USER_DELETED  → { userId, username }
- *   REPORT_CREATED → { id, reportType, targetId, reporterId, reason, createdAt }
+ *   REPORT_CREATED → { id, caseId, reportType, targetId, targetUserId, reporterId, reasonCategory, severity, reportCount, reason, createdAt }
+ *   REPORT_CASE_RESOLVED → { caseId, reportType, targetId, targetUserId, verdict, resolvedBy, resolutionActions, resolvedAt }
  *   PAYMENT_ORDER_PAID → { orderNo, bizType, bizOrderNo, userId, amount, currency, provider, paidAt }
  *   RBAC_ROLE_PERMISSIONS_CHANGED → { roleId, roleSlug }
  *   BADGE_DELETED → { badgeId }
@@ -36,6 +37,7 @@ export const EVENTS = {
   USER_DELETION_REQUESTED: 'user.deletion_requested',
   USER_DELETED: 'user.deleted',
   REPORT_CREATED: 'report.created',
+  REPORT_CASE_RESOLVED: 'report.case_resolved',
   PAYMENT_ORDER_PAID: 'payment.order_paid',
   RBAC_ROLE_PERMISSIONS_CHANGED: 'rbac.role_permissions_changed',
   BADGE_DELETED: 'badge.deleted',

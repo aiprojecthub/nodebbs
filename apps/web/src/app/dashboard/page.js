@@ -3,7 +3,8 @@
 import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageHeader } from '@/components/common/PageHeader';
-import { Users, FolderTree, FileText, MessageSquare } from 'lucide-react';
+import Link from '@/components/common/Link';
+import { Users, FolderTree, FileText, MessageSquare, Flag } from 'lucide-react';
 import { dashboardApi } from '@/lib/api';
 
 export default function AdminDashboard() {
@@ -12,6 +13,7 @@ export default function AdminDashboard() {
     totalCategories: 0,
     totalTopics: 0,
     totalPosts: 0,
+    pendingReportCases: 0,
   });
   const [loading, setLoading] = useState(true);
 
@@ -27,6 +29,7 @@ export default function AdminDashboard() {
         totalCategories: data.totalCategories || 0,
         totalTopics: data.totalTopics || 0,
         totalPosts: data.totalPosts || 0,
+        pendingReportCases: data.pendingReportCases || 0,
       });
     } catch (err) {
       console.error('获取统计数据失败:', err);
@@ -60,6 +63,13 @@ export default function AdminDashboard() {
       icon: MessageSquare,
       color: 'text-orange-500',
     },
+    {
+      title: '待处理举报',
+      value: stats.pendingReportCases,
+      icon: Flag,
+      color: stats.pendingReportCases > 0 ? 'text-destructive' : 'text-muted-foreground',
+      href: '/dashboard/reports',
+    },
   ];
 
   return (
@@ -70,13 +80,12 @@ export default function AdminDashboard() {
       />
 
       {/* Stats grid - GitHub style */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
         {statCards.map((stat) => {
           const Icon = stat.icon;
-          return (
+          const cardContent = (
             <div
-              key={stat.title}
-              className="border border-border rounded-lg p-4 bg-card hover:border-muted-foreground/50 transition-colors"
+              className="border border-border rounded-lg p-4 bg-card hover:border-muted-foreground/50 transition-colors h-full"
             >
               <div className="flex items-center justify-between mb-3">
                 <span className="text-sm text-muted-foreground font-medium">
@@ -84,11 +93,21 @@ export default function AdminDashboard() {
                 </span>
                 <Icon className={`h-5 w-5 ${stat.color}`} />
               </div>
-              <div className="text-3xl font-semibold">
+              <div className="text-3xl font-semibold tabular-nums">
                 {loading ? '-' : stat.value.toLocaleString()}
               </div>
             </div>
           );
+
+          if (stat.href) {
+            return (
+              <Link key={stat.title} href={stat.href} className="block">
+                {cardContent}
+              </Link>
+            );
+          }
+
+          return <div key={stat.title}>{cardContent}</div>;
         })}
       </div>
 

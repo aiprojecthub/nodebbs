@@ -525,46 +525,53 @@ export const notificationApi = {
 
 // ============= 审核 API =============
 export const moderationApi = {
-  // 新的统一举报接口
-  async createReport(reportType, targetId, reason) {
-    return apiClient.post('/moderation/reports', { reportType, targetId, reason });
+  // 获取举报目标与原因预设元数据（零硬编码）
+  async getReportMeta() {
+    return apiClient.get('/moderation/reports/meta');
   },
 
-  // 举报话题
-  async reportTopic(topicId, reason) {
-    return apiClient.post('/moderation/reports', { 
-      reportType: 'topic', 
-      targetId: topicId, 
-      reason 
-    });
+  // 统一举报提交接口（支持结构化 reasonCategory + reason）
+  async createReport(reportType, targetId, reason, reasonCategory = undefined) {
+    const payload = { reportType, targetId, reason };
+    if (reasonCategory) {
+      payload.reasonCategory = reasonCategory;
+    }
+    return apiClient.post('/moderation/reports', payload);
   },
 
-  // 举报回复
-  async reportPost(postId, reason) {
-    return apiClient.post('/moderation/reports', { 
-      reportType: 'post', 
-      targetId: postId, 
-      reason 
-    });
+  // 获取举报案件统计与可见类型/原因元数据（版主/管理员）
+  async getReportCaseStat() {
+    return apiClient.get('/moderation/report-cases/stat');
   },
 
-  // 举报用户
-  async reportUser(userId, reason) {
-    return apiClient.post('/moderation/reports', { 
-      reportType: 'user', 
-      targetId: userId, 
-      reason 
-    });
+  // 获取举报案件聚合列表（版主/管理员）
+  async getReportCases(params = {}) {
+    const query = {
+      reportType: params.reportType || 'all',
+      status: params.status || 'pending',
+      reasonCategory: params.reasonCategory || 'all',
+      sort: params.sort || 'priority',
+      page: params.page || 1,
+      limit: params.limit || 20,
+    };
+    if (params.search) query.search = params.search;
+    if (params.targetUserId) query.targetUserId = params.targetUserId;
+    return apiClient.get('/moderation/report-cases', query);
   },
 
-  // 获取举报列表 (版主/管理员)
-  async getReports(reportType = 'all', status = 'pending', page = 1, limit = 20, search = '') {
-    return apiClient.get('/moderation/reports', { reportType, status, page, limit, search });
+  // 获取单个举报案件详情（含举报明细、快照与有权限执行的处置动作）
+  async getReportCaseDetail(caseId) {
+    return apiClient.get(`/moderation/report-cases/${caseId}`);
   },
 
-  // 处理举报 (版主/管理员)
-  async resolveReport(id, action, note = '') {
-    return apiClient.patch(`/moderation/reports/${id}/resolve`, { action, note });
+  // 结案处理（支持组合处置：targetAction + userAction + banDuration + note）
+  async resolveReportCase(caseId, payload) {
+    return apiClient.post(`/moderation/report-cases/${caseId}/resolve`, payload);
+  },
+
+  // 重新打开已结案件
+  async reopenReportCase(caseId, note = '') {
+    return apiClient.post(`/moderation/report-cases/${caseId}/reopen`, { note });
   },
 
   // 封禁用户 (管理员)

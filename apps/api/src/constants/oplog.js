@@ -19,6 +19,8 @@ export const OPLOG_ACTIONS = {
   RESUBMIT: 'resubmit',
   REPORT_RESOLVE: 'report_resolve',
   REPORT_DISMISS: 'report_dismiss',
+  REPORT_REOPEN: 'report_reopen',
+  WARN: 'warn',
   OAUTH_LINK: 'oauth_link',
   OAUTH_UNLINK: 'oauth_unlink',
   DELETE_REVISION: 'delete_revision',
