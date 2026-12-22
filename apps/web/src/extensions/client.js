@@ -6,8 +6,9 @@
  * 将各扩展的 Provider / 全局小部件 / UI 插槽绑定到 extensionRegistry 的拓扑序上，
  * 使 RootLayout 无需硬编码嵌套多个扩展 Provider。
  */
+import { useMemo } from 'react';
 import { extensionRegistry } from '@/extensions';
-import { LedgerProvider } from '@/extensions/ledger/contexts/LedgerContext';
+import { LedgerProvider, useLedger } from '@/extensions/ledger/contexts/LedgerContext';
 import { ledgerApi } from '@/extensions/ledger/api';
 import { DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/constants';
 import {
@@ -25,6 +26,10 @@ import {
   HeaderMembershipSubtitle,
   HeaderMembershipMenuItem,
 } from '@/extensions/membership/components/HeaderMembershipSlots';
+import {
+  MembershipProvider,
+  useMembership,
+} from '@/extensions/membership/contexts/MembershipContext';
 import { Mail } from 'lucide-react';
 import { HeaderConversationsBadgeButton } from '@/extensions/conversations/components/HeaderConversationsSlots';
 import { ConversationsProvider } from '@/extensions/conversations/contexts/ConversationsContext';
@@ -70,6 +75,14 @@ function PaymentExtensionProvider({ initialData, children }) {
 
 function ConversationsExtensionProvider({ children }) {
   return <ConversationsProvider>{children}</ConversationsProvider>;
+}
+
+function MembershipExtensionProvider({ initialData, children }) {
+  return (
+    <MembershipProvider hasPurchasablePlans={Boolean(initialData?.hasPurchasablePlans)}>
+      {children}
+    </MembershipProvider>
+  );
 }
 
 const CLIENT_BINDINGS = {
@@ -147,6 +160,7 @@ const CLIENT_BINDINGS = {
     },
   },
   membership: {
+    providers: [MembershipExtensionProvider],
     slots: {
       'header.userMenu.subtitle': [
         { key: 'membership-subtitle', order: 10, component: HeaderMembershipSubtitle },
@@ -249,3 +263,28 @@ export const clientExtensionRegistry = {
     return false;
   },
 };
+
+/**
+ * 组合根提供的客户端扩展运行时导航能力（供个人中心侧边栏等通用布局消费，避免布局反向 import 具体扩展）
+ */
+export function useExtensionCapabilities(user) {
+  const { hasPurchasablePlans } = useMembership();
+
+  return useMemo(
+    () => ({
+      membership: hasPurchasablePlans || Boolean(user?.membership),
+    }),
+    [hasPurchasablePlans, user?.membership],
+  );
+}
+
+/**
+ * 组合根提供的可选扩展安全 Hooks（对应扩展未启用时自动返回安全降级默认值，供跨扩展解耦消费）
+ */
+export function useOptionalPayment() {
+  return usePayment();
+}
+
+export function useOptionalLedger() {
+  return useLedger();
+}

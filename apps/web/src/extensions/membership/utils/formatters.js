@@ -23,3 +23,16 @@ export function formatMembershipExpiry(membership) {
   const d = String(expires.getDate()).padStart(2, '0');
   return { label: `${y}-${m}-${d} 到期`, expiringSoon: false };
 }
+
+/**
+ * 判断周期套餐是否支持使用当前已启用的站内货币结算
+ * @param {object|null|undefined} sku
+ * @param {Array<{ code?: string, isActive?: boolean }>} activeCurrencies
+ * @returns {boolean}
+ */
+export function isSkuLedgerPayable(sku, activeCurrencies = []) {
+  if (!sku?.allowLedgerPay || !Array.isArray(activeCurrencies) || activeCurrencies.length === 0) {
+    return false;
+  }
+  return activeCurrencies.some((c) => c.code === sku.currencyCode && c.isActive !== false);
+}

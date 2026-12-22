@@ -1,7 +1,9 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import { AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
+import Link from '@/components/common/Link';
 import { FormDialog } from '@/components/common/FormDialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -34,6 +36,7 @@ export function MembershipSkuDialog({
   plan,
   editingSku,
   currencies = [],
+  hasPaymentProviders = true,
   onSaved,
 }) {
   const ledgerService = clientExtensionRegistry.getService('ledger');
@@ -331,33 +334,51 @@ export function MembershipSkuDialog({
         )}
 
         {showFiat && (
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="skuFiat">人民币售价（元）*</Label>
-              <Input
-                id="skuFiat"
-                type="number"
-                min="0.01"
-                step="0.01"
-                value={form.fiatYuanInput}
-                onChange={(e) => setForm((p) => ({ ...p, fiatYuanInput: e.target.value }))}
-                placeholder="例如 19.90"
-                className="tabular-nums"
-              />
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="skuFiat">人民币售价（元）*</Label>
+                <Input
+                  id="skuFiat"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={form.fiatYuanInput}
+                  onChange={(e) => setForm((p) => ({ ...p, fiatYuanInput: e.target.value }))}
+                  placeholder="例如 19.90"
+                  className="tabular-nums"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="skuOrigFiat">划线原价（元，选填）</Label>
+                <Input
+                  id="skuOrigFiat"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={form.originalFiatYuanInput}
+                  onChange={(e) => setForm((p) => ({ ...p, originalFiatYuanInput: e.target.value }))}
+                  placeholder="例如 29.90"
+                  className="tabular-nums"
+                />
+              </div>
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="skuOrigFiat">划线原价（元，选填）</Label>
-              <Input
-                id="skuOrigFiat"
-                type="number"
-                min="0.01"
-                step="0.01"
-                value={form.originalFiatYuanInput}
-                onChange={(e) => setForm((p) => ({ ...p, originalFiatYuanInput: e.target.value }))}
-                placeholder="例如 29.90"
-                className="tabular-nums"
-              />
-            </div>
+
+            {!hasPaymentProviders && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                <span>
+                  当前站点尚未启用任何在线支付渠道，保存后用户暂无法通过人民币支付；请前往
+                  <Link
+                    href="/dashboard/payment"
+                    className="mx-1 underline font-medium hover:opacity-80"
+                  >
+                    支付管理
+                  </Link>
+                  完成配置。
+                </span>
+              </div>
+            )}
           </div>
         )}
 

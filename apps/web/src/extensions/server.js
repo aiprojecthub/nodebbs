@@ -34,6 +34,14 @@ const SERVER_LOADERS = {
       providers: Array.isArray(providers) ? providers : [],
     };
   },
+  membership: async ({ request, swallow }) => {
+    const data = await request('/membership/plans').catch(
+      swallow('/membership/plans'),
+    );
+    return {
+      hasPurchasablePlans: Array.isArray(data?.items) && data.items.length > 0,
+    };
+  },
 };
 
 /**

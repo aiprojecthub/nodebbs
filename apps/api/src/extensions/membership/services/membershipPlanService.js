@@ -72,13 +72,15 @@ export async function listPlans({ includeInactive = false, fastify = null } = {}
       skusByPlan.get(sku.planId).push(enrichedSku);
     }
 
-    return planRows.map((r) => ({
+    const plans = planRows.map((r) => ({
       ...r.plan,
       roleName: r.roleName || null,
       roleSlug: r.roleSlug || null,
       roleColor: r.roleColor || null,
       skus: skusByPlan.get(r.plan.id) || [],
     }));
+
+    return includeInactive ? plans : plans.filter((p) => p.skus.length > 0);
   };
 
   if (!includeInactive && fastify?.cache?.remember) {

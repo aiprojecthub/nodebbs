@@ -5,6 +5,7 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Crown } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatMembershipExpiry } from '@/extensions/membership/utils/formatters';
+import { useMembership } from '@/extensions/membership/contexts/MembershipContext';
 
 /**
  * Header 用户下拉菜单副标题插槽（展示当前会员等级与到期提示）
@@ -37,9 +38,12 @@ export function HeaderMembershipSubtitle({ user }) {
 }
 
 /**
- * Header 用户下拉菜单入口插槽（扩展启用即展示）
+ * Header 用户下拉菜单入口插槽（存在可购会员方案或当前持有有效会员时展示）
  */
-export function HeaderMembershipMenuItem() {
+export function HeaderMembershipMenuItem({ user }) {
+  const { hasPurchasablePlans } = useMembership();
+  if (!hasPurchasablePlans && !user?.membership) return null;
+
   return (
     <DropdownMenuItem asChild>
       <Link href="/profile/membership" className="cursor-pointer flex items-center gap-2">

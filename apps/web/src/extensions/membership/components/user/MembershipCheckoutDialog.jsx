@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { DialogFooter } from '@/components/ui/dialog';
-import { clientExtensionRegistry } from '@/extensions/client';
+import { clientExtensionRegistry, useOptionalLedger } from '@/extensions/client';
+import { isSkuLedgerPayable } from '@/extensions/membership/utils/formatters';
 import {
   formatFen,
   fallbackFormatCurrencyAmount,
@@ -28,10 +29,11 @@ export function MembershipCheckoutDialog({
   onConfirm,
 }) {
   const ledgerService = clientExtensionRegistry.getService('ledger');
+  const { currencies: activeCurrencies } = useOptionalLedger();
   const formatAmount = ledgerService?.formatCurrencyAmount || fallbackFormatCurrencyAmount;
   const [payMethod, setPayMethod] = useState('ledger');
 
-  const canLedgerPay = Boolean(sku?.allowLedgerPay && ledgerService);
+  const canLedgerPay = isSkuLedgerPayable(sku, activeCurrencies);
   const canFiatPay = Boolean(sku?.fiatPriceFen > 0 && paymentProviders.length > 0);
 
   useEffect(() => {

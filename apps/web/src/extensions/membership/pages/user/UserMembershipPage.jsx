@@ -6,8 +6,13 @@ import { ReceiptText, Crown } from 'lucide-react';
 import { toast } from 'sonner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/contexts/AuthContext';
-import { clientExtensionRegistry } from '@/extensions/client';
+import {
+  clientExtensionRegistry,
+  useOptionalLedger,
+  useOptionalPayment,
+} from '@/extensions/client';
 import { membershipApi } from '@/extensions/membership/api';
+import { isSkuLedgerPayable } from '@/extensions/membership/utils/formatters';
 import { MembershipStatusCard } from '@/extensions/membership/components/user/MembershipStatusCard';
 import { MembershipPlanGrid } from '@/extensions/membership/components/user/MembershipPlanGrid';
 import { MembershipCheckoutDialog } from '@/extensions/membership/components/user/MembershipCheckoutDialog';
@@ -23,6 +28,8 @@ export default function UserMembershipPage() {
   const tabParam = searchParams.get('tab');
   const ledgerService = clientExtensionRegistry.getService('ledger');
   const paymentService = clientExtensionRegistry.getService('payment');
+  const { currencies: activeCurrencies } = useOptionalLedger();
+  const { providers: initialPaymentProviders } = useOptionalPayment();
   const PaymentCheckoutDialog = paymentService?.CheckoutDialog;
 
   const [activeTab, setActiveTab] = useState(() => (tabParam === 'orders' ? 'orders' : 'plans'));
@@ -38,7 +45,7 @@ export default function UserMembershipPage() {
   const [myStatus, setMyStatus] = useState({ active: null, activeMemberships: [] });
   const [pendingOrder, setPendingOrder] = useState(null);
   const [accounts, setAccounts] = useState([]);
-  const [paymentProviders, setPaymentProviders] = useState([]);
+  const [paymentProviders, setPaymentProviders] = useState(initialPaymentProviders);
   const [selectedSkuByPlan, setSelectedSkuByPlan] = useState({});
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
 
@@ -125,6 +132,16 @@ export default function UserMembershipPage() {
   const handleOpenConfirm = (plan, sku) => {
     if (!isAuthenticated) {
       openLoginDialog?.();
+      return;
+    }
+    const canLedger = isSkuLedgerPayable(sku, activeCurrencies);
+    const canFiat = Boolean(sku?.fiatPriceFen > 0 && paymentProviders.length > 0);
+    if (!canLedger && !canFiat) {
+      toast.error(
+        sku?.fiatPriceFen > 0
+          ? '暂未配置在线支付渠道，暂时无法购买，请联系管理员'
+          : '当前套餐暂未配置可用的支付方式，请联系管理员',
+      );
       return;
     }
     checkoutIdemKeyRef.current = generateIdemKey('member');

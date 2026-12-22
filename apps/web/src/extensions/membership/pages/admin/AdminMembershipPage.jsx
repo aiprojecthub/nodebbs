@@ -8,8 +8,9 @@ import { PageHeader } from '@/components/common/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { rbacApi } from '@/lib/api';
-import { clientExtensionRegistry } from '@/extensions/client';
+import { clientExtensionRegistry, useOptionalPayment } from '@/extensions/client';
 import { membershipApi } from '@/extensions/membership/api';
+import { useMembership } from '@/extensions/membership/contexts/MembershipContext';
 import { MembershipPlansTab } from '@/extensions/membership/components/admin/MembershipPlansTab';
 import { MembershipMembersTab } from '@/extensions/membership/components/admin/MembershipMembersTab';
 import { MembershipPlanDialog } from '@/extensions/membership/components/admin/MembershipPlanDialog';
@@ -22,6 +23,9 @@ import { MembershipOrdersTable } from '@/extensions/membership/components/shared
  */
 export default function AdminMembershipPage() {
   const ledgerService = clientExtensionRegistry.getService('ledger');
+  const paymentService = clientExtensionRegistry.getService('payment');
+  const { hasPaymentProviders: ssrHasPaymentProviders } = useOptionalPayment();
+  const { refreshMembershipPlans } = useMembership();
   const searchParams = useSearchParams();
   const tabParam = searchParams.get('tab');
   const keywordParam = searchParams.get('keyword') || '';
@@ -41,6 +45,7 @@ export default function AdminMembershipPage() {
   const [plansLoading, setPlansLoading] = useState(true);
   const [roles, setRoles] = useState([]);
   const [currencies, setCurrencies] = useState([]);
+  const [hasPaymentProviders, setHasPaymentProviders] = useState(ssrHasPaymentProviders);
 
   const [planDialogOpen, setPlanDialogOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState(null);
@@ -52,6 +57,8 @@ export default function AdminMembershipPage() {
   const [grantDialogOpen, setGrantDialogOpen] = useState(false);
   const [membersRefreshKey, setMembersRefreshKey] = useState(0);
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
+  const [togglingPlanIds, setTogglingPlanIds] = useState(() => new Set());
+  const [togglingSkuIds, setTogglingSkuIds] = useState(() => new Set());
 
   const fetchPlans = useCallback(async () => {
     setPlansLoading(true);
@@ -81,7 +88,15 @@ export default function AdminMembershipPage() {
         // 忽略
       }
     }
-  }, [ledgerService]);
+    if (paymentService?.api?.getProviders) {
+      try {
+        const list = await paymentService.api.getProviders();
+        setHasPaymentProviders(Array.isArray(list) && list.length > 0);
+      } catch {
+        // 忽略
+      }
+    }
+  }, [ledgerService, paymentService]);
 
   useEffect(() => {
     fetchPlans();
@@ -93,6 +108,7 @@ export default function AdminMembershipPage() {
       await membershipApi.admin.deletePlan(plan.id);
       toast.success('会员等级已删除');
       fetchPlans();
+      refreshMembershipPlans();
     } catch (error) {
       toast.error(error.message || '删除失败');
     }
@@ -103,8 +119,72 @@ export default function AdminMembershipPage() {
       await membershipApi.admin.deleteSku(sku.id);
       toast.success('周期套餐已删除');
       fetchPlans();
+      refreshMembershipPlans();
     } catch (error) {
       toast.error(error.message || '删除失败');
+    }
+  };
+
+  const handleTogglePlanActive = async (plan) => {
+    const nextActive = !plan.isActive;
+    setTogglingPlanIds((prev) => {
+      const next = new Set(prev);
+      next.add(plan.id);
+      return next;
+    });
+    try {
+      await membershipApi.admin.updatePlan(plan.id, { isActive: nextActive });
+      setPlans((prev) =>
+        prev.map((p) => (p.id === plan.id ? { ...p, isActive: nextActive } : p)),
+      );
+      toast.success(nextActive ? `「${plan.name}」已启用` : `「${plan.name}」已停用`);
+      refreshMembershipPlans();
+    } catch (error) {
+      toast.error(error.message || '状态更新失败');
+    } finally {
+      setTogglingPlanIds((prev) => {
+        const next = new Set(prev);
+        next.delete(plan.id);
+        return next;
+      });
+    }
+  };
+
+  const handleToggleSkuActive = async (plan, sku) => {
+    const nextActive = !sku.isActive;
+    setTogglingSkuIds((prev) => {
+      const next = new Set(prev);
+      next.add(sku.id);
+      return next;
+    });
+    try {
+      await membershipApi.admin.updateSku(sku.id, { isActive: nextActive });
+      setPlans((prev) =>
+        prev.map((p) =>
+          p.id === plan.id
+            ? {
+                ...p,
+                skus: (p.skus || []).map((s) =>
+                  s.id === sku.id ? { ...s, isActive: nextActive } : s,
+                ),
+              }
+            : p,
+        ),
+      );
+      toast.success(
+        nextActive
+          ? `「${plan.name} · ${sku.name}」已上架`
+          : `「${plan.name} · ${sku.name}」已停售`,
+      );
+      refreshMembershipPlans();
+    } catch (error) {
+      toast.error(error.message || '状态更新失败');
+    } finally {
+      setTogglingSkuIds((prev) => {
+        const next = new Set(prev);
+        next.delete(sku.id);
+        return next;
+      });
     }
   };
 
@@ -162,6 +242,8 @@ export default function AdminMembershipPage() {
           <MembershipPlansTab
             plans={plans}
             loading={plansLoading}
+            togglingPlanIds={togglingPlanIds}
+            togglingSkuIds={togglingSkuIds}
             onCreatePlan={() => {
               setEditingPlan(null);
               setPlanDialogOpen(true);
@@ -171,6 +253,7 @@ export default function AdminMembershipPage() {
               setPlanDialogOpen(true);
             }}
             onDeletePlan={handleDeletePlan}
+            onTogglePlanActive={handleTogglePlanActive}
             onCreateSku={(plan) => {
               setSkuTargetPlan(plan);
               setEditingSku(null);
@@ -182,6 +265,7 @@ export default function AdminMembershipPage() {
               setSkuDialogOpen(true);
             }}
             onDeleteSku={handleDeleteSku}
+            onToggleSkuActive={handleToggleSkuActive}
           />
         </TabsContent>
 
@@ -211,6 +295,7 @@ export default function AdminMembershipPage() {
         onSaved={() => {
           fetchPlans();
           fetchMeta();
+          refreshMembershipPlans();
         }}
       />
 
@@ -220,7 +305,11 @@ export default function AdminMembershipPage() {
         plan={skuTargetPlan}
         editingSku={editingSku}
         currencies={currencies}
-        onSaved={fetchPlans}
+        hasPaymentProviders={hasPaymentProviders}
+        onSaved={() => {
+          fetchPlans();
+          refreshMembershipPlans();
+        }}
       />
 
       <MembershipGrantDialog

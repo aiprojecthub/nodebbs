@@ -23,9 +23,11 @@ import {
   Wallet,
   Crown,
 } from 'lucide-react';
+import { useAuth } from '@/contexts/AuthContext';
 import { useLedger, useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
 import { useProfileCapabilities } from '@/extensions/ProfileCapabilitiesContext';
 import { extensionRegistry } from '@/extensions';
+import { useExtensionCapabilities } from '@/extensions/client';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
@@ -45,8 +47,10 @@ const PROFILE_EXT_ICON_MAP = {
 
 export default function ProfileSidebar() {
   const pathname = usePathname();
+  const { user } = useAuth();
   const { isWalletEnabled } = useLedger();
   const profileCapabilities = useProfileCapabilities();
+  const extensionCapabilities = useExtensionCapabilities(user);
   const currencyName = useDefaultCurrencyName();
   const [openMenus, setOpenMenus] = useState({
     'content': true,
@@ -66,13 +70,14 @@ export default function ProfileSidebar() {
   const extProfileNavByGroup = useMemo(() => {
     const grouped = {};
     const hasPaymentEnabled = extensionRegistry.has('payment');
+    const capabilities = { ...profileCapabilities, ...extensionCapabilities };
     const items = extensionRegistry
       .getNavItems('profileNav')
       .filter(
         (item) =>
           (!item.requiresWallet || isWalletEnabled) &&
           (!item.requiresWalletOrPayment || isWalletEnabled || hasPaymentEnabled) &&
-          (!item.requiredCapability || Boolean(profileCapabilities[item.requiredCapability])),
+          (!item.requiredCapability || Boolean(capabilities[item.requiredCapability])),
       );
 
     for (const item of items) {
@@ -93,7 +98,7 @@ export default function ProfileSidebar() {
       }));
     }
     return mapped;
-  }, [isWalletEnabled, profileCapabilities, currencyName]);
+  }, [isWalletEnabled, profileCapabilities, extensionCapabilities, currencyName]);
 
   const rewardsShopChildren = extProfileNavByGroup['rewards-shop'] || [];
   const messageExtChildren = extProfileNavByGroup.messages || [];

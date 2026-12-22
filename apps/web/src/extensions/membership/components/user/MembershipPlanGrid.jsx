@@ -4,8 +4,9 @@ import { Crown, Check } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { clientExtensionRegistry } from '@/extensions/client';
+import { clientExtensionRegistry, useOptionalLedger } from '@/extensions/client';
 import { BILLING_CYCLE_UNIT } from '@/extensions/membership/constants';
+import { isSkuLedgerPayable } from '@/extensions/membership/utils/formatters';
 import { formatFenCompact, fallbackFormatCurrencyAmount } from '@/lib/commerce';
 import { cn } from '@/lib/utils';
 
@@ -22,6 +23,7 @@ export function MembershipPlanGrid({
   hasPaymentProviders = false,
 }) {
   const ledgerService = clientExtensionRegistry.getService('ledger');
+  const { currencies: activeCurrencies } = useOptionalLedger();
   const formatAmount = ledgerService?.formatCurrencyAmount || fallbackFormatCurrencyAmount;
 
   if (loading) {
@@ -64,9 +66,14 @@ export function MembershipPlanGrid({
         const isCurrentPlan = Boolean(ownedRecord);
         const isPlanLifetime = Boolean(ownedRecord && !ownedRecord.expiresAt);
 
-        const canFiat = Boolean(selectedSku?.fiatPriceFen > 0 && hasPaymentProviders);
-        const canLedger = Boolean(selectedSku?.allowLedgerPay && ledgerService);
-        const canBuy = Boolean(selectedSku && !isPlanLifetime && (canFiat || canLedger));
+        const hasFiatPrice = Boolean(selectedSku?.fiatPriceFen > 0);
+        const canFiat = Boolean(hasFiatPrice && hasPaymentProviders);
+        const canLedger = isSkuLedgerPayable(selectedSku, activeCurrencies);
+        // 混合支付在无支付渠道时仅展示可用的站内积分价；纯法币套餐仍展示法币价并允许点击以弹出明确提示
+        const showFiatPrice = Boolean(canFiat || (hasFiatPrice && !canLedger));
+        const canClickBuy = Boolean(
+          selectedSku && !isPlanLifetime && (canLedger || hasFiatPrice),
+        );
 
         let ctaText = '立即开通';
         if (isPlanLifetime) ctaText = '已是终身会员';
@@ -121,7 +128,7 @@ export function MembershipPlanGrid({
               {/* 价格展示 */}
               {selectedSku ? (
                 <div className="pt-2 space-y-1">
-                  {selectedSku.fiatPriceFen > 0 ? (
+                  {showFiatPrice ? (
                     <div className="flex items-baseline gap-2">
                       <span className="text-3xl font-bold tracking-tight tabular-nums text-foreground">
                         <span className="text-base font-medium mr-0.5">¥</span>
@@ -139,21 +146,25 @@ export function MembershipPlanGrid({
                     </div>
                   ) : null}
 
-                  {selectedSku.allowLedgerPay && (
+                  {canLedger && (
                     <div
                       className={cn(
                         'tabular-nums',
-                        selectedSku.fiatPriceFen > 0
+                        showFiatPrice
                           ? 'text-xs text-muted-foreground'
                           : 'text-2xl font-bold text-foreground'
                       )}
                     >
-                      {selectedSku.fiatPriceFen > 0 ? '或使用 ' : ''}
+                      {showFiatPrice ? '或使用 ' : ''}
                       {formatAmount(selectedSku.price, selectedSku.currencyPrecision ?? 0)}{' '}
                       <span className="text-xs font-normal text-muted-foreground">
                         {selectedSku.currencyName || selectedSku.currencyCode}
                       </span>
                     </div>
+                  )}
+
+                  {!showFiatPrice && !canLedger && (
+                    <div className="text-xs text-muted-foreground">暂无可用支付方式</div>
                   )}
                 </div>
               ) : (
@@ -181,7 +192,7 @@ export function MembershipPlanGrid({
               <Button
                 className="w-full"
                 variant={isCurrentPlan ? 'outline' : 'default'}
-                disabled={!canBuy}
+                disabled={!canClickBuy}
                 onClick={() => selectedSku && onPurchaseClick(plan, selectedSku)}
               >
                 {ctaText}
