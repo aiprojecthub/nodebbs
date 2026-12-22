@@ -9,6 +9,8 @@ import { notifications } from '#core/db/schema.js';
 import { categories } from '#modules/forum/db/schema.js';
 import { cleanupExpiredDraftPolls } from './services/pollService.js';
 import {
+  bindLotteryLogger,
+  unbindLotteryLogger,
   cleanupExpiredDraftLotteries,
   drawDueLotteries,
 } from './services/lotteryService.js';
@@ -31,6 +33,11 @@ const __dirname = dirname(import.meta.url);
  *  - 审核适配器、举报目标、操作日志解析器、后台统计、Sitemap、用户主页统计、用户删除钩子、勋章指标、打赏目标统一在 coreIntegrations 中注册。
  */
 async function forumModule(fastify, opts) {
+  bindLotteryLogger(fastify.log);
+  fastify.addHook('onClose', async () => {
+    unbindLotteryLogger();
+  });
+
   // 论坛清理任务自注册到核心调度器
   if (fastify.cleanup) {
     fastify.cleanup.registerTask('expired-draft-polls', () => cleanupExpiredDraftPolls());

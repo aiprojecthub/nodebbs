@@ -29,6 +29,32 @@ const MAX_LOTTERY_DESC = 2000;
 const MAX_PRIZE_DESC = 1000;
 const MAX_WINNERS = 1000;
 
+/** 运行时 logger（由 modules/forum/index.js 在 Fastify 启动阶段注入） */
+let runtimeLogger = null;
+
+/**
+ * 绑定 Fastify 结构化 logger，使抽奖服务异常日志统一接入 Pino。
+ * @param {object|null} logger
+ */
+export function bindLotteryLogger(logger) {
+  runtimeLogger = logger || null;
+}
+
+/**
+ * 释放 logger 引用（Fastify onClose 时调用）
+ */
+export function unbindLotteryLogger() {
+  runtimeLogger = null;
+}
+
+function logError(error, message) {
+  if (runtimeLogger && typeof runtimeLogger.error === 'function') {
+    runtimeLogger.error(error, message);
+  } else {
+    console.error(message, error);
+  }
+}
+
 function makeRefId(action, lotteryHint, userId) {
   return `lottery_${lotteryHint}_${action}_${userId}_${Date.now()}_${randomBytes(4).toString('hex')}`;
 }
@@ -231,7 +257,7 @@ export async function maybeDrawDue(lotteryId, ledger, { triggerSource = 'lazy-re
       const res = await drawLottery(lotteryId, ledger, { triggerSource });
       return !!res?.success && !res.alreadyDrawn;
     } catch (e) {
-      console.error(`[lottery lazy-draw ${lotteryId}] failed:`, e?.message || e);
+      logError(e, `[lottery lazy-draw ${lotteryId}] failed`);
       return false;
     } finally {
       drawInFlight.delete(lotteryId);
@@ -600,7 +626,7 @@ export async function drawLottery(lotteryId, ledger, { triggerSource = 'user-ear
           amount: row.pointsPerWinner,
         }).onConflictDoNothing();
       } catch (e) {
-        console.error(`[lottery ${lotteryId}] grant failed for user ${winnerUserId}:`, e?.message || e);
+        logError(e, `[lottery ${lotteryId}] grant failed for user ${winnerUserId}`);
       }
     }
   }
@@ -637,7 +663,7 @@ export async function drawLottery(lotteryId, ledger, { triggerSource = 'user-ear
           amount: refundAmount,
         }).onConflictDoNothing();
       } catch (e) {
-        console.error(`[lottery ${lotteryId}] refund failed:`, e?.message || e);
+        logError(e, `[lottery ${lotteryId}] refund failed`);
       }
     }
   }
@@ -654,7 +680,7 @@ export async function drawLottery(lotteryId, ledger, { triggerSource = 'user-ear
       refundedAmount: refundAmount,
     });
   } catch (e) {
-    console.error(`[lottery ${lotteryId}] notification dispatch failed:`, e?.message || e);
+    logError(e, `[lottery ${lotteryId}] notification dispatch failed`);
   }
 
   return {
@@ -719,6 +745,7 @@ async function sendDrawNotifications({
   }
 
   // 创建者总结
+  const refundSuffix = refundedAmount > 0 ? `，已退还 ${refundedAmount} 积分` : '';
   payloads.push({
     userId: creatorId,
     type: 'lottery_drawn',
@@ -730,8 +757,8 @@ async function sendDrawNotifications({
     dedupeMode: 'ignore',
     topicId,
     message: winnerUserIds.length > 0
-      ? `你的抽奖「${title}」已开奖，${winnerUserIds.length} 人中奖${refundedAmount > 0 ? `，已退还 ${refundedAmount} 积分` : ''}`
-      : `你的抽奖「${title}」已开奖，无人参与，已退还 ${refundedAmount} 积分`,
+      ? `你的抽奖「${title}」已开奖，${winnerUserIds.length} 人中奖${refundSuffix}`
+      : `你的抽奖「${title}」已开奖，无人参与${refundSuffix}`,
     metadata: { lotteryId, topicId, winnersCount: winnerUserIds.length, refundedAmount },
   });
 
@@ -861,7 +888,7 @@ export async function updateDraftLottery(lotteryId, data, userId, ledger) {
           metadata: { lotteryId, phase: 'edit-rollback' },
         });
       } catch (rb) {
-        console.error('[lottery] edit rollback refund failed:', rb);
+        logError(rb, `[lottery ${lotteryId}] edit rollback refund failed`);
       }
     } else if (refundRefId) {
       // 之前 grant 过 -delta 给创建者，现在反向 deduct 回去
@@ -878,7 +905,7 @@ export async function updateDraftLottery(lotteryId, data, userId, ledger) {
           allowNegative: true,
         });
       } catch (rb) {
-        console.error('[lottery] edit rollback re-deduct failed:', rb);
+        logError(rb, `[lottery ${lotteryId}] edit rollback re-deduct failed`);
       }
     }
     throw e;
@@ -1034,7 +1061,7 @@ export async function deleteLottery(lotteryId, { isAdmin = false } = {}, ledger)
         metadata: { lotteryId, phase: 'delete' },
       });
     } catch (e) {
-      console.error(`[lottery ${lotteryId}] delete refund failed:`, e?.message || e);
+      logError(e, `[lottery ${lotteryId}] delete refund failed`);
     }
   }
 
@@ -1094,7 +1121,7 @@ export async function refundPendingLotteriesByTopicIds(topicIds, ledger) {
       });
       refunded++;
     } catch (e) {
-      console.error(`[lottery ${r.id}] topic-delete refund failed:`, e?.message || e);
+      logError(e, `[lottery ${r.id}] topic-delete refund failed`);
     }
   }
 
@@ -1134,7 +1161,7 @@ export async function cleanupExpiredDraftLotteries(ledger) {
           amount: r.frozenPoints,
         }).onConflictDoNothing();
       } catch (e) {
-        console.error(`[lottery cleanup ${r.id}] refund failed:`, e?.message || e);
+        logError(e, `[lottery cleanup ${r.id}] refund failed`);
         continue; // 跳过删除，下次重试
       }
     }
@@ -1163,7 +1190,7 @@ export async function drawDueLotteries(ledger) {
       const res = await drawLottery(r.id, ledger, { triggerSource: 'system-auto' });
       if (res?.success && !res.alreadyDrawn) drawn++;
     } catch (e) {
-      console.error(`[lottery auto-draw ${r.id}] failed:`, e?.message || e);
+      logError(e, `[lottery auto-draw ${r.id}] failed`);
     }
   }
   return drawn;
