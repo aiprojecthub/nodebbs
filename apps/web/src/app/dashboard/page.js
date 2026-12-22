@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageHeader } from '@/components/common/PageHeader';
 import Link from '@/components/common/Link';
-import { Users, FolderTree, FileText, MessageSquare, Flag } from 'lucide-react';
+import { Users, FolderTree, FileText, MessageSquare, Flag, Shield } from 'lucide-react';
 import { dashboardApi } from '@/lib/api';
 
 export default function AdminDashboard() {
@@ -13,6 +13,7 @@ export default function AdminDashboard() {
     totalCategories: 0,
     totalTopics: 0,
     totalPosts: 0,
+    pendingModerationItems: 0,
     pendingReportCases: 0,
   });
   const [loading, setLoading] = useState(true);
@@ -29,6 +30,7 @@ export default function AdminDashboard() {
         totalCategories: data.totalCategories || 0,
         totalTopics: data.totalTopics || 0,
         totalPosts: data.totalPosts || 0,
+        pendingModerationItems: data.pendingModerationItems || 0,
         pendingReportCases: data.pendingReportCases || 0,
       });
     } catch (err) {
@@ -64,6 +66,13 @@ export default function AdminDashboard() {
       color: 'text-orange-500',
     },
     {
+      title: '待审核内容',
+      value: stats.pendingModerationItems,
+      icon: Shield,
+      color: stats.pendingModerationItems > 0 ? 'text-amber-500' : 'text-muted-foreground',
+      href: '/dashboard/moderation',
+    },
+    {
       title: '待处理举报',
       value: stats.pendingReportCases,
       icon: Flag,
@@ -80,7 +89,7 @@ export default function AdminDashboard() {
       />
 
       {/* Stats grid - GitHub style */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         {statCards.map((stat) => {
           const Icon = stat.icon;
           const cardContent = (

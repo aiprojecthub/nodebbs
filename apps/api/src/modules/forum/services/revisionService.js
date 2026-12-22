@@ -37,7 +37,7 @@ async function prunePostRevisions(executor, postId, maxPerPost = MAX_REVISIONS_P
  * 在指定事务或默认连接内，为帖子写入下一版本号的修订快照（对 posts 行加 FOR UPDATE 锁序列化并发版本递增），
  * 并自动裁剪超出 MAX_REVISIONS_PER_POST 的最旧记录。
  */
-async function insertRevisionInTx(tx, {
+export async function insertRevisionInTx(tx, {
   postId,
   topicId,
   editorId,
@@ -139,6 +139,18 @@ export async function listPostRevisions(postId, limit = MAX_REVISIONS_PER_POST) 
     .limit(Math.min(100, Math.max(1, limit)));
 
   return rows;
+}
+
+/**
+ * 读取指定历史版本快照（供已过审内容恢复进入 stage 暂存审核前预览目标内容）
+ */
+export async function getPostRevisionById(postId, revisionId) {
+  const [rev] = await db
+    .select()
+    .from(postRevisions)
+    .where(and(eq(postRevisions.id, revisionId), eq(postRevisions.postId, postId)))
+    .limit(1);
+  return rev || null;
 }
 
 /**

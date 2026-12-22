@@ -55,6 +55,7 @@ export const MODULE_SPECIAL_ACTIONS = {
   system: [
     { value: 'stats', label: '统计' },
     { value: 'bypass_rate_limit', label: '豁免限速' },
+    { value: 'bypass_moderation', label: '豁免内容审核' },
   ],
   dashboard: [
     { value: 'access', label: '访问后台' },
@@ -426,6 +427,15 @@ export const SYSTEM_PERMISSIONS = [
     isSystem: true,
     conditions: [],
   },
+  {
+    slug: 'system.bypass_moderation',
+    name: '豁免内容审核',
+    description: '允许持有该权限的角色跳过常规人工先审后发流程（支持按账号注册天数、限定分类与生效时间段配置；仍受高危自动拦截约束）',
+    module: 'system',
+    action: 'bypass_moderation',
+    isSystem: true,
+    conditions: ['accountAge', 'categories', 'timeRange'],
+  },
 
   // ========== 举报权限 ==========
   {
@@ -558,10 +568,11 @@ export const SYSTEM_PERMISSIONS = [
   {
     slug: 'dashboard.moderation',
     name: '内容审核',
+    description: '访问统一审核台并审批管辖范围内的待审内容（支持按限定分类配置版主审核范围）',
     module: 'dashboard',
     action: 'moderation',
     isSystem: true,
-    conditions: [],
+    conditions: ['categories'],
   },
   {
     slug: 'dashboard.extensions',

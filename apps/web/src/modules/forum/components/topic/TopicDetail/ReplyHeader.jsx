@@ -78,6 +78,11 @@ export default function ReplyHeader({
               )}
               {isPending && <Badge variant="outline" className="px-1.5 h-5 text-xs font-normal text-chart-5 border-chart-5/40 gap-1 rounded"><Clock className="h-3 w-3" /> 审核中</Badge>}
               {isRejected && <Badge variant="outline" className="px-1.5 h-5 text-xs font-normal text-destructive border-destructive/40 gap-1 rounded"><AlertCircle className="h-3 w-3" /> 已拒绝</Badge>}
+              {!isPending && !isRejected && reply?.pendingRevision && (
+                <Badge variant="outline" className="px-1.5 h-5 text-xs font-normal text-amber-700 dark:text-amber-400 border-amber-500/40 gap-1 rounded" title="修改内容正在等待审核，通过前展示原内容">
+                  <Clock className="h-3 w-3" /> 修改审核中
+                </Badge>
+              )}
             </div>
           </div>
         </div>

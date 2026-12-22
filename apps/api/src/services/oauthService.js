@@ -18,6 +18,7 @@ import {
 } from './user/index.js';
 import { getSetting } from './settingsService.js';
 import { OAuthError, OAuthErrorCode } from '../plugins/oauth/errors.js';
+import { stageInitialUserName } from './moderation/adapters.js';
 import { EVENTS } from '../constants/events.js';
 
 /**
@@ -438,12 +439,17 @@ async function createOAuthUserWithAccount(
     : username;
   const trimmedName = typeof name === 'string' ? name.trim() : '';
 
-  const nameModerated =
-    !!trimmedName &&
-    trimmedName !== fallbackName &&
-    !!moderation &&
-    (await moderation.isEnabled('user_name'));
-  const initialName = nameModerated ? fallbackName : trimmedName || fallbackName;
+  let nameEval = null;
+  if (trimmedName && trimmedName !== fallbackName && !isFirstUser && moderation) {
+    nameEval = await moderation.evaluate({
+      targetType: 'user_name',
+      operation: 'create',
+      content: trimmedName,
+    });
+  }
+  const nameModerated = nameEval?.decision === 'review';
+  const nameRejected = nameEval?.decision === 'reject';
+  const initialName = nameModerated || nameRejected ? fallbackName : trimmedName || fallbackName;
 
   // 单事务原子写入 users + user_roles + accounts
   const newUser = await db.transaction(async (tx) => {
@@ -489,20 +495,14 @@ async function createOAuthUserWithAccount(
   // 非阻断提交昵称审核（事务提交后执行，避免审核队列异常回滚已建号流程）
   if (nameModerated) {
     try {
-      await moderation.submit({
-        targetType: 'user_name',
-        targetId: newUser.id,
-        field: 'name',
-        value: trimmedName,
-        oldValue: fallbackName,
-        submittedBy: newUser.id,
-        snapshot: {
-          field: 'name',
-          old: fallbackName,
-          new: trimmedName,
-          username,
-          href: `/users/${username}`,
-        },
+      await stageInitialUserName({
+        moderation,
+        userId: newUser.id,
+        username,
+        fallbackName,
+        trimmedName,
+        evalResult: nameEval,
+        sourceLabel: 'OAuth 注册昵称',
       });
     } catch (error) {
       log?.error(error, '[OAuth] 昵称转审失败（不阻断注册）');

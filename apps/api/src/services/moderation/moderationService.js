@@ -1,274 +1,918 @@
 /**
- * 通用内容审核服务（gate 行门禁 + stage 字段暂存）。
+ * 平台级通用内容审核服务（装饰为 fastify.moderation）。
  *
- * 控制面：moderation_items 统一队列；数据面：各业务行 approval_status 冗余投影。
- * 通过适配器注册表解耦具体内容类型（gate 类 topic/post；stage 类 user_name/bio/avatar/reward_message）。
- *
- * 装饰为 fastify.moderation，见 plugins/moderation.js。
+ * 负责适配器注册、三层组合决策、并发安全入队/取消、事务行锁审批与批量审批；
+ * 查询、分权可见范围汇总与历史记录清理委托至 queryService.js。
  */
-import { and, eq, desc, count, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { moderationItems, users } from '../../db/schema.js';
+import { EVENTS } from '../../constants/events.js';
+import {
+  applyUserBanDb,
+  checkCanManageUser,
+  finalizeUserBanEffects,
+  getManageUserError,
+} from '../user/index.js';
+import { BAN_DURATION_OPTIONS } from '../reports/constants.js';
+import {
+  DEFAULT_REJECT_REASONS,
+  MAX_BATCH_REVIEW_COUNT,
+  MODERATION_ITEM_MODES,
+  MODERATION_MODES,
+  MODERATION_OPERATIONS,
+  MODERATION_STATUSES,
+  MODERATION_TRIGGER_SOURCES,
+  normalizeSnapshot,
+  normalizeTypeMode,
+} from './constants.js';
+import {
+  cleanupExpiredItems as runCleanupExpiredItems,
+  getItemDetail as queryItemDetail,
+  getPendingCount as queryPendingCount,
+  listPending as queryPendingList,
+  listQueue as queryQueueList,
+  queueStat as queryQueueStat,
+  resolveModeratorVisibility,
+} from './queryService.js';
+
+function createServiceError(statusCode, message, code, extra = null) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  if (extra && typeof extra === 'object') Object.assign(err, extra);
+  return err;
+}
+
+const SCREENER_DECISION_RANK = { pass: 0, review: 1, reject: 2 };
+
+function formatBanDurationLabel(durationMinutes) {
+  if (!durationMinutes || durationMinutes <= 0) return '永久封禁';
+  const matched = BAN_DURATION_OPTIONS.find((item) => item.value === durationMinutes);
+  if (matched) return matched.label;
+  if (durationMinutes % 1440 === 0) return `封禁 ${durationMinutes / 1440} 天`;
+  if (durationMinutes % 60 === 0) return `封禁 ${durationMinutes / 60} 小时`;
+  return `封禁 ${durationMinutes} 分钟`;
+}
 
 export class ModerationService {
   constructor(fastify) {
     this.fastify = fastify;
     /** @type {Map<string, object>} targetType -> adapter */
     this.adapters = new Map();
+    /** @type {Map<string, object>} screenerName -> screener */
+    this.screeners = new Map();
   }
 
   // ============ 适配器注册表 ============
+
   register(adapter) {
-    if (!adapter?.type) throw new Error('审核适配器缺少 type');
-    this.adapters.set(adapter.type, adapter);
+    if (!adapter?.type) throw new Error('[内容审核] 适配器缺少 type');
+    const defaultMode = normalizeTypeMode(
+      adapter.defaultMode,
+      adapter.kind === MODERATION_ITEM_MODES.STAGE ? MODERATION_MODES.OFF : MODERATION_MODES.MANUAL
+    );
+
+    const normalized = {
+      ...adapter,
+      label: adapter.label || adapter.type,
+      kind: adapter.kind || MODERATION_ITEM_MODES.GATE,
+      badgeVariant:
+        adapter.badgeVariant ||
+        (adapter.kind === MODERATION_ITEM_MODES.STAGE ? 'secondary' : 'default'),
+      defaultMode,
+      supportsCategoryScope: Boolean(adapter.supportsCategoryScope),
+      globalFallbackPermission: adapter.globalFallbackPermission || null,
+    };
+
+    this.adapters.set(normalized.type, normalized);
     return this;
   }
 
   getAdapter(type) {
-    return this.adapters.get(type);
+    return this.adapters.get(type) || null;
   }
 
   listTypes() {
     return [...this.adapters.keys()];
   }
 
-  // ============ 配置 ============
-  /**
-   * 读取审核配置（moderation_config；未配置时默认关闭）。
-   * @returns {Promise<{enabled:boolean, types:Record<string,boolean>}>}
-   */
+  listAdapters() {
+    return [...this.adapters.values()];
+  }
+
+  // ============ 可插拔自动预审扩展点 ============
+
+  registerScreener(name, screener) {
+    if (!name || typeof screener?.screen !== 'function') {
+      throw new TypeError('[内容审核] registerScreener 需要 name 与 screen 函数');
+    }
+    this.screeners.set(name, {
+      name,
+      priority: Number(screener.priority) || 0,
+      targetTypes: Array.isArray(screener.targetTypes) ? screener.targetTypes : null,
+      failMode: screener.failMode === 'closed' ? 'closed' : 'open',
+      screen: screener.screen,
+    });
+    return this;
+  }
+
+  listScreeners() {
+    return [...this.screeners.values()].sort((a, b) => b.priority - a.priority);
+  }
+
+  async runScreeners(ctx) {
+    const ordered = this.listScreeners().filter(
+      (s) => !s.targetTypes || s.targetTypes.includes(ctx.targetType)
+    );
+    if (ordered.length === 0) {
+      return { decision: 'pass', signals: [], rejectReason: null };
+    }
+
+    let finalDecision = 'pass';
+    let rejectReason = null;
+    const signals = [];
+
+    for (const screener of ordered) {
+      try {
+        const res = await screener.screen(ctx);
+        if (!res || typeof res !== 'object') continue;
+        const decision =
+          res.decision === 'reject' || res.decision === 'review' ? res.decision : 'pass';
+        if (Array.isArray(res.signals)) {
+          for (const sig of res.signals) {
+            if (sig && typeof sig === 'object') {
+              signals.push({ ...sig, screener: sig.screener || screener.name });
+            }
+          }
+        }
+        if (SCREENER_DECISION_RANK[decision] > SCREENER_DECISION_RANK[finalDecision]) {
+          finalDecision = decision;
+          if (decision === 'reject' && res.reason) rejectReason = res.reason;
+        }
+        if (finalDecision === 'reject') break;
+      } catch (err) {
+        this.fastify.log.error(err, `[内容审核] 自动预审器 ${screener.name} 执行失败`);
+        if (screener.failMode === 'closed') {
+          signals.push({
+            code: 'screener_error',
+            label: '预审服务异常转人工复核',
+            severity: 'medium',
+            screener: screener.name,
+          });
+          if (SCREENER_DECISION_RANK.review > SCREENER_DECISION_RANK[finalDecision]) {
+            finalDecision = 'review';
+          }
+        }
+      }
+    }
+
+    return { decision: finalDecision, signals, rejectReason };
+  }
+
+  // ============ 配置读写 ============
+
   async getConfig() {
     const raw = await this.fastify.settings.get('moderation_config', null);
-    if (raw && typeof raw === 'object') {
-      return { enabled: !!raw.enabled, types: raw.types || {} };
-    }
-    // 未配置：默认关闭（新装 seed 会写入 moderation_config，也可在设置页保存生成）
-    return { enabled: false, types: {} };
-  }
+    if (!raw || typeof raw !== 'object') return { enabled: false, types: {} };
 
-  /** 某内容类型当前是否需要审核。 */
-  async isEnabled(type) {
-    const adapter = this.getAdapter(type);
-    if (!adapter) return false; // 未注册类型：不审核
-    const cfg = await this.getConfig();
-    if (!cfg.enabled) return false;
-    const stored = cfg.types?.[type];
-    if (typeof stored === 'boolean') return stored;
-    // 未显式配置：用适配器声明的默认（gate 门禁类默认开、stage 暂存类默认关）
-    return adapter.defaultEnabled ?? true;
-  }
-
-  // ============ 统一入口（按 adapter 分流）============
-  /**
-   * 创建/提交时的统一审核入口——调用方无需知道内容是行门禁还是字段暂存。
-   * 按 adapter.kind 分流：gate（行门禁）→ enqueueIfNeeded（返回 status:'approved'|'pending'），
-   * stage（字段暂存）→ stageIfNeeded（返回 status:'applied'|'pending'）。参数为两者超集，原样透传。
-   * @param {{targetType:string, targetId:number|string, field?:string, value?:any, oldValue?:any, submittedBy?:number|null, snapshot?:object|null}} params
-   */
-  async submit(params) {
-    const adapter = this.getAdapter(params.targetType);
-    if (!adapter) throw new Error(`未注册的审核类型: ${params.targetType}`);
-    return adapter.kind === 'stage'
-      ? this.stageIfNeeded(params)
-      : this.enqueueIfNeeded(params);
-  }
-
-  // ============ 入队（创建/编辑时调用）============
-  /**
-   * 根据配置决定内容是否进入审核。
-   * 约定：调用前业务行已持久化（已提交），本方法只翻状态 / 写队列 / 通过时发事件。
-   * @returns {Promise<{status:'approved'|'pending', moderated:boolean, itemId?:number}>}
-   */
-  async enqueueIfNeeded({ targetType, targetId, submittedBy = null, snapshot = null }) {
-    const adapter = this.getAdapter(targetType);
-    if (!adapter) throw new Error(`未注册的审核类型: ${targetType}`);
-
-    const enabled = await this.isEnabled(targetType);
-
-    if (!enabled) {
-      // 直接通过：状态置 approved（幂等）并触发通过副作用（发事件）
-      await adapter.setStatus(db, targetId, 'approved');
-      try {
-        await adapter.onApproved({ targetType, targetId });
-      } catch (e) {
-        this.fastify.log.error(e, '[审核] onApproved 失败');
+    const types = {};
+    if (raw.types && typeof raw.types === 'object') {
+      for (const [key, val] of Object.entries(raw.types)) {
+        const adapter = this.getAdapter(key);
+        types[key] = normalizeTypeMode(val, adapter?.defaultMode ?? MODERATION_MODES.OFF);
       }
-      return { status: 'approved', moderated: false };
     }
-
-    // 需要审核：业务行置 pending + 写队列
-    const itemId = await this.submitForReview({ targetType, targetId, submittedBy, snapshot });
-    return { status: 'pending', moderated: true, itemId };
+    return { enabled: Boolean(raw.enabled), types };
   }
 
-  /**
-   * 将目标转入待审：业务行置 pending，并写入/复用队列项（同一目标最多一条 pending）。
-   * 与 enqueueIfNeeded 不同，本方法不判断配置、不含"直接通过"分支、不发事件，
-   * 供编辑重审等"调用方已决定需要审核"的场景使用。
-   * @returns {Promise<number>} 队列项 id
-   */
-  async submitForReview({ targetType, targetId, submittedBy = null, snapshot = null }) {
+  async getTypeMode(type) {
+    const adapter = this.getAdapter(type);
+    if (!adapter) return MODERATION_MODES.OFF;
+    const cfg = await this.getConfig();
+    if (!cfg.enabled) return MODERATION_MODES.OFF;
+    if (Object.prototype.hasOwnProperty.call(cfg.types, type)) {
+      return normalizeTypeMode(cfg.types[type], adapter.defaultMode);
+    }
+    return adapter.defaultMode;
+  }
+
+  async isEnabled(type) {
+    return (await this.getTypeMode(type)) !== MODERATION_MODES.OFF;
+  }
+
+  // ============ 三层组合决策引擎 ============
+
+  async evaluate({
+    targetType,
+    operation = MODERATION_OPERATIONS.CREATE,
+    request = null,
+    userId = null,
+    context = {},
+    content = null,
+    media = null,
+    meta = null,
+  }) {
     const adapter = this.getAdapter(targetType);
-    if (!adapter) throw new Error(`未注册的审核类型: ${targetType}`);
+    if (!adapter) throw createServiceError(400, `未注册的审核类型: ${targetType}`);
 
-    await adapter.setStatus(db, targetId, 'pending');
+    const typeMode = await this.getTypeMode(targetType);
+    if (typeMode === MODERATION_MODES.OFF) {
+      return {
+        decision: 'approve',
+        moderated: false,
+        mode: typeMode,
+        triggerSource: null,
+        riskSignals: null,
+        rejectReason: null,
+        bypassed: false,
+      };
+    }
 
-    const [existing] = await db
-      .select({ id: moderationItems.id })
-      .from(moderationItems)
-      .where(
-        and(
-          eq(moderationItems.targetType, targetType),
-          eq(moderationItems.targetId, targetId),
-          eq(moderationItems.status, 'pending')
+    const effectiveUserId = request?.user?.id ?? userId ?? null;
+
+    // 1. 自动预审管线（若有挂载预审器）
+    const screenResult = await this.runScreeners({
+      targetType,
+      operation,
+      userId: effectiveUserId,
+      context,
+      content,
+      media,
+      meta,
+    });
+    const riskSignals = screenResult.signals.length > 0 ? screenResult.signals : null;
+
+    if (screenResult.decision === 'reject') {
+      return {
+        decision: 'reject',
+        moderated: false,
+        mode: typeMode,
+        triggerSource: MODERATION_TRIGGER_SOURCES.AUTO_SCREENER,
+        riskSignals,
+        rejectReason: screenResult.rejectReason || '内容未通过安全风控检测，请修改后重试',
+        bypassed: false,
+      };
+    }
+    if (screenResult.decision === 'review') {
+      return {
+        decision: 'review',
+        moderated: true,
+        mode: typeMode,
+        triggerSource: MODERATION_TRIGGER_SOURCES.AUTO_SCREENER,
+        riskSignals,
+        rejectReason: null,
+        bypassed: false,
+      };
+    }
+
+    // 2. 仅风险触发模式：预审通过即放行
+    if (typeMode === MODERATION_MODES.RISK_ONLY) {
+      return {
+        decision: 'approve',
+        moderated: false,
+        mode: typeMode,
+        triggerSource: null,
+        riskSignals: null,
+        rejectReason: null,
+        bypassed: false,
+      };
+    }
+
+    // 3. 全量先审模式：校验 RBAC system.bypass_moderation（支持 accountAge / categories / timeRange）
+    let bypassed = false;
+    if (this.fastify.permission && (request?.user || effectiveUserId)) {
+      try {
+        if (request?.user) {
+          bypassed = await this.fastify.permission.can(
+            request,
+            'system.bypass_moderation',
+            context
+          );
+        } else if (effectiveUserId) {
+          // 无 request 时补查 userCreatedAt，避免 accountAge 条件被跳过
+          let permCtx = context;
+          if (!context?.userCreatedAt) {
+            const [u] = await db
+              .select({ createdAt: users.createdAt })
+              .from(users)
+              .where(eq(users.id, effectiveUserId))
+              .limit(1);
+            if (u?.createdAt) permCtx = { ...context, userCreatedAt: u.createdAt };
+          }
+          bypassed = await this.fastify.permission.hasPermission(
+            effectiveUserId,
+            'system.bypass_moderation',
+            permCtx
+          );
+        }
+      } catch (err) {
+        this.fastify.log.warn(err, '[内容审核] 评估 system.bypass_moderation 失败，按需审核降级');
+        bypassed = false;
+      }
+    }
+
+    if (bypassed) {
+      return {
+        decision: 'approve',
+        moderated: false,
+        mode: typeMode,
+        triggerSource: null,
+        riskSignals: null,
+        rejectReason: null,
+        bypassed: true,
+      };
+    }
+
+    return {
+      decision: 'review',
+      moderated: true,
+      mode: typeMode,
+      triggerSource:
+        operation === MODERATION_OPERATIONS.RESUBMIT
+          ? MODERATION_TRIGGER_SOURCES.RESUBMIT
+          : MODERATION_TRIGGER_SOURCES.MANUAL,
+      riskSignals: null,
+      rejectReason: null,
+      bypassed: false,
+    };
+  }
+
+  // ============ 队列写入（并发安全 Upsert + 覆盖清理）============
+
+  async _upsertPendingItem(dbx, adapter, data) {
+    const {
+      targetType,
+      targetId,
+      mode,
+      operation,
+      scopeKey,
+      field,
+      submittedBy,
+      triggerSource,
+      riskSignals,
+      payload,
+      snapshot,
+      meta,
+    } = data;
+
+    let supersededItem = null;
+    let savedRow = null;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const [existing] = await dbx
+        .select()
+        .from(moderationItems)
+        .where(
+          and(
+            eq(moderationItems.targetType, targetType),
+            eq(moderationItems.targetId, targetId),
+            eq(moderationItems.status, MODERATION_STATUSES.PENDING)
+          )
         )
-      )
-      .limit(1);
+        .limit(1);
 
-    if (existing) {
-      await db
-        .update(moderationItems)
-        .set({ submittedBy, snapshot, reason: null })
-        .where(eq(moderationItems.id, existing.id));
-      return existing.id;
+      if (existing) {
+        supersededItem = existing;
+        const [updated] = await dbx
+          .update(moderationItems)
+          .set({
+            mode,
+            operation,
+            scopeKey,
+            field,
+            submittedBy,
+            triggerSource,
+            riskSignals,
+            payload,
+            snapshot,
+            meta: meta !== undefined ? meta : existing.meta,
+            reason: null,
+          })
+          .where(eq(moderationItems.id, existing.id))
+          .returning();
+        savedRow = updated;
+        break;
+      }
+
+      try {
+        const [inserted] = await dbx
+          .insert(moderationItems)
+          .values({
+            targetType,
+            targetId,
+            mode,
+            operation,
+            scopeKey,
+            field,
+            submittedBy,
+            status: MODERATION_STATUSES.PENDING,
+            triggerSource,
+            riskSignals,
+            payload,
+            snapshot,
+            meta: meta ?? null,
+          })
+          .returning();
+        savedRow = inserted;
+        break;
+      } catch (err) {
+        const pgCode = err?.code || err?.cause?.code;
+        const constraint = err?.constraint || err?.cause?.constraint;
+        if (pgCode === '23505' && constraint === 'moderation_items_active_pending_uidx' && attempt === 0) {
+          continue;
+        }
+        throw err;
+      }
     }
 
-    const [inserted] = await db
-      .insert(moderationItems)
-      .values({ targetType, targetId, submittedBy, snapshot, status: 'pending' })
-      .returning({ id: moderationItems.id });
+    if (
+      supersededItem &&
+      supersededItem.mode === MODERATION_ITEM_MODES.STAGE &&
+      typeof adapter.onCleanup === 'function'
+    ) {
+      if (JSON.stringify(supersededItem.payload ?? null) !== JSON.stringify(payload ?? null)) {
+        Promise.resolve(adapter.onCleanup(supersededItem, 'superseded')).catch((err) => {
+          this.fastify.log.error(err, `[内容审核] 覆盖旧待审项清理失败 (${targetType}#${targetId})`);
+        });
+      }
+    }
 
-    return inserted.id;
+    return savedRow;
   }
 
-  // ============ 字段暂存（创建/编辑字段类内容时调用）============
-  /**
-   * 字段暂存版入队（P2，供 kind='stage' 适配器/写路径调用）。
-   * 审核关：立即 apply（写回线上字段）；审核开：只写队列项，payload 暂存新值，线上字段不动。
-   * 同一 (targetType,targetId) 最多一条 pending（最新覆盖）。
-   * 约定：调用方不要自行写线上字段——写与否由本方法/适配器决定。
-   * @returns {Promise<{status:'applied'|'pending', moderated:boolean, itemId?:number}>}
-   */
-  async stageIfNeeded({ targetType, targetId, field = null, value, oldValue = null, submittedBy = null, snapshot = null }) {
-    const adapter = this.getAdapter(targetType);
-    if (!adapter) throw new Error(`未注册的审核类型: ${targetType}`);
+  _emitItemCreated(item) {
+    if (!item || !this.fastify.eventBus) return;
+    this.fastify.eventBus.emit(EVENTS.MODERATION_ITEM_CREATED, {
+      id: item.id,
+      targetType: item.targetType,
+      targetId: item.targetId,
+      mode: item.mode,
+      operation: item.operation,
+      triggerSource: item.triggerSource,
+      submittedBy: item.submittedBy,
+      scopeKey: item.scopeKey,
+      createdAt: item.createdAt,
+    });
+  }
 
-    const enabled = await this.isEnabled(targetType);
-    if (!enabled) {
-      // 审核关：直接写回线上字段
-      await adapter.apply(db, targetId, { value });
-      return { status: 'applied', moderated: false };
+  async enqueueGate({
+    targetType,
+    targetId,
+    operation = MODERATION_OPERATIONS.CREATE,
+    submittedBy = null,
+    snapshot = null,
+    scopeKey = null,
+    context = {},
+    triggerSource = MODERATION_TRIGGER_SOURCES.MANUAL,
+    riskSignals = null,
+    meta = undefined,
+    tx = null,
+    skipSetStatus = false,
+  }) {
+    const adapter = this.getAdapter(targetType);
+    if (!adapter) throw createServiceError(400, `未注册的审核类型: ${targetType}`);
+
+    const dbx = tx || db;
+    if (!skipSetStatus && typeof adapter.setStatus === 'function') {
+      await adapter.setStatus(dbx, targetId, MODERATION_STATUSES.PENDING);
     }
 
-    // 需要审核：只写队列项，payload 暂存新值，snapshot 供审核台展示；线上字段保持不变
+    const resolvedScope =
+      scopeKey ?? (typeof adapter.resolveScope === 'function' ? adapter.resolveScope(context) : null);
+
+    const saved = await this._upsertPendingItem(dbx, adapter, {
+      targetType,
+      targetId,
+      mode: MODERATION_ITEM_MODES.GATE,
+      operation,
+      scopeKey: resolvedScope,
+      field: null,
+      submittedBy,
+      triggerSource,
+      riskSignals,
+      payload: null,
+      snapshot: snapshot ? normalizeSnapshot(snapshot) : null,
+      meta,
+    });
+
+    if (!tx) this._emitItemCreated(saved);
+    return saved;
+  }
+
+  async stageChange({
+    targetType,
+    targetId,
+    field = null,
+    operation = MODERATION_OPERATIONS.EDIT,
+    value = undefined,
+    oldValue = null,
+    payload = undefined,
+    submittedBy = null,
+    snapshot = null,
+    scopeKey = null,
+    context = {},
+    triggerSource = MODERATION_TRIGGER_SOURCES.MANUAL,
+    riskSignals = null,
+    meta = undefined,
+    tx = null,
+  }) {
+    const adapter = this.getAdapter(targetType);
+    if (!adapter) throw createServiceError(400, `未注册的审核类型: ${targetType}`);
+
+    const dbx = tx || db;
     const fieldName = field ?? adapter.field ?? null;
-    const payload = { value };
-    const snap = snapshot ?? { field: fieldName, old: oldValue, new: value };
+    const finalPayload = payload !== undefined ? payload : { value };
+    const resolvedScope =
+      scopeKey ?? (typeof adapter.resolveScope === 'function' ? adapter.resolveScope(context) : null);
 
-    const [existing] = await db
-      .select({ id: moderationItems.id })
-      .from(moderationItems)
+    const defaultSnap = {
+      excerpt: typeof value === 'string' ? value : null,
+      content: typeof value === 'string' ? value : null,
+      diff: value !== undefined ? { kind: adapter.diffKind || 'text', before: oldValue, after: value } : null,
+    };
+
+    const saved = await this._upsertPendingItem(dbx, adapter, {
+      targetType,
+      targetId,
+      mode: MODERATION_ITEM_MODES.STAGE,
+      operation,
+      scopeKey: resolvedScope,
+      field: fieldName,
+      submittedBy,
+      triggerSource,
+      riskSignals,
+      payload: finalPayload,
+      snapshot: normalizeSnapshot(snapshot || defaultSnap),
+      meta,
+    });
+
+    if (!tx) this._emitItemCreated(saved);
+    return saved;
+  }
+
+  // ============ 生命周期撤回 / 取消 ============
+
+  async cancelPending({ targetType, targetId, reason = '源内容已删除或变更', tx = null }) {
+    return this.cancelPendingBatch({ targetType, targetIds: [targetId], reason, tx });
+  }
+
+  async cancelPendingBatch({ targetType, targetIds, reason = '源内容已删除或变更', tx = null }) {
+    const ids = [...new Set((targetIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (ids.length === 0) return [];
+
+    const dbx = tx || db;
+    const cancelled = await dbx
+      .update(moderationItems)
+      .set({
+        status: MODERATION_STATUSES.CANCELLED,
+        reason,
+        reviewedAt: new Date(),
+      })
       .where(
         and(
           eq(moderationItems.targetType, targetType),
-          eq(moderationItems.targetId, targetId),
-          eq(moderationItems.status, 'pending')
+          inArray(moderationItems.targetId, ids),
+          eq(moderationItems.status, MODERATION_STATUSES.PENDING)
         )
       )
-      .limit(1);
+      .returning();
 
-    if (existing) {
-      await db
-        .update(moderationItems)
-        .set({ field: fieldName, submittedBy, payload, snapshot: snap, reason: null })
-        .where(eq(moderationItems.id, existing.id));
-      return { status: 'pending', moderated: true, itemId: existing.id };
+    if (cancelled.length > 0 && !tx) {
+      await this.runCancelHooks(cancelled, reason);
     }
-
-    const [inserted] = await db
-      .insert(moderationItems)
-      .values({ targetType, targetId, field: fieldName, submittedBy, payload, snapshot: snap, status: 'pending' })
-      .returning({ id: moderationItems.id });
-
-    return { status: 'pending', moderated: true, itemId: inserted.id };
+    return cancelled;
   }
 
-  // ============ 审核（通过/驳回）============
-  /**
-   * 处理一个审核项。业务落地（gate 翻状态 / stage 写字段）与队列状态在同一事务内双写；通过/驳回副作用在提交后触发。
-   */
-  async review({ itemId, action, reviewerId, reason = null }) {
-    const [item] = await db
+  async cancelPendingBySubmitter({ submittedBy, targetTypes = null, reason = '提交者账号已注销', tx = null }) {
+    const dbx = tx || db;
+    const conds = [
+      eq(moderationItems.submittedBy, submittedBy),
+      eq(moderationItems.status, MODERATION_STATUSES.PENDING),
+    ];
+    if (Array.isArray(targetTypes) && targetTypes.length > 0) {
+      conds.push(inArray(moderationItems.targetType, targetTypes));
+    }
+
+    const cancelled = await dbx
+      .update(moderationItems)
+      .set({
+        status: MODERATION_STATUSES.CANCELLED,
+        reason,
+        reviewedAt: new Date(),
+      })
+      .where(and(...conds))
+      .returning();
+
+    if (cancelled.length > 0 && !tx) {
+      await this.runCancelHooks(cancelled, reason);
+    }
+    return cancelled;
+  }
+
+  async runCancelHooks(rows, reason) {
+    for (const row of rows) {
+      const adapter = this.getAdapter(row.targetType);
+      if (!adapter) continue;
+      try {
+        await adapter.onCancelled?.(row, { reason });
+      } catch (err) {
+        this.fastify.log.error(err, `[内容审核] onCancelled 失败 (item#${row.id})`);
+      }
+      try {
+        await adapter.onCleanup?.(row, 'cancelled');
+      } catch (err) {
+        this.fastify.log.error(err, `[内容审核] onCleanup 失败 (item#${row.id})`);
+      }
+    }
+  }
+
+  // ============ 权限校验与联动动作 ============
+
+  async assertCanAccessItem(request, item, { forReview = false } = {}) {
+    if (!request?.user) throw createServiceError(401, '未登录');
+    if (request.user.isAdmin) return;
+
+    const adapter = this.getAdapter(item.targetType);
+    if (!adapter) throw createServiceError(400, `未注册的审核类型: ${item.targetType}`);
+
+    const visibility = await resolveModeratorVisibility(this, request);
+    if (!visibility.types.includes(item.targetType)) {
+      throw createServiceError(403, '无权查看或审核此类型的内容', 'NO_PERMISSION');
+    }
+
+    const allowedScopes = visibility.scopeMap.get(item.targetType);
+    if (Array.isArray(allowedScopes) && (!item.scopeKey || !allowedScopes.includes(item.scopeKey))) {
+      throw createServiceError(403, '该内容不在你的管辖审核范围内', 'NO_PERMISSION');
+    }
+
+    if (forReview) {
+      const permCtx =
+        typeof adapter.getPermissionContext === 'function'
+          ? await adapter.getPermissionContext(item)
+          : {};
+      const canReview = await this.fastify.permission.can(
+        request,
+        'dashboard.moderation',
+        permCtx || {}
+      );
+      if (!canReview) {
+        throw createServiceError(403, '没有权限审批该审核项', 'NO_PERMISSION');
+      }
+      if (item.submittedBy && item.submittedBy === request.user.id) {
+        throw createServiceError(403, '不能审核自己提交的内容', 'SELF_REVIEW_FORBIDDEN');
+      }
+    }
+  }
+
+  async resolveAvailableRejectActions(request, adapter, item) {
+    if (!adapter || typeof adapter.getRejectActions !== 'function') return [];
+    const raw = (await adapter.getRejectActions(item)) || [];
+    const out = [];
+    for (const action of raw) {
+      if (!action?.key) continue;
+      if (action.permission && request?.user && !request.user.isAdmin) {
+        const permCtx =
+          typeof adapter.getPermissionContext === 'function'
+            ? await adapter.getPermissionContext(item)
+            : {};
+        const allowed = await this.fastify.permission.can(request, action.permission, permCtx || {});
+        if (!allowed) continue;
+      }
+      out.push({
+        key: action.key,
+        label: action.label || action.key,
+        description: action.description || '',
+        destructive: Boolean(action.destructive),
+      });
+    }
+    return out;
+  }
+
+  // ============ 审批（单条 / 批量，事务行锁 + 联动处置）============
+
+  async review({
+    itemId,
+    action,
+    reviewerId,
+    request = null,
+    reasonCategory = null,
+    reason = null,
+    targetAction = null,
+    userAction = null,
+    banDuration = null,
+    ip = null,
+  }) {
+    if (action !== 'approve' && action !== 'reject') {
+      throw createServiceError(400, '无效的审核动作');
+    }
+
+    const [preItem] = await db
       .select()
       .from(moderationItems)
       .where(eq(moderationItems.id, itemId))
       .limit(1);
 
-    if (!item) throw new Error('审核项不存在');
-    if (item.status !== 'pending') throw new Error('该审核项已处理');
-
-    const adapter = this.getAdapter(item.targetType);
-    if (!adapter) throw new Error(`未注册的审核类型: ${item.targetType}`);
-
-    const newStatus = action === 'approve' ? 'approved' : 'rejected';
-
-    await db.transaction(async (tx) => {
-      // 核心落地交给适配器（多态）：gate 翻 approval_status（通过/驳回都翻）；
-      // stage 通过时把 payload 写回线上字段，驳回时保持旧值、不动业务行。
-      await adapter.settle(tx, item, action);
-      await tx
-        .update(moderationItems)
-        .set({ status: newStatus, reviewedBy: reviewerId, reviewedAt: new Date(), reason })
-        .where(eq(moderationItems.id, itemId));
-    });
-
-    // 通过/驳回副作用（失败不阻断）：gate 的 onApproved 发领域事件；stage 可选通知/清理
-    try {
-      if (action === 'approve') await adapter.onApproved?.(item);
-      else await adapter.onRejected?.(item);
-    } catch (e) {
-      this.fastify.log.error(e, '[审核] 通过/驳回副作用失败');
+    if (!preItem) throw createServiceError(404, '审核项不存在');
+    if (preItem.status !== MODERATION_STATUSES.PENDING) {
+      throw createServiceError(400, '该审核项已处理');
     }
 
-    // 内容审核结果：通知提交者（gate 与 stage 均通知；通过=已发布/生效，驳回=保持隐藏/旧值）
-    if (item.submittedBy && this.fastify.notification) {
-      const notif =
-        action === 'approve'
-          ? { type: 'moderation_approved', message: `你提交的${adapter.label}已通过审核` }
-          : { type: 'moderation_rejected', message: `你提交的${adapter.label}未通过审核${reason ? `：${reason}` : ''}` };
-      // 是否附内容位置链接：
-      //   通过：内容已生效，一键去看；
-      //   驳回：gate（话题/回复）行仍在且作者本人可访问，附链接可跳去查看/修改；
-      //         stage 驳回=新值丢弃、线上字段保持旧值，无新内容可看，不附。
-      let link = null;
-      if (action === 'approve' || adapter.kind === 'gate') {
-        try {
-          link = adapter.describe?.(item)?.href ?? null;
-        } catch (e) {
-          this.fastify.log.error(e, '[审核] 生成通知链接失败');
+    const adapter = this.getAdapter(preItem.targetType);
+    if (!adapter) throw createServiceError(400, `未注册的审核类型: ${preItem.targetType}`);
+
+    if (request) {
+      await this.assertCanAccessItem(request, preItem, { forReview: true });
+    }
+
+    let finalReason = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+    if (action === 'reject' && !finalReason && reasonCategory) {
+      const preset = DEFAULT_REJECT_REASONS.find((r) => r.key === reasonCategory);
+      if (preset?.defaultReason) finalReason = preset.defaultReason;
+    }
+
+    let validatedTargetAction = null;
+    if (action === 'reject' && targetAction && targetAction !== 'none') {
+      const allowedActions = await this.resolveAvailableRejectActions(request, adapter, preItem);
+      const matched = allowedActions.find((a) => a.key === targetAction);
+      if (!matched) {
+        throw createServiceError(403, '无权执行该联动处置动作或该类型不支持此动作');
+      }
+      validatedTargetAction = matched;
+    }
+
+    let banTargetUser = null;
+    if (action === 'reject' && userAction === 'ban') {
+      if (!preItem.submittedBy) {
+        throw createServiceError(400, '该审核项没有关联提交者，无法执行封禁');
+      }
+      if (request) {
+        const canManageUsers = await this.fastify.permission.can(request, 'dashboard.users');
+        if (!canManageUsers) {
+          throw createServiceError(403, '没有封禁用户的权限（需要 dashboard.users）');
         }
       }
-      try {
-        await this.fastify.notification.send({
-          userId: item.submittedBy,
-          type: notif.type,
-          targetType: 'moderation',
-          targetId: item.id,
-          actionUrl: link || null,
-          message: notif.message,
-          metadata: { targetType: item.targetType, field: item.field, moderationItemId: item.id, link },
+      const [u] = await db
+        .select()
+        .from(users)
+        .where(eq(users.id, preItem.submittedBy))
+        .limit(1);
+      if (!u || u.isDeleted) throw createServiceError(400, '提交者账号不存在或已注销');
+      const manageCheck = await checkCanManageUser(reviewerId, u);
+      if (!manageCheck.allowed) {
+        throw createServiceError(403, getManageUserError('ban', manageCheck.code));
+      }
+      banTargetUser = u;
+    }
+
+    const newStatus =
+      action === 'approve' ? MODERATION_STATUSES.APPROVED : MODERATION_STATUSES.REJECTED;
+    const now = new Date();
+    const resolutionActions = [];
+    let banResult = null;
+
+    const updatedItem = await db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select()
+        .from(moderationItems)
+        .where(eq(moderationItems.id, itemId))
+        .for('update');
+
+      if (!locked) throw createServiceError(404, '审核项不存在');
+      if (locked.status !== MODERATION_STATUSES.PENDING) {
+        throw createServiceError(400, '该审核项已被其他审核员处理');
+      }
+
+      const settleResult = await adapter.settle(tx, locked, action, {
+        targetAction: validatedTargetAction?.key || null,
+        reviewerId,
+        reason: finalReason,
+      });
+
+      if (validatedTargetAction) {
+        resolutionActions.push({
+          scope: 'target',
+          key: validatedTargetAction.key,
+          label: validatedTargetAction.label,
+          detail: settleResult?.detail || null,
         });
-      } catch (e) {
-        this.fastify.log.error(e, '[审核] 结果通知失败');
+      }
+
+      if (banTargetUser) {
+        banResult = await applyUserBanDb(tx, {
+          userId: banTargetUser.id,
+          moderatorId: reviewerId,
+          duration: banDuration ?? null,
+          publicReason: finalReason || '提交违规内容被审核封禁',
+        });
+        resolutionActions.push({
+          scope: 'user',
+          key: 'ban',
+          label: formatBanDurationLabel(banResult.duration),
+          userId: banTargetUser.id,
+          duration: banResult.duration,
+          bannedUntil: banResult.bannedUntil ? banResult.bannedUntil.toISOString() : null,
+        });
+      }
+
+      const [updated] = await tx
+        .update(moderationItems)
+        .set({
+          status: newStatus,
+          reviewedBy: reviewerId,
+          reviewedAt: now,
+          reason: finalReason,
+          resolutionActions: resolutionActions.length > 0 ? resolutionActions : null,
+        })
+        .where(eq(moderationItems.id, itemId))
+        .returning();
+
+      return updated;
+    });
+
+    // 事务后副作用（各自独立容错）
+    try {
+      if (action === 'approve') {
+        await adapter.onApproved?.(updatedItem, { reviewerId, request });
+      } else {
+        await adapter.onRejected?.(updatedItem, {
+          reviewerId,
+          reason: finalReason,
+          targetAction: validatedTargetAction?.key || null,
+          request,
+        });
+        await adapter.onCleanup?.(updatedItem, 'rejected');
+      }
+    } catch (err) {
+      this.fastify.log.error(err, `[内容审核] 通过/驳回副作用失败 (item#${itemId})`);
+    }
+
+    if (banResult?.user) {
+      try {
+        await finalizeUserBanEffects(this.fastify, {
+          user: banResult.user,
+          moderatorId: reviewerId,
+          duration: banResult.duration,
+          bannedUntil: banResult.bannedUntil,
+          auditReason: finalReason || `内容审核驳回联动封禁（审核项 #${itemId}）`,
+          publicReason: finalReason || '提交违规内容被审核封禁',
+          ip,
+        });
+      } catch (err) {
+        this.fastify.log.error(err, `[内容审核] 联动封禁后置副作用失败 (item#${itemId})`);
       }
     }
 
-    // 审计日志（失败不阻断）：字段类映射到合法 oplog 目标（资料→user、打赏留言→post），字段种类进 targetLabel
+    if (updatedItem.submittedBy && this.fastify.notification) {
+      const isEditStage =
+        updatedItem.mode === MODERATION_ITEM_MODES.STAGE &&
+        updatedItem.operation === MODERATION_OPERATIONS.EDIT;
+      const subjectLabel = isEditStage ? `${adapter.label}修改` : adapter.label;
+      const notif =
+        action === 'approve'
+          ? { type: 'moderation_approved', message: `你提交的${subjectLabel}已通过审核` }
+          : {
+              type: 'moderation_rejected',
+              message: `你提交的${subjectLabel}未通过审核${finalReason ? `：${finalReason}` : ''}`,
+            };
+
+      let link = null;
+      const deletedTarget = validatedTargetAction?.key === 'delete_target';
+      if (!deletedTarget && (action === 'approve' || updatedItem.mode === MODERATION_ITEM_MODES.GATE)) {
+        try {
+          link = adapter.describe?.(updatedItem)?.href ?? updatedItem.snapshot?.href ?? null;
+        } catch (err) {
+          this.fastify.log.error(err, '[内容审核] 生成通知链接失败');
+        }
+      }
+
+      try {
+        await this.fastify.notification.send({
+          userId: updatedItem.submittedBy,
+          type: notif.type,
+          targetType: 'moderation',
+          targetId: updatedItem.id,
+          actionUrl: link || null,
+          message: notif.message,
+          metadata: {
+            targetType: updatedItem.targetType,
+            mode: updatedItem.mode,
+            operation: updatedItem.operation,
+            field: updatedItem.field,
+            moderationItemId: updatedItem.id,
+            link,
+          },
+        });
+      } catch (err) {
+        this.fastify.log.error(err, '[内容审核] 结果通知失败');
+      }
+    }
+
     try {
-      const ot = adapter.oplogTarget?.(item) || {
-        targetType: item.targetType,
-        targetId: item.targetId,
-        targetLabel: item.snapshot?.title ?? null,
+      const ot = adapter.oplogTarget?.(updatedItem) || {
+        targetType: updatedItem.targetType,
+        targetId: updatedItem.targetId,
+        targetLabel: updatedItem.snapshot?.title ?? updatedItem.snapshot?.excerpt ?? null,
       };
       await this.fastify.oplog.add({
         action: action === 'approve' ? 'approve' : 'reject',
@@ -276,110 +920,112 @@ export class ModerationService {
         targetId: ot.targetId,
         targetLabel: ot.targetLabel ?? null,
         moderatorId: reviewerId,
-        previousStatus: 'pending',
+        previousStatus: MODERATION_STATUSES.PENDING,
         newStatus,
-        reason,
-        metadata: { moderationItemId: item.id, moderationType: item.targetType, field: item.field },
+        reason: finalReason,
+        ip,
+        metadata: {
+          moderationItemId: updatedItem.id,
+          moderationType: updatedItem.targetType,
+          mode: updatedItem.mode,
+          operation: updatedItem.operation,
+          field: updatedItem.field,
+          reasonCategory: reasonCategory || null,
+          resolutionActions: resolutionActions.length > 0 ? resolutionActions : undefined,
+        },
       });
-    } catch (e) {
-      this.fastify.log.error(e, '[审核] oplog 记录失败');
+    } catch (err) {
+      this.fastify.log.error(err, '[内容审核] oplog 记录失败');
     }
 
-    return { ...item, status: newStatus, reviewedBy: reviewerId, reason };
-  }
-
-  // ============ 队列查询（审核台）============
-  async listQueue({ type = 'all', status = 'pending', page = 1, limit = 20 }) {
-    const conditions = [];
-    if (type !== 'all') conditions.push(eq(moderationItems.targetType, type));
-    if (status !== 'all') conditions.push(eq(moderationItems.status, status));
-    const where = conditions.length ? and(...conditions) : undefined;
-
-    const rows = await db
-      .select({
-        id: moderationItems.id,
-        targetType: moderationItems.targetType,
-        targetId: moderationItems.targetId,
-        field: moderationItems.field,
-        status: moderationItems.status,
-        payload: moderationItems.payload,
-        snapshot: moderationItems.snapshot,
-        reason: moderationItems.reason,
-        submittedBy: moderationItems.submittedBy,
-        createdAt: moderationItems.createdAt,
-        reviewedAt: moderationItems.reviewedAt,
-        submitterUsername: users.username,
-        submitterName: users.name,
-      })
-      .from(moderationItems)
-      .leftJoin(users, eq(moderationItems.submittedBy, users.id))
-      .where(where)
-      .orderBy(desc(moderationItems.createdAt))
-      .limit(limit)
-      .offset((page - 1) * limit);
-
-    const items = rows.map((r) => {
-      const adapter = this.getAdapter(r.targetType);
-      return {
-        ...r,
-        typeLabel: adapter?.label || r.targetType,
-        detail: adapter ? adapter.describe(r) : null,
-      };
+    this.fastify.eventBus?.emit(EVENTS.MODERATION_ITEM_REVIEWED, {
+      id: updatedItem.id,
+      targetType: updatedItem.targetType,
+      targetId: updatedItem.targetId,
+      mode: updatedItem.mode,
+      operation: updatedItem.operation,
+      action,
+      status: newStatus,
+      submittedBy: updatedItem.submittedBy,
+      reviewedBy: reviewerId,
+      reason: finalReason,
+      resolutionActions: updatedItem.resolutionActions,
+      reviewedAt: updatedItem.reviewedAt,
     });
 
-    const [{ value: total }] = await db
-      .select({ value: count() })
-      .from(moderationItems)
-      .where(where);
-
-    return { items, page, limit, total };
+    return updatedItem;
   }
 
-  /** 各类型待审计数（审核台 tab / 统计卡）。 */
-  async queueStat() {
-    const rows = await db
-      .select({ targetType: moderationItems.targetType, value: count() })
-      .from(moderationItems)
-      .where(eq(moderationItems.status, 'pending'))
-      .groupBy(moderationItems.targetType);
+  async batchReview({
+    itemIds,
+    action,
+    reviewerId,
+    request = null,
+    reasonCategory = null,
+    reason = null,
+    targetAction = null,
+    ip = null,
+  }) {
+    const uniqueIds = [
+      ...new Set((itemIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0)),
+    ];
+    if (uniqueIds.length === 0) throw createServiceError(400, '请选择至少一条待审核项');
+    if (uniqueIds.length > MAX_BATCH_REVIEW_COUNT) {
+      throw createServiceError(400, `单次批量操作最多支持 ${MAX_BATCH_REVIEW_COUNT} 条`);
+    }
 
-    const byType = {};
-    let total = 0;
-    for (const r of rows) {
-      byType[r.targetType] = Number(r.value);
-      total += Number(r.value);
+    const succeeded = [];
+    const failed = [];
+    for (const itemId of uniqueIds) {
+      try {
+        await this.review({
+          itemId,
+          action,
+          reviewerId,
+          request,
+          reasonCategory,
+          reason,
+          targetAction,
+          ip,
+        });
+        succeeded.push(itemId);
+      } catch (err) {
+        failed.push({ id: itemId, error: err?.message || '处理失败' });
+      }
     }
-    for (const t of this.listTypes()) {
-      if (!(t in byType)) byType[t] = 0;
-    }
-    return { total, byType };
+
+    return {
+      total: uniqueIds.length,
+      succeededCount: succeeded.length,
+      failedCount: failed.length,
+      succeeded,
+      failed,
+    };
   }
 
-  /**
-   * 某用户提交的待审字段暂存项（本人侧回显 pending 用）。
-   * @returns {Promise<Array<{targetType:string, field:string|null, value:any, createdAt:Date}>>}
-   */
-  async listPending({ submittedBy = null, targetId = null, targetTypes = null, status = 'pending' }) {
-    const conds = [eq(moderationItems.status, status)];
-    if (submittedBy != null) conds.push(eq(moderationItems.submittedBy, submittedBy));
-    if (targetId != null) conds.push(eq(moderationItems.targetId, targetId));
-    if (targetTypes?.length) conds.push(inArray(moderationItems.targetType, targetTypes));
+  // ============ 读路径与清理（委托至 queryService）============
 
-    const rows = await db
-      .select({
-        targetType: moderationItems.targetType,
-        field: moderationItems.field,
-        payload: moderationItems.payload,
-        createdAt: moderationItems.createdAt,
-      })
-      .from(moderationItems)
-      .where(and(...conds));
+  listQueue(request, filters) {
+    return queryQueueList(this, request, filters);
+  }
 
-    return rows.map((r) => ({
-      targetType: r.targetType,
-      field: r.field,
-      value: r.payload?.value ?? null,
-      createdAt: r.createdAt,
-    }));
+  getItemDetail(request, itemId) {
+    return queryItemDetail(this, request, itemId);
+  }
+
+  queueStat(request) {
+    return queryQueueStat(this, request);
+  }
+
+  getPendingCount() {
+    return queryPendingCount();
+  }
+
+  listPending(params) {
+    return queryPendingList(params);
+  }
+
+  cleanupExpiredItems() {
+    return runCleanupExpiredItems(this.fastify);
   }
 }

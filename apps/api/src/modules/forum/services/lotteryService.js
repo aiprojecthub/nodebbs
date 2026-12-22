@@ -934,7 +934,7 @@ export async function listDraftLotteries(userId, { page = 1, limit = 20 } = {}) 
  * 把 markdown 正文里所有 ::lottery{id="..."} 指令绑定到 topic。
  * 规则同投票：只绑定属于 userId 的 lottery 草稿，盗用引用从内容里剥离。
  */
-export async function bindLotteriesToTopic(topicId, content, userId) {
+export async function bindLotteriesToTopic(topicId, content, userId, dbx = db) {
   const ids = extractLotteryIds(content);
   if (ids.length === 0) return content;
 
@@ -946,7 +946,7 @@ export async function bindLotteriesToTopic(topicId, content, userId) {
     return stripLotteryDirectives(content, ids);
   }
 
-  const rows = await db
+  const rows = await dbx
     .select({
       id: lotteries.id,
       topicId: lotteries.topicId,
@@ -978,7 +978,7 @@ export async function bindLotteriesToTopic(topicId, content, userId) {
   }
 
   if (toBindIds.length > 0) {
-    await db
+    await dbx
       .update(lotteries)
       .set({ topicId })
       .where(inArray(lotteries.id, toBindIds));

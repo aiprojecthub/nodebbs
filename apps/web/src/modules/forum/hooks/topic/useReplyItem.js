@@ -151,10 +151,30 @@ export function useReplyItem({
     setIsSubmittingEdit(true);
     try {
       const response = await postApi.update(localReply.id, editContent);
-      setLocalReply((prev) => ({ ...prev, content: editContent, rawContent: editContent, editedAt: new Date().toISOString(), editCount: (prev.editCount || 0) + 1, approvalStatus: response.post?.approvalStatus || prev.approvalStatus }));
+      if (response?.pendingRevision) {
+        setLocalReply((prev) => ({
+          ...prev,
+          pendingRevision: { content: editContent, createdAt: new Date().toISOString() },
+        }));
+      } else {
+        setLocalReply((prev) => ({
+          ...prev,
+          content: editContent,
+          rawContent: editContent,
+          editedAt: new Date().toISOString(),
+          editCount: (prev.editCount || 0) + 1,
+          approvalStatus: response.post?.approvalStatus || prev.approvalStatus,
+        }));
+      }
       setIsEditing(false);
       setEditContent('');
-      toast.success(response.requiresApproval ? (response.message || '回复已更新，等待审核后公开显示') : (response.message || '回复更新成功'));
+      toast.success(
+        response?.pendingRevision
+          ? (response.message || '您的修改已提交审核，审核通过前仍展示原内容')
+          : response.requiresApproval
+            ? (response.message || '回复已更新，等待审核后公开显示')
+            : (response.message || '回复更新成功')
+      );
     } catch (err) {
       console.error('编辑回复失败:', err);
       toast.error(err.message || '编辑失败');

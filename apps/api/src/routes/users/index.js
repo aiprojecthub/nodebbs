@@ -520,33 +520,66 @@ export default async function userRoutes(fastify, options) {
       .where(eq(users.id, userId))
       .limit(1);
 
-    // UGC 字段走通用审核：审核关→立即写；审核开→暂存待审，线上值保持不变
+    // UGC 字段先统一前置决策（任一字段被自动拦截则整次拒绝，避免部分写入后吞错）
     const pendingFields = [];
     const ugcFields = [
-      ['name', 'user_name'],
-      ['bio', 'user_bio'],
-      ['avatar', 'user_avatar'],
+      ['name', 'user_name', '昵称', 'text'],
+      ['bio', 'user_bio', '个人简介', 'text'],
+      ['avatar', 'user_avatar', '头像', 'image'],
     ];
-    for (const [field, targetType] of ugcFields) {
+
+    const changedUgc = [];
+    for (const [field, targetType, fieldLabel, diffKind] of ugcFields) {
       const value = request.body[field];
       if (value === undefined || value === (current?.[field] ?? null)) continue;
-      try {
-        const res = await fastify.moderation.submit({
-          targetType,
-          targetId: userId,
-          field,
-          value,
-          oldValue: current?.[field] ?? null,
-          submittedBy: userId,
-          snapshot: {
-            field,
-            old: current?.[field] ?? null,
-            new: value,
-            username: current?.username ?? null,
-            href: `/users/${current?.username}`,
-          },
+      const evalResult = await fastify.moderation.evaluate({
+        targetType,
+        operation: 'edit',
+        request,
+        content: diffKind === 'text' ? value : null,
+        media: diffKind === 'image' && value ? [{ type: 'image', url: value, label: '新头像' }] : null,
+      });
+      if (evalResult.decision === 'reject') {
+        return reply.code(400).send({
+          error: `${fieldLabel}未通过安全检测：${evalResult.rejectReason || '请修改后重试'}`,
         });
-        if (res.status === 'pending') pendingFields.push(field);
+      }
+      changedUgc.push({ field, targetType, fieldLabel, diffKind, value, evalResult });
+    }
+
+    for (const { field, targetType, fieldLabel, diffKind, value, evalResult } of changedUgc) {
+      try {
+        if (evalResult.decision === 'approve') {
+          const adapter = fastify.moderation.getAdapter(targetType);
+          await adapter.apply(db, userId, { value });
+        } else {
+          await fastify.moderation.stageChange({
+            targetType,
+            targetId: userId,
+            operation: 'edit',
+            field,
+            value,
+            oldValue: current?.[field] ?? null,
+            submittedBy: userId,
+            triggerSource: evalResult.triggerSource || 'manual',
+            riskSignals: evalResult.riskSignals || null,
+            snapshot: {
+              title: `${current?.username || `用户 #${userId}`} 修改${fieldLabel}`,
+              excerpt: diffKind === 'text' ? (value || '（清空）') : '更换新头像',
+              content: diffKind === 'text' ? (value || '') : null,
+              href: current?.username ? `/users/${current.username}` : null,
+              hrefLabel: '查看用户主页',
+              diff: {
+                kind: diffKind,
+                before: current?.[field] ?? null,
+                after: value,
+              },
+              media: diffKind === 'image' && value ? [{ type: 'image', url: value, label: '待审头像' }] : null,
+              meta: current?.username ? [{ label: '用户', value: `@${current.username}` }] : [],
+            },
+          });
+          pendingFields.push(field);
+        }
       } catch (e) {
         fastify.log.error(e, `[资料更新] 字段 ${field} 处理失败（跳过，不阻断其余字段）`);
       }

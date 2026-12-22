@@ -1,114 +1,306 @@
 /**
- * 底座内置审核适配器（仅含通用字段暂存工厂与用户资料适配器）。
- * 业务模块的自有审核适配器（如 topic / post）由各模块自行通过 fastify.moderation.register() 注入。
- *
- * 每个适配器封装某内容类型的审核副作用，让通用审核服务无需了解业务细节：
- *   - type / label / kind：类型标识、审核台显示名、审核模型（'gate' 行门禁 | 'stage' 字段暂存）
- *   - defaultEnabled：未显式配置时是否默认需要审核（gate 类 true、stage 类 false，可在工厂覆盖）
- *   - settle(dbx, item, action)：事务内落地审核结果（gate 翻 approval_status；stage 通过写回、驳回 no-op）
- *   - [gate]  setStatus(dbx, targetId, status)：把审核状态落到业务行（入队/直接通过用；写 approval_status）
- *   - [gate]  onApproved(item)：通过后的领域副作用
- *   - [stage] apply(dbx, targetId, payload)：审核关时把 payload.value 直接写回目标字段（见 createFieldAdapter）
- *   - describe(item)：审核台展示所需的规范化字段（优先用 item.snapshot，避免 N+1）
+ * 底座内置审核适配器（通用字段暂存工厂与用户资料适配器）。
+ * 业务模块（如 forum）与扩展（如 rewards）自行通过 fastify.moderation.register() 注入适配器。
  */
-import { eq } from 'drizzle-orm';
-import { users } from '../../db/schema.js';
+import { and, eq, inArray, ne } from 'drizzle-orm';
+import db from '../../db/index.js';
+import { files, moderationItems, users } from '../../db/schema.js';
+import { isUserEffectivelyBanned } from '../user/index.js';
+import {
+  MAX_SNAPSHOT_CONTENT_LENGTH,
+  MAX_SNAPSHOT_EXCERPT_LENGTH,
+  MODERATION_ITEM_MODES,
+  MODERATION_MODES,
+  MODERATION_STATUSES,
+  normalizeSnapshot,
+  truncateText,
+} from './constants.js';
 
 /**
- * 字段暂存适配器工厂（P2，kind='stage'）。
+ * 通用字段暂存适配器工厂（kind = 'stage'）。
  *
- * 用于"某实体上一个字段的待定新值"类审核：待审期间线上字段保持旧值/默认，
- * 新值暂存在 moderation_items.payload；通过时由 apply() 把 payload.value 写回目标字段。
- * 读路径无需改动——未审核值从不进业务列。
- *
- * @param {object} cfg
- * @param {string} cfg.type       类型标识（如 'user_name'）
- * @param {string} cfg.label      审核台显示名（如 '用户昵称'）
- * @param {string} cfg.field      目标列名（'name' | 'bio' | 'avatar' | 'message'），记入 item.field
- * @param {(dbx, targetId, value) => Promise<void>} cfg.applyValue 把新值写回业务行
- * @param {(item) => object} [cfg.describe]   覆写审核台展示（默认取 snapshot.old/new）
- * @param {(item) => Promise<void>} [cfg.onApproved] 通过后副作用（可选，如通知）
- * @param {(item) => Promise<void>} [cfg.onRejected] 驳回后副作用（可选，如驳回通知/清理暂存文件）
- * @param {(item) => object} [cfg.oplogTarget] 映射到合法 oplog 目标 {targetType,targetId,targetLabel}（可选）
- * @param {string} [cfg.layout] 审核台展示布局标识：'text-diff'（默认）| 'image-diff' | 'message'
+ * 待审期间线上字段保持旧值，新值暂存于 moderation_items.payload；
+ * 审核通过时在事务内通过 applyValue 写回业务行，驳回时丢弃新值并触发可选 onCleanup。
  */
-export function createFieldAdapter({ type, label, field, applyValue, describe, onApproved, onRejected, oplogTarget, layout, defaultEnabled = false }) {
-  const apply = async (dbx, targetId, payload) => {
-    await applyValue(dbx, targetId, payload?.value ?? null);
+export function createFieldAdapter({
+  type,
+  label,
+  field,
+  applyValue,
+  describe,
+  onApproved,
+  onRejected,
+  onCancelled,
+  onCleanup,
+  batchGetLiveStatus,
+  oplogTarget,
+  diffKind = 'text',
+  badgeVariant = 'secondary',
+  defaultMode = MODERATION_MODES.OFF,
+  globalFallbackPermission = null,
+}) {
+  const apply = async (dbx, targetId, payload, item) => {
+    await applyValue(dbx, targetId, payload?.value ?? null, item);
   };
+
   return {
     type,
     label,
-    kind: 'stage',
+    kind: MODERATION_ITEM_MODES.STAGE,
     field,
-    defaultEnabled,
+    diffKind,
+    badgeVariant,
+    defaultMode,
+    supportsCategoryScope: false,
+    globalFallbackPermission,
 
     apply,
 
-    // 事务内落地审核结果：stage 通过则写回线上字段；驳回=丢弃新值，字段保持旧值，不动业务行
     async settle(dbx, item, action) {
-      if (action === 'approve') await apply(dbx, item.targetId, item.payload);
+      if (action === 'approve') {
+        await apply(dbx, item.targetId, item.payload, item);
+      }
     },
 
     describe(item) {
-      if (describe) return describe(item);
+      if (describe) {
+        return normalizeSnapshot(describe(item));
+      }
       const s = item.snapshot || {};
-      return {
-        layout: layout || 'text-diff',
-        field: item.field || field,
-        oldValue: s.old ?? null,
-        newValue: s.new ?? null,
-        preview: typeof s.new === 'string' ? s.new.slice(0, 200) : null,
-        href: s.href ?? null,
-        username: s.username ?? null,
-        meta: s.meta ?? null,
-      };
+      // 若 snapshot 已是新声明式结构（含 diff / media / excerpt），直接归一化保留
+      if (s.diff || s.media || Array.isArray(s.meta)) {
+        return normalizeSnapshot(s);
+      }
+      // 兼容存量旧格式快照（{ field, old, new, username, href, meta }）
+      const newVal = s.new ?? item.payload?.value ?? null;
+      const oldVal = s.old ?? null;
+      const meta = [];
+      if (s.username) {
+        meta.push({ label: '用户', value: `@${s.username}` });
+      }
+      return normalizeSnapshot({
+        title: s.title || null,
+        excerpt: typeof newVal === 'string' && diffKind !== 'image'
+          ? truncateText(newVal, MAX_SNAPSHOT_EXCERPT_LENGTH)
+          : null,
+        content: typeof newVal === 'string' && diffKind !== 'image'
+          ? truncateText(newVal, MAX_SNAPSHOT_CONTENT_LENGTH)
+          : null,
+        href: s.href ?? (s.username ? `/users/${s.username}` : null),
+        hrefLabel: s.hrefLabel ?? (s.username ? '查看用户主页' : null),
+        diff: {
+          kind: diffKind,
+          before: oldVal,
+          after: newVal,
+        },
+        media:
+          diffKind === 'image' && newVal
+            ? [{ type: 'image', url: newVal, label: '待审图片' }]
+            : null,
+        meta,
+      });
     },
 
     ...(onApproved ? { onApproved } : {}),
     ...(onRejected ? { onRejected } : {}),
+    ...(onCancelled ? { onCancelled } : {}),
+    ...(onCleanup ? { onCleanup } : {}),
+    ...(batchGetLiveStatus ? { batchGetLiveStatus } : {}),
     ...(oplogTarget ? { oplogTarget } : {}),
   };
 }
 
 /**
- * 用户资料字段适配器（P2）：昵称 / 简介 / 头像。
- * 均为 kind='stage'——待审期间线上字段保持旧值/默认，通过时写回 users.{name,bio,avatar}。
- * 纯数据映射，不依赖 fastify；驳回通知等副作用可后续通过 onRejected 注入。
+ * 批量探测用户实时状态（供用户资料类审核适配器复用）
  */
-export function createUserNameAdapter() {
+async function batchGetUserLiveStatus(userIds) {
+  const map = new Map();
+  if (!userIds || userIds.length === 0) return map;
+
+  const rows = await db
+    .select({
+      id: users.id,
+      isDeleted: users.isDeleted,
+      isBanned: users.isBanned,
+      bannedUntil: users.bannedUntil,
+    })
+    .from(users)
+    .where(inArray(users.id, userIds));
+
+  for (const row of rows) {
+    if (row.isDeleted) {
+      map.set(row.id, { exists: false, isDeleted: true, label: '用户已注销', variant: 'destructive' });
+    } else if (isUserEffectivelyBanned(row)) {
+      map.set(row.id, { exists: true, isBanned: true, label: '用户已封禁', variant: 'warning' });
+    } else {
+      map.set(row.id, { exists: true, isDeleted: false, isBanned: false, label: '正常', variant: 'default' });
+    }
+  }
+
+  for (const id of userIds) {
+    if (!map.has(id)) {
+      map.set(id, { exists: false, isDeleted: true, label: '用户不存在', variant: 'destructive' });
+    }
+  }
+
+  return map;
+}
+
+/**
+ * 安全清理被驳回/被覆盖/被取消的暂存头像文件（仅清理本站托管且未被当前线上头像引用的文件）
+ */
+async function cleanupStagedAvatarFile(fastify, item) {
+  const stagedUrl = item?.payload?.value;
+  if (!stagedUrl || typeof stagedUrl !== 'string' || !fastify?.storage) return;
+
+  try {
+    // 1. 确认线上头像当前未引用该 URL
+    const [u] = await db
+      .select({ avatar: users.avatar })
+      .from(users)
+      .where(eq(users.id, item.targetId))
+      .limit(1);
+    if (u?.avatar === stagedUrl) return;
+
+    // 2. 确认没有其他活跃待审项引用该 URL
+    const [otherPending] = await db
+      .select({ id: moderationItems.id })
+      .from(moderationItems)
+      .where(
+        and(
+          eq(moderationItems.targetType, 'user_avatar'),
+          eq(moderationItems.targetId, item.targetId),
+          eq(moderationItems.status, MODERATION_STATUSES.PENDING),
+          ne(moderationItems.id, item.id)
+        )
+      )
+      .limit(1);
+    if (otherPending) return;
+
+    // 3. 在 files 表定位归属于该用户的 avatars 文件记录，避免误删外链或他人文件
+    const [fileRecord] = await db
+      .select({
+        id: files.id,
+        storageKey: files.storageKey,
+        category: files.category,
+        filename: files.filename,
+        provider: files.provider,
+      })
+      .from(files)
+      .where(
+        and(
+          eq(files.url, stagedUrl),
+          eq(files.userId, item.targetId),
+          eq(files.category, 'avatars')
+        )
+      )
+      .limit(1);
+
+    if (!fileRecord) return;
+
+    const storageKey = fileRecord.storageKey || `${fileRecord.category}/${fileRecord.filename}`;
+    await fastify.storage.delete(storageKey, fileRecord.provider || undefined).catch((err) => {
+      fastify.log.warn(err, `[内容审核] 删除孤儿暂存头像对象失败: ${storageKey}`);
+    });
+    await db.delete(files).where(eq(files.id, fileRecord.id));
+  } catch (err) {
+    fastify.log.warn(err, `[内容审核] 清理孤儿暂存头像失败 (item#${item?.id})`);
+  }
+}
+
+/**
+ * 密码注册与 OAuth 注册共用的初始自定义昵称入队工具（消除两处重复快照构造）
+ */
+export async function stageInitialUserName({
+  moderation,
+  userId,
+  username,
+  fallbackName,
+  trimmedName,
+  evalResult,
+  sourceLabel = '注册昵称',
+}) {
+  return moderation.stageChange({
+    targetType: 'user_name',
+    targetId: userId,
+    operation: 'create',
+    field: 'name',
+    value: trimmedName,
+    oldValue: fallbackName,
+    submittedBy: userId,
+    triggerSource: evalResult?.triggerSource || 'manual',
+    riskSignals: evalResult?.riskSignals || null,
+    snapshot: {
+      title: `${username} ${sourceLabel}`,
+      excerpt: trimmedName,
+      content: trimmedName,
+      href: `/users/${username}`,
+      hrefLabel: '查看用户主页',
+      diff: { kind: 'text', before: fallbackName, after: trimmedName },
+      meta: [{ label: '用户', value: `@${username}` }],
+    },
+  });
+}
+
+export function createUserNameAdapter(fastify) {
   return createFieldAdapter({
     type: 'user_name',
     label: '用户昵称',
     field: 'name',
+    diffKind: 'text',
+    globalFallbackPermission: 'dashboard.users',
     applyValue: async (dbx, userId, value) => {
       await dbx.update(users).set({ name: value }).where(eq(users.id, userId));
     },
+    onApproved: async (item) => {
+      if (fastify?.clearUserCache && item?.targetId) {
+        await fastify.clearUserCache(item.targetId);
+      }
+    },
+    batchGetLiveStatus: batchGetUserLiveStatus,
     oplogTarget: (item) => ({ targetType: 'user', targetId: item.targetId, targetLabel: '昵称审核' }),
   });
 }
 
-export function createUserBioAdapter() {
+export function createUserBioAdapter(fastify) {
   return createFieldAdapter({
     type: 'user_bio',
     label: '用户简介',
     field: 'bio',
+    diffKind: 'text',
+    globalFallbackPermission: 'dashboard.users',
     applyValue: async (dbx, userId, value) => {
       await dbx.update(users).set({ bio: value }).where(eq(users.id, userId));
     },
+    onApproved: async (item) => {
+      if (fastify?.clearUserCache && item?.targetId) {
+        await fastify.clearUserCache(item.targetId);
+      }
+    },
+    batchGetLiveStatus: batchGetUserLiveStatus,
     oplogTarget: (item) => ({ targetType: 'user', targetId: item.targetId, targetLabel: '简介审核' }),
   });
 }
 
-export function createUserAvatarAdapter() {
+export function createUserAvatarAdapter(fastify) {
   return createFieldAdapter({
     type: 'user_avatar',
     label: '用户头像',
     field: 'avatar',
-    layout: 'image-diff',
+    diffKind: 'image',
+    globalFallbackPermission: 'dashboard.users',
     applyValue: async (dbx, userId, value) => {
       await dbx.update(users).set({ avatar: value }).where(eq(users.id, userId));
     },
+    onApproved: async (item) => {
+      if (fastify?.clearUserCache && item?.targetId) {
+        await fastify.clearUserCache(item.targetId);
+      }
+    },
+    onCleanup: async (item) => {
+      await cleanupStagedAvatarFile(fastify, item);
+    },
+    batchGetLiveStatus: batchGetUserLiveStatus,
     oplogTarget: (item) => ({ targetType: 'user', targetId: item.targetId, targetLabel: '头像审核' }),
   });
 }

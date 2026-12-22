@@ -20,12 +20,20 @@ import {
   MAX_REVISIONS_PER_POST,
   clearPostRevisions,
   deletePostRevision,
+  getPostRevisionById,
   listPostRevisions,
   recordPostRevision,
   restorePostRevision,
 } from '../../services/revisionService.js';
 import { getReactionsByPostIds, togglePostReaction } from '../../services/reactionService.js';
 import { publishTopicEvent } from '../../services/topicStreamService.js';
+import {
+  applyApprovedPostCountersInTx,
+  incrementTopicTagCountsInTx,
+  publishApprovedPostEffects,
+  publishApprovedTopicEffects,
+} from '../../services/publishEffects.js';
+import { getPostHref } from '../../utils/postHelpers.js';
 
 const DEFAULT_CURRENCY_CODE = 'credits';
 
@@ -379,11 +387,10 @@ export default async function postRoutes(fastify, options) {
       });
     }
 
-    // 检查当前用户点赞了哪些帖子
+    // 检查当前用户点赞了哪些帖子，并附带本人的待审修订提示（stage pendingRevision）
     if (request.user) {
       const postIds = postsList.map(p => p.id);
       if (postIds.length > 0) {
-        // 使用Drizzle ORM的inArray方法替代手动构造ANY查询
         const userLikes = await db
           .select({ postId: likes.postId })
           .from(likes)
@@ -391,8 +398,26 @@ export default async function postRoutes(fastify, options) {
 
         const likedPostIds = new Set(userLikes.map(l => l.postId));
 
+        let pendingRevisionMap = new Map();
+        const ownPostIds = postsList.filter(p => p.userId === request.user.id).map(p => p.id);
+        if (ownPostIds.length > 0 && fastify.moderation) {
+          const pendingRows = await fastify.moderation.listPending({
+            submittedBy: request.user.id,
+            targetTypes: ['post'],
+            mode: 'stage',
+          });
+          pendingRevisionMap = new Map(
+            pendingRows
+              .filter((r) => ownPostIds.includes(r.targetId))
+              .map((r) => [r.targetId, { id: r.id, content: r.payload?.content ?? null, createdAt: r.createdAt }])
+          );
+        }
+
         postsList.forEach(post => {
           post.isLiked = likedPostIds.has(post.id);
+          if (pendingRevisionMap.has(post.id)) {
+            post.pendingRevision = pendingRevisionMap.get(post.id);
+          }
         });
       }
     }
@@ -847,7 +872,22 @@ export default async function postRoutes(fastify, options) {
       replyToPost = targetPost;
     }
 
-    // ============ 积分扣除逻辑 (Reply Cost) ============
+    // ============ 内容审核前置决策（先评估再扣费落库，避免被机审拒发时误扣费或瞬时曝光）============
+    const evalResult = await fastify.moderation.evaluate({
+      targetType: 'post',
+      operation: 'create',
+      request,
+      context: { categoryId: topic.categoryId },
+      content,
+    });
+    if (evalResult.decision === 'reject') {
+      return reply.code(400).send({
+        error: evalResult.rejectReason || '回复内容未通过安全风控检测，请修改后重试',
+      });
+    }
+    const initialApprovalStatus = evalResult.decision === 'review' ? 'pending' : 'approved';
+
+    // ============ 积分扣除逻辑 (Reply Cost：提交预扣防刷，驳回/删除自动退还) ============
     let deductedReplyCost = 0;
     let deductRefId = null;
     if (fastify.ledger) {
@@ -896,7 +936,8 @@ export default async function postRoutes(fastify, options) {
     }
     // ===============================================
 
-    // 事务内加话题级咨询锁分配 postNumber 并更新话题统计，彻底消除并发楼层号冲突
+    // 事务内加话题级咨询锁分配 postNumber；仅当直通 approved 时才更新公开 postCount/lastPostAt，
+    // 待审回复延后至首次审核通过时再更新公开计数，避免未过审内容污染前台列表。
     let newPost;
     try {
       newPost = await db.transaction(async (tx) => {
@@ -911,16 +952,21 @@ export default async function postRoutes(fastify, options) {
           content,
           rawContent: content,
           postNumber,
-          replyToPostId
+          replyToPostId,
+          approvalStatus: initialApprovalStatus,
         }).returning();
 
-        await tx.update(topics).set({
-          postCount: sql`${topics.postCount} + 1`,
+        const topicPatch = {
           highestPostNumber: postNumber,
-          lastPostAt: new Date(),
-          lastPostUserId: request.user.id,
-          updatedAt: sql`${topics.updatedAt}`
-        }).where(eq(topics.id, topicId));
+          updatedAt: sql`${topics.updatedAt}`,
+        };
+        if (initialApprovalStatus === 'approved') {
+          topicPatch.postCount = sql`${topics.postCount} + 1`;
+          topicPatch.lastPostAt = new Date();
+          topicPatch.lastPostUserId = request.user.id;
+        }
+
+        await tx.update(topics).set(topicPatch).where(eq(topics.id, topicId));
 
         return inserted;
       });
@@ -941,169 +987,34 @@ export default async function postRoutes(fastify, options) {
       throw insertErr;
     }
 
-    // 异步扇出通知（尊重 4 级关注：仅通知 watching 订阅者，跳过 muted 用户，并解析 @mention）
-    const dispatchReplyNotifications = async () => {
-      try {
-        const allSubRows = await db
-          .select({ userId: subscriptions.userId, level: subscriptions.level })
-          .from(subscriptions)
-          .where(eq(subscriptions.topicId, topicId));
+    const requiresApproval = initialApprovalStatus === 'pending';
 
-        const mutedUserIds = new Set(
-          allSubRows.filter((s) => s.level === 'muted').map((s) => s.userId)
-        );
-        const actorDisplayName = request.user.name || request.user.username;
-        const notifiedUserIds = new Set([request.user.id]);
-
-        if (topic.userId !== request.user.id && !mutedUserIds.has(topic.userId)) {
-          const blocked = await isBlocked(request.user.id, topic.userId);
-          if (!blocked) {
-            notifiedUserIds.add(topic.userId);
-            await fastify.notification.send({
-              userId: topic.userId,
-              type: 'reply',
-              triggeredByUserId: request.user.id,
-              targetType: 'post',
-              targetId: newPost.id,
-              topicId,
-              postId: newPost.id,
-              message: `${actorDisplayName} 回复了你的话题`,
-              metadata: {
-                topicId,
-                postId: newPost.id,
-                replyTarget: 'topic',
-              },
-            });
-          }
-        }
-
-        if (
-          replyToPost &&
-          replyToPost.userId !== request.user.id &&
-          replyToPost.userId !== topic.userId &&
-          !mutedUserIds.has(replyToPost.userId)
-        ) {
-          const blocked = await isBlocked(request.user.id, replyToPost.userId);
-          if (!blocked) {
-            notifiedUserIds.add(replyToPost.userId);
-            await fastify.notification.send({
-              userId: replyToPost.userId,
-              type: 'reply',
-              triggeredByUserId: request.user.id,
-              targetType: 'post',
-              targetId: newPost.id,
-              topicId,
-              postId: newPost.id,
-              message: `${actorDisplayName} 回复了你`,
-              metadata: {
-                topicId,
-                postId: newPost.id,
-                replyTarget: 'post',
-              },
-            });
-          }
-        }
-
-        // 仅给 level='watching' 的订阅者发新回复通知
-        const watchingSubscribers = allSubRows.filter(
-          (s) => s.level === 'watching' && !notifiedUserIds.has(s.userId)
-        );
-
-        if (watchingSubscribers.length > 0) {
-          const subscriberIds = watchingSubscribers.map((s) => s.userId);
-          const blockedSubscriberIds = new Set();
-
-          const blocks = await db
-            .select()
-            .from(blockedUsers)
-            .where(
-              or(
-                and(
-                  eq(blockedUsers.userId, request.user.id),
-                  inArray(blockedUsers.blockedUserId, subscriberIds)
-                ),
-                and(
-                  inArray(blockedUsers.userId, subscriberIds),
-                  eq(blockedUsers.blockedUserId, request.user.id)
-                )
-              )
-            );
-
-          blocks.forEach((block) => {
-            if (block.userId === request.user.id) {
-              blockedSubscriberIds.add(block.blockedUserId);
-            } else {
-              blockedSubscriberIds.add(block.userId);
-            }
-          });
-
-          const validSubscribers = watchingSubscribers.filter((sub) => !blockedSubscriberIds.has(sub.userId));
-          if (validSubscribers.length > 0) {
-            validSubscribers.forEach((sub) => notifiedUserIds.add(sub.userId));
-            const notificationList = validSubscribers.map((sub) => ({
-              userId: sub.userId,
-              type: 'topic_reply',
-              triggeredByUserId: request.user.id,
-              targetType: 'post',
-              targetId: newPost.id,
-              topicId,
-              postId: newPost.id,
-              message: `${actorDisplayName} 在 "${topic.title}" 中回复了`,
-              metadata: {
-                topicId,
-                postId: newPost.id,
-              },
-            }));
-            await fastify.notification.sendBatch(notificationList);
-          }
-        }
-
-        // 解析 @mention 并通知被提及用户（跳过已通知与 muted 用户，并校验私密分类可读权）
-        await dispatchMentionNotifications({
-          notification: fastify.notification,
-          content,
-          authorId: request.user.id,
-          authorName: actorDisplayName,
-          authorUsername: request.user.username,
-          topicId,
-          topicTitle: topic.title,
-          categoryId: topic.categoryId,
-          permission: fastify.permission,
-          postId: newPost.id,
-          excludeUserIds: [...notifiedUserIds, ...mutedUserIds],
-        });
-      } catch (notifyErr) {
-        fastify.log.error(notifyErr, '发送回复通知失败');
-      }
-    };
-
-    // 通用审核：按配置决定是否转入待审；未开启则直接通过并触发 POST_CREATED（发积分等，仅限楼层>1，由适配器判断）
-    const moderation = await fastify.moderation.submit({
-      targetType: 'post',
-      targetId: newPost.id,
-      submittedBy: request.user.id,
-      snapshot: {
-        preview: content ? content.slice(0, 200) : null,
-        topicId: newPost.topicId,
-        topicTitle: topic.title,
-        postNumber: newPost.postNumber,
-      },
-    });
-    newPost.approvalStatus = moderation.status;
-
-    // 仅在回复审核通过后发送站内通知与 SSE 广播，防止待审核内容提前泄露给楼主/订阅者/被提及人
-    if (moderation.status === 'approved') {
-      dispatchReplyNotifications();
-      publishTopicEvent(topicId, 'new_post', {
-        postId: newPost.id,
-        postNumber: newPost.postNumber,
-        userId: request.user.id,
-        username: request.user.username,
-      });
-    }
-
-    const requiresApproval = moderation.status === 'pending';
     if (requiresApproval) {
+      await fastify.moderation.enqueueGate({
+        targetType: 'post',
+        targetId: newPost.id,
+        operation: 'create',
+        submittedBy: request.user.id,
+        scopeKey: `category:${topic.categoryId}`,
+        triggerSource: evalResult.triggerSource || 'manual',
+        riskSignals: evalResult.riskSignals || null,
+        skipSetStatus: true,
+        meta: deductedReplyCost > 0
+          ? { creditDeducted: deductedReplyCost, deductRefId, topicId }
+          : { topicId },
+        snapshot: {
+          title: `回复：${topic.title}`,
+          excerpt: content || null,
+          content: content || null,
+          href: getPostHref(newPost.topicId, newPost.postNumber),
+          hrefLabel: '查看回复',
+          meta: [
+            { label: '所属话题', value: topic.title },
+            { label: '楼层', value: `#${newPost.postNumber}` },
+          ],
+        },
+      });
+
       fastify.eventBus?.emit(EVENTS.POST_PENDING, {
         id: newPost.id,
         userId: newPost.userId,
@@ -1111,7 +1022,11 @@ export default async function postRoutes(fastify, options) {
         postNumber: newPost.postNumber,
         createdAt: newPost.createdAt,
       });
+    } else {
+      // 直通发布：统一复用通过副作用（POST_CREATED 事件 + 回复/@mention 通知 + SSE 广播）
+      await publishApprovedPostEffects(fastify, newPost.id);
     }
+
     const message = requiresApproval
       ? '您的回复已提交，等待审核后将公开显示'
       : '回复发布成功';
@@ -1156,8 +1071,8 @@ export default async function postRoutes(fastify, options) {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
-    // 获取话题以检查分类权限
-    const [topic] = await db.select({ categoryId: topics.categoryId })
+    // 获取话题以检查分类权限与标题快照
+    const [topic] = await db.select({ categoryId: topics.categoryId, title: topics.title })
       .from(topics).where(eq(topics.id, post.topicId)).limit(1);
 
     // 检查用户是否有权限访问该话题的分类
@@ -1180,8 +1095,90 @@ export default async function postRoutes(fastify, options) {
       await fastify.permission.check(request, 'post.update');
     }
 
-    // 检查是否开启内容审核（统一读 moderation_config，含 post 分类型开关）
-    const contentModerationEnabled = await fastify.moderation.isEnabled('post');
+    // 审核状态变更跟踪
+    let nextApprovalStatus = null;
+    let evalResult = null;
+    const previousStatus = post.approvalStatus;
+
+    // 非管理者编辑回复时走三层审核决策引擎：
+    // - 已过审回复编辑命中审核 → stage 暂存修订（线上继续展示原回复，审核台展示新旧 Diff）
+    // - 被拒/待审回复编辑重提命中审核 → gate 行门禁（保持 pending）
+    // - 被拒回复重提但审核关闭/获免审（decision==='approve'）→ 直接翻回 approved 并补发计数与通知
+    if (isOwner && !hasDashboardAccess) {
+      const operation = previousStatus === 'rejected' ? 'resubmit' : 'edit';
+      evalResult = await fastify.moderation.evaluate({
+        targetType: 'post',
+        operation,
+        request,
+        context: { categoryId: topic?.categoryId },
+        content,
+      });
+
+      if (evalResult.decision === 'reject') {
+        return reply.code(400).send({
+          error: evalResult.rejectReason || '修改内容未通过安全风控检测，请修改后重试',
+        });
+      }
+
+      if (evalResult.decision === 'review' && previousStatus === 'approved') {
+        await fastify.moderation.stageChange({
+          targetType: 'post',
+          targetId: id,
+          operation: 'edit',
+          submittedBy: request.user.id,
+          scopeKey: topic?.categoryId ? `category:${topic.categoryId}` : null,
+          triggerSource: evalResult.triggerSource || 'manual',
+          riskSignals: evalResult.riskSignals || null,
+          payload: {
+            content,
+            editReason: editReason || null,
+            editorId: request.user.id,
+          },
+          snapshot: {
+            title: topic?.title ? `回复修改：${topic.title}` : `回复 #${id} 修改`,
+            excerpt: content,
+            content,
+            href: getPostHref(post.topicId, post.postNumber),
+            hrefLabel: '查看回复',
+            diff: {
+              kind: 'text',
+              before: post.content,
+              after: content,
+            },
+            meta: [
+              ...(topic?.title ? [{ label: '所属话题', value: topic.title }] : []),
+              { label: '楼层', value: `#${post.postNumber}` },
+              { label: '变更类型', value: '已过审回复修订（线上保留旧版）' },
+            ],
+          },
+        });
+
+        await fastify.oplog.add({
+          action: 'edit_resubmit',
+          targetType: 'post',
+          targetId: id,
+          moderatorId: request.user.id,
+          previousStatus,
+          newStatus: 'approved',
+          metadata: { note: '已批准回复编辑暂存待审（线上保持原版可见）' },
+          ip: request.ip,
+          targetLabel: content.substring(0, 100),
+        });
+
+        return {
+          post,
+          pendingRevision: true,
+          requiresApproval: true,
+          message: '您的修改已提交审核，审核通过前仍展示原内容',
+        };
+      }
+
+      if (evalResult.decision === 'review' && (previousStatus === 'rejected' || previousStatus === 'pending')) {
+        nextApprovalStatus = 'pending';
+      } else if (evalResult.decision === 'approve' && previousStatus === 'rejected') {
+        nextApprovalStatus = 'approved';
+      }
+    }
 
     // 准备更新数据
     const updates = {
@@ -1189,28 +1186,8 @@ export default async function postRoutes(fastify, options) {
       rawContent: content,
       editedAt: new Date(),
       editCount: sql`${posts.editCount} + 1`,
+      ...(nextApprovalStatus ? { approvalStatus: nextApprovalStatus } : {}),
     };
-
-    // 审核状态变更跟踪
-    let statusChanged = false;
-    let needsReapproval = false; // 区分是已批准内容的编辑还是被拒绝内容的重新提交
-    const previousStatus = post.approvalStatus;
-
-    // 如果内容审核开启，且编辑者是普通用户（没有 dashboard.posts 审查权限）
-    if (contentModerationEnabled && isOwner && !hasDashboardAccess) {
-      // 已批准的回复编辑后需要重新审核
-      if (previousStatus === 'approved') {
-        updates.approvalStatus = 'pending';
-        statusChanged = true;
-        needsReapproval = true;
-      }
-      // 被拒绝的回复编辑后重新提交审核
-      else if (previousStatus === 'rejected') {
-        updates.approvalStatus = 'pending';
-        statusChanged = true;
-        needsReapproval = false;
-      }
-    }
 
     // 记录编辑历史快照（用于 Diff 与回滚）
     await recordPostRevision({
@@ -1228,36 +1205,54 @@ export default async function postRoutes(fastify, options) {
       .where(eq(posts.id, id))
       .returning();
 
-    // 记录审核日志
-    if (statusChanged) {
-      const action = needsReapproval ? 'edit_resubmit' : 'resubmit';
-      const note = needsReapproval
-        ? '已批准的回复编辑后重新提交审核'
-        : '被拒绝的回复编辑后重新提交审核';
+    // 管理者直接编辑回复时，自动取消冲突的待审暂存修订
+    if (hasDashboardAccess && fastify.moderation) {
+      await fastify.moderation.cancelPending({
+        targetType: 'post',
+        targetId: id,
+        reason: '管理员已直接编辑该回复',
+      }).catch((err) => fastify.log.warn(err, '[内容审核] 取消冲突的回复待审项失败'));
+    }
 
+    // 若被拒回复直接放行，补齐公开计数与通知/SSE
+    if (nextApprovalStatus === 'approved') {
+      await db.transaction((tx) => applyApprovedPostCountersInTx(tx, updatedPost));
+      await publishApprovedPostEffects(fastify, updatedPost.id);
+    }
+
+    // 记录审核日志与重新入队（gate 重提场景）
+    if (nextApprovalStatus === 'pending') {
       await fastify.oplog.add({
-        action,
+        action: 'resubmit',
         targetType: 'post',
         targetId: id,
         moderatorId: request.user.id,
         previousStatus,
         newStatus: 'pending',
-        metadata: { note },
+        metadata: { note: '被拒绝或待审的回复编辑后重新提交审核' },
         ip: request.ip,
         targetLabel: content.substring(0, 100),
       });
-    }
 
-    // 通用审核队列：编辑触发重审时登记队列项，使其出现在统一审核台
-    if (statusChanged) {
-      await fastify.moderation.submitForReview({
+      await fastify.moderation.enqueueGate({
         targetType: 'post',
         targetId: id,
+        operation: previousStatus === 'rejected' ? 'resubmit' : 'create',
         submittedBy: request.user.id,
+        scopeKey: topic?.categoryId ? `category:${topic.categoryId}` : null,
+        triggerSource: evalResult?.triggerSource || 'resubmit',
+        riskSignals: evalResult?.riskSignals || null,
+        skipSetStatus: true,
         snapshot: {
-          preview: content ? content.slice(0, 200) : null,
-          topicId: post.topicId,
-          postNumber: post.postNumber,
+          title: topic?.title ? `回复：${topic.title}` : `回复 #${id}`,
+          excerpt: content,
+          content,
+          href: getPostHref(post.topicId, post.postNumber),
+          hrefLabel: '查看回复',
+          meta: [
+            ...(topic?.title ? [{ label: '所属话题', value: topic.title }] : []),
+            { label: '楼层', value: `#${post.postNumber}` },
+          ],
         },
       });
 
@@ -1270,18 +1265,13 @@ export default async function postRoutes(fastify, options) {
       });
     }
 
-    // 生成返回消息
-    let message = '回复更新成功';
-    if (needsReapproval) {
-      message = '回复已更新，正在等待审核后公开显示';
-    } else if (statusChanged) {
-      message = '回复已重新提交审核';
-    }
+    const requiresApproval = nextApprovalStatus === 'pending';
+    const message = requiresApproval ? '回复已重新提交审核' : '回复更新成功';
 
     return {
       post: updatedPost,
       message,
-      requiresApproval: needsReapproval || statusChanged,
+      requiresApproval,
     };
   });
 
@@ -1316,8 +1306,8 @@ export default async function postRoutes(fastify, options) {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
-    // 获取话题以检查分类权限
-    const [topic] = await db.select({ categoryId: topics.categoryId })
+    // 获取话题以检查分类权限与标题快照
+    const [topic] = await db.select({ categoryId: topics.categoryId, title: topics.title })
       .from(topics).where(eq(topics.id, post.topicId)).limit(1);
 
     // 检查用户是否有权限访问该话题的分类
@@ -1358,7 +1348,12 @@ export default async function postRoutes(fastify, options) {
 
     await db.transaction(async (tx) => {
       const [lockedPost] = await tx
-        .select({ id: posts.id, isDeleted: posts.isDeleted, topicId: posts.topicId })
+        .select({
+          id: posts.id,
+          isDeleted: posts.isDeleted,
+          topicId: posts.topicId,
+          approvalStatus: posts.approvalStatus,
+        })
         .from(posts)
         .where(eq(posts.id, id))
         .for('update')
@@ -1378,12 +1373,18 @@ export default async function postRoutes(fastify, options) {
         }).where(eq(posts.id, id));
       }
 
-      if (!lockedPost.isDeleted) {
-        // 重新计算该话题最新一条未删除帖子的时间与作者
+      if (!lockedPost.isDeleted && lockedPost.approvalStatus === 'approved') {
+        // 仅当被删回复本身已过审计入公开统计时，扣减 postCount 并按已过审回复重算 lastPostAt
         const [latestPost] = await tx
           .select({ createdAt: posts.createdAt, userId: posts.userId })
           .from(posts)
-          .where(and(eq(posts.topicId, lockedPost.topicId), eq(posts.isDeleted, false)))
+          .where(
+            and(
+              eq(posts.topicId, lockedPost.topicId),
+              eq(posts.isDeleted, false),
+              eq(posts.approvalStatus, 'approved')
+            )
+          )
           .orderBy(desc(posts.postNumber))
           .limit(1);
 
@@ -1400,6 +1401,17 @@ export default async function postRoutes(fastify, options) {
         }).where(eq(topics.id, lockedPost.topicId));
       }
     });
+
+    // 取消待审队列项（若该回复尚在待审，同时触发 onCancelled 自动退还预扣积分）
+    if (fastify.moderation) {
+      await fastify.moderation
+        .cancelPending({
+          targetType: 'post',
+          targetId: id,
+          reason: permanent ? '回复已彻底删除' : '回复已删除',
+        })
+        .catch(() => {});
+    }
 
     publishTopicEvent(post.topicId, 'post_deleted', { postId: id });
 
@@ -1901,29 +1913,148 @@ export default async function postRoutes(fastify, options) {
         return reply.code(403).send({ error: '话题已关闭，无法恢复帖子' });
       }
 
-      // 与普通编辑一致：内容审核开启时，非管理者恢复需重新进入审核，防止绕过复审
-      const contentModerationEnabled = await fastify.settings.get('content_moderation_enabled');
-      const requiresReapproval = Boolean(
-        contentModerationEnabled &&
-          isOwner &&
-          !canManage &&
-          (post.approvalStatus === 'approved' || post.approvalStatus === 'rejected')
+      // 与普通编辑一致：走三层审核决策引擎（修复此前误读已废弃的 content_moderation_enabled）
+      const targetType = post.postNumber === 1 ? OPLOG_TARGET_TYPES.TOPIC : OPLOG_TARGET_TYPES.POST;
+      const targetId = post.postNumber === 1 ? post.topicId : id;
+      const revPreview = await getPostRevisionById(id, revisionId);
+      if (!revPreview) {
+        return reply.code(404).send({ error: '历史版本不存在' });
+      }
+
+      let evalResult = null;
+      if (isOwner && !canManage) {
+        const restoredText = `${revPreview.previousTitle || topicVis.topic.title}\n${revPreview.previousContent || ''}`;
+        evalResult = await fastify.moderation.evaluate({
+          targetType,
+          operation: post.approvalStatus === 'rejected' ? 'resubmit' : 'edit',
+          request,
+          context: { categoryId: topicVis.topic.categoryId },
+          content: restoredText,
+        });
+        if (evalResult.decision === 'reject') {
+          return reply.code(400).send({
+            error: evalResult.rejectReason || '待恢复的历史内容未通过安全风控检测',
+          });
+        }
+      }
+
+      // 已过审帖子由普通作者恢复历史版本且命中审核 → 走 stage 暂存修订，线上继续保留已过审旧版
+      if (evalResult?.decision === 'review' && post.approvalStatus === 'approved') {
+        const [livePost] = await db
+          .select({ content: posts.content })
+          .from(posts)
+          .where(eq(posts.id, id))
+          .limit(1);
+
+        const restoredTitle = post.postNumber === 1 && revPreview.previousTitle ? revPreview.previousTitle : null;
+        const restoreReason = revPreview.version === 1 ? '恢复至初始版本' : `恢复至 v${revPreview.version} 修改前`;
+
+        await fastify.moderation.stageChange({
+          targetType,
+          targetId,
+          operation: 'edit',
+          submittedBy: request.user.id,
+          scopeKey: topicVis.topic.categoryId ? `category:${topicVis.topic.categoryId}` : null,
+          triggerSource: evalResult.triggerSource || 'manual',
+          riskSignals: evalResult.riskSignals || null,
+          payload:
+            post.postNumber === 1
+              ? {
+                  title: restoredTitle || undefined,
+                  content: revPreview.previousContent,
+                  editReason: restoreReason,
+                  editorId: request.user.id,
+                }
+              : {
+                  content: revPreview.previousContent,
+                  editReason: restoreReason,
+                  editorId: request.user.id,
+                },
+          snapshot: {
+            title: restoredTitle || topicVis.topic.title,
+            excerpt: revPreview.previousContent,
+            content: revPreview.previousContent,
+            href: post.postNumber === 1 ? `/topic/${post.topicId}` : getPostHref(post.topicId, post.postNumber),
+            hrefLabel: post.postNumber === 1 ? '查看话题' : '查看回复',
+            diff:
+              post.postNumber === 1
+                ? {
+                    kind: 'fields',
+                    before: { 标题: topicVis.topic.title, 正文: livePost?.content ?? '' },
+                    after: { 标题: restoredTitle || topicVis.topic.title, 正文: revPreview.previousContent },
+                  }
+                : {
+                    kind: 'text',
+                    before: livePost?.content ?? '',
+                    after: revPreview.previousContent,
+                  },
+            meta: [
+              { label: '变更类型', value: `历史版本恢复（${restoreReason}）` },
+              ...(post.postNumber > 1 ? [{ label: '楼层', value: `#${post.postNumber}` }] : []),
+            ],
+          },
+        });
+
+        return {
+          message: '历史版本恢复已提交审核，审核通过前仍展示当前内容',
+          pendingRevision: true,
+          requiresApproval: true,
+          restoredVersion: revPreview.version,
+        };
+      }
+
+      const requiresGateReapproval = Boolean(
+        evalResult?.decision === 'review' && post.approvalStatus !== 'approved'
+      );
+      const shouldDirectApproveRejected = Boolean(
+        evalResult?.decision === 'approve' && post.approvalStatus === 'rejected'
       );
 
       const result = await restorePostRevision(id, revisionId, request.user.id, {
-        nextApprovalStatus: requiresReapproval ? 'pending' : null,
+        nextApprovalStatus: requiresGateReapproval
+          ? 'pending'
+          : shouldDirectApproveRejected
+            ? 'approved'
+            : null,
       });
 
-      if (requiresReapproval) {
-        await fastify.moderation.submitForReview({
-          targetType: post.postNumber === 1 ? OPLOG_TARGET_TYPES.TOPIC : OPLOG_TARGET_TYPES.POST,
-          targetId: post.postNumber === 1 ? post.topicId : id,
+      if (shouldDirectApproveRejected) {
+        if (post.postNumber === 1) {
+          await db.transaction((tx) => incrementTopicTagCountsInTx(tx, post.topicId));
+          await publishApprovedTopicEffects(fastify, post.topicId);
+        } else if (result.post) {
+          await db.transaction((tx) => applyApprovedPostCountersInTx(tx, result.post));
+          await publishApprovedPostEffects(fastify, result.post.id);
+        }
+      }
+
+      if (canManage && fastify.moderation) {
+        await fastify.moderation
+          .cancelPending({
+            targetType,
+            targetId,
+            reason: '管理员已直接恢复历史版本',
+          })
+          .catch(() => {});
+      }
+
+      if (requiresGateReapproval) {
+        await fastify.moderation.enqueueGate({
+          targetType,
+          targetId,
+          operation: post.approvalStatus === 'rejected' ? 'resubmit' : 'create',
           submittedBy: request.user.id,
+          scopeKey: topicVis.topic.categoryId ? `category:${topicVis.topic.categoryId}` : null,
+          triggerSource: evalResult?.triggerSource || 'resubmit',
+          riskSignals: evalResult?.riskSignals || null,
+          skipSetStatus: true,
           snapshot: {
-            preview: result.post?.content ? result.post.content.slice(0, 200) : null,
-            topicId: post.topicId,
-            postNumber: post.postNumber,
-            reason: '历史版本恢复重审',
+            title: result.restoredTitle || topicVis.topic.title,
+            excerpt: result.post?.content || null,
+            content: result.post?.content || null,
+            href: post.postNumber === 1 ? `/topic/${post.topicId}` : getPostHref(post.topicId, post.postNumber),
+            hrefLabel: post.postNumber === 1 ? '查看话题' : '查看回复',
+            meta: [{ label: '原因', value: '历史版本恢复重审' }],
           },
         });
 
@@ -1951,8 +2082,8 @@ export default async function postRoutes(fastify, options) {
         result.restoredVersion === 1 ? '已恢复至初始版本' : '已恢复至修改前的内容';
 
       return {
-        message: requiresReapproval ? `${baseMessage}，等待重新审核后公开` : baseMessage,
-        requiresApproval: requiresReapproval,
+        message: requiresGateReapproval ? `${baseMessage}，等待重新审核后公开` : baseMessage,
+        requiresApproval: requiresGateReapproval,
         ...result,
       };
     } catch (err) {

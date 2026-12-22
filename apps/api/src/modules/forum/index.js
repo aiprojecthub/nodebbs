@@ -26,7 +26,7 @@ const __dirname = dirname(import.meta.url);
  * 论坛表定义在 ./db/schema.js（由 core 的 src/db/schema.js 末尾 re-export 作为 drizzle 组合入口）。
  *
  * 自注册（依赖反转：core 与扩展均不反向依赖论坛）：
- *  - API 路由（topics / posts / categories / tags / search / polls / lotteries / attachments / users / moderation / sitemap），统一 /api 前缀。
+ *  - API 路由（topics / posts / categories / tags / search / polls / lotteries / attachments / users / sitemap），统一 /api 前缀。
  *  - 清理任务（草稿投票/抽奖、到期开奖、孤儿通知、孤儿帖子打赏）注册到 core 的 fastify.cleanup 调度器。
  *  - 审核适配器、举报目标、操作日志解析器、后台统计、Sitemap、用户主页统计、用户删除钩子、勋章指标、打赏目标统一在 coreIntegrations 中注册。
  */

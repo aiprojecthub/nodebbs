@@ -57,6 +57,20 @@ export function useTopicActions() {
       const response = await topicApi.update(topic.id, formData);
       const nextStatus = response?.topic?.approvalStatus || response?.approvalStatus;
 
+      if (response?.pendingRevision) {
+        toast.success(response?.message || '您的修改已提交审核，审核通过前仍展示原内容');
+        setIsEditDialogOpen(false);
+        updateTopic({
+          pendingRevision: {
+            title: formData.title,
+            content: formData.content,
+            createdAt: new Date().toISOString(),
+          },
+        });
+        router.refresh();
+        return;
+      }
+
       if (response?.requiresApproval || (topic.approvalStatus === 'rejected' && nextStatus === 'pending')) {
         toast.success(response?.message || '话题已重新提交审核，等待审核后将公开显示');
       } else {

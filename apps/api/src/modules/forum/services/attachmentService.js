@@ -872,7 +872,7 @@ export async function purchaseAttachment(attachmentId, user, { ledger, permissio
  * @param {number} userId - 话题作者 ID
  * @returns {Promise<string>} 清洗后的 content
  */
-export async function bindAttachmentsToTopic(topicId, content, userId) {
+export async function bindAttachmentsToTopic(topicId, content, userId, dbx = db) {
   const ids = extractAttachmentIds(content);
   if (ids.length === 0) return content;
 
@@ -884,7 +884,7 @@ export async function bindAttachmentsToTopic(topicId, content, userId) {
     return stripAttachmentDirectives(content, ids);
   }
 
-  const rows = await db
+  const rows = await dbx
     .select({
       id: topicAttachments.id,
       topicId: topicAttachments.topicId,
@@ -913,7 +913,7 @@ export async function bindAttachmentsToTopic(topicId, content, userId) {
   }
 
   if (toBindIds.length > 0) {
-    await db
+    await dbx
       .update(topicAttachments)
       .set({ topicId })
       .where(inArray(topicAttachments.id, toBindIds));

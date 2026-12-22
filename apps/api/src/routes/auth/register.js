@@ -10,6 +10,7 @@ import { users } from '../../db/schema.js';
 import { count, eq } from 'drizzle-orm';
 import { normalizeEmail } from '../../utils/normalization.js';
 import { checkSpammer, formatSpamCheckMessage } from '../../services/spamService.js';
+import { stageInitialUserName } from '../../services/moderation/adapters.js';
 import { EVENTS } from '../../constants/events.js';
 
 export default async function registerRoute(fastify, options) {
@@ -218,12 +219,22 @@ export default async function registerRoute(fastify, options) {
       // 密码哈希加密
       const passwordHash = await fastify.hashPassword(password);
 
-      // 昵称审核：审核开启且提供了自定义昵称时，注册先落默认昵称，自定义昵称转入审核队列
+      // 昵称审核：先做策略决策（支持 off / risk_only / manual 与自动预审），需审核时注册先落默认昵称
       const trimmedName = typeof name === 'string' ? name.trim() : '';
-      const nameModerated =
-        !!trimmedName &&
-        trimmedName !== fallbackName &&
-        (await fastify.moderation.isEnabled('user_name'));
+      let nameEval = null;
+      if (trimmedName && trimmedName !== fallbackName && !isFirstUser) {
+        nameEval = await fastify.moderation.evaluate({
+          targetType: 'user_name',
+          operation: 'create',
+          content: trimmedName,
+        });
+      }
+      if (nameEval?.decision === 'reject') {
+        return reply.code(400).send({
+          error: nameEval.rejectReason || '昵称未通过安全检测，请更换后重试',
+        });
+      }
+      const nameModerated = nameEval?.decision === 'review';
       const initialName = nameModerated ? fallbackName : trimmedName || fallbackName;
 
       // 创建用户（兜底并发场景下的邮箱/用户名唯一约束冲突）
@@ -261,24 +272,18 @@ export default async function registerRoute(fastify, options) {
         createdAt: newUser.createdAt,
       });
 
-      // 自定义昵称转入审核（此前已确认审核开启）；昵称在通过前保持为默认昵称。
+      // 自定义昵称转入审核（此前已由 evaluate 决策）；昵称在通过前保持为默认昵称。
       // 非阻断：昵称转审失败不应导致已建号的注册流程报错（与下方邀请码处理一致）。
       if (nameModerated) {
         try {
-          await fastify.moderation.submit({
-            targetType: 'user_name',
-            targetId: newUser.id,
-            field: 'name',
-            value: trimmedName,
-            oldValue: fallbackName,
-            submittedBy: newUser.id,
-            snapshot: {
-              field: 'name',
-              old: fallbackName,
-              new: trimmedName,
-              username: normalizedUsername,
-              href: `/users/${normalizedUsername}`,
-            },
+          await stageInitialUserName({
+            moderation: fastify.moderation,
+            userId: newUser.id,
+            username: normalizedUsername,
+            fallbackName,
+            trimmedName,
+            evalResult: nameEval,
+            sourceLabel: '注册昵称',
           });
         } catch (e) {
           fastify.log.error(e, '[注册] 昵称转审失败（不阻断注册）');

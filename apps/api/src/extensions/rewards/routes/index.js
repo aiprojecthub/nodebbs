@@ -84,8 +84,22 @@ export default async function rewardsRoutes(fastify) {
       const isSystemEnabled = await fastify.ledger.isCurrencyActive(DEFAULT_CURRENCY_CODE);
       if (!isSystemEnabled) return reply.code(403).send({ error: '奖励系统未启用' });
 
-      // 打赏留言审核：开启时留言不落公开列/通知/账本描述，转入审核队列，通过后再显示
-      const moderateMsg = !!message && (await fastify.moderation.isEnabled('reward_message'));
+      // 打赏留言审核：走三层决策引擎（支持 off / risk_only / manual、RBAC 免审与自动预审）
+      let msgEval = null;
+      if (message && fastify.moderation) {
+        msgEval = await fastify.moderation.evaluate({
+          targetType: 'reward_message',
+          operation: 'create',
+          request,
+          content: message,
+        });
+        if (msgEval.decision === 'reject') {
+          return reply.code(400).send({
+            error: msgEval.rejectReason || '打赏留言未通过安全检测，请修改后重试',
+          });
+        }
+      }
+      const moderateMsg = msgEval?.decision === 'review';
       const publicMessage = moderateMsg ? null : message;
 
       const ledgerType = resolved.ledgerType || `reward_${targetType}`;
@@ -130,22 +144,33 @@ export default async function rewardsRoutes(fastify) {
       // 留言转入审核（通过后写回 post_rewards.message）；非阻断——打赏已成功，转审失败不回滚
       if (moderateMsg) {
         try {
-          await fastify.moderation.submit({
+          await fastify.moderation.stageChange({
             targetType: 'reward_message',
             targetId: reward.id,
+            operation: 'create',
             field: 'message',
             value: message,
             submittedBy: request.user.id,
+            triggerSource: msgEval?.triggerSource || 'manual',
+            riskSignals: msgEval?.riskSignals || null,
+            meta: {
+              amount,
+              targetType,
+              targetId,
+              ...(resolved.moderationSnapshot?.meta || {}),
+            },
             snapshot: {
-              field: 'message',
-              new: message,
+              title: '打赏留言',
+              excerpt: message,
+              content: message,
               href: resolved.moderationSnapshot?.href || null,
-              meta: {
-                amount,
-                targetType,
-                targetId,
-                ...(resolved.moderationSnapshot?.meta || {}),
-              },
+              hrefLabel: resolved.moderationSnapshot?.href ? '查看目标内容' : null,
+              meta: [
+                { label: '打赏金额', value: String(amount) },
+                ...(resolved.moderationSnapshot?.meta?.topicTitle
+                  ? [{ label: '所属话题', value: resolved.moderationSnapshot.meta.topicTitle }]
+                  : []),
+              ],
             },
           });
         } catch (e) {

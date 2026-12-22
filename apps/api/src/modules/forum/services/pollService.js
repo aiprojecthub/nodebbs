@@ -360,7 +360,7 @@ export async function listVoters(pollId, optionId, { page = 1, limit = 20 } = {}
  * @param {number} userId - 话题作者 ID
  * @returns {Promise<string>} 清洗后的 content
  */
-export async function bindPollsToTopic(topicId, content, userId) {
+export async function bindPollsToTopic(topicId, content, userId, dbx = db) {
   const ids = extractPollIds(content);
   if (ids.length === 0) return content;
 
@@ -373,7 +373,7 @@ export async function bindPollsToTopic(topicId, content, userId) {
     return stripPollDirectives(content, ids);
   }
 
-  const rows = await db
+  const rows = await dbx
     .select({
       id: polls.id,
       topicId: polls.topicId,
@@ -406,7 +406,7 @@ export async function bindPollsToTopic(topicId, content, userId) {
   }
 
   if (toBindIds.length > 0) {
-    await db
+    await dbx
       .update(polls)
       .set({ topicId })
       .where(inArray(polls.id, toBindIds));

@@ -1,11 +1,11 @@
 'use client';
 
-import { Archive, AlertCircle } from 'lucide-react';
+import { Archive, AlertCircle, Clock } from 'lucide-react';
 import { useTopicContext } from '@/modules/forum/contexts/TopicContext';
 import { useAuth } from '@/contexts/AuthContext';
 
 /**
- * 话题提示信息（已删除/审核未通过）
+ * 话题提示信息（已删除 / 审核未通过 / 已过审修订待审）
  * 原子组件，无外层布局样式
  */
 export default function TopicAlerts() {
@@ -14,21 +14,25 @@ export default function TopicAlerts() {
 
   const showDeleted = Boolean(topic.isDeleted);
   const showRejected = topic.approvalStatus === 'rejected' && user?.id === topic.userId;
+  const showPendingRevision =
+    Boolean(topic.pendingRevision) &&
+    topic.approvalStatus === 'approved' &&
+    user?.id === topic.userId;
 
-  if (!showDeleted && !showRejected) {
+  if (!showDeleted && !showRejected && !showPendingRevision) {
     return null;
   }
 
   return (
-    <div className='mb-4 space-y-2'>
+    <div className="mb-4 space-y-2">
       {showDeleted && (
-        <div className='bg-destructive/10 border border-destructive/30 rounded-lg p-4 flex items-start gap-3'>
-          <Archive className='h-5 w-5 text-destructive shrink-0 mt-0.5' />
-          <div className='flex-1'>
-            <p className='text-sm font-medium text-destructive mb-1'>
+        <div className="bg-destructive/10 border border-destructive/30 rounded-lg p-4 flex items-start gap-3">
+          <Archive className="h-5 w-5 text-destructive shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="text-sm font-medium text-destructive mb-1">
               此话题已被删除
             </p>
-            <p className='text-xs text-muted-foreground'>
+            <p className="text-xs text-muted-foreground">
               您有权限查看已删除的话题内容。普通用户无法访问此话题。
             </p>
           </div>
@@ -36,14 +40,28 @@ export default function TopicAlerts() {
       )}
 
       {showRejected && (
-        <div className='bg-destructive/10 border border-destructive/30 rounded-lg p-4 flex items-start gap-3'>
-          <AlertCircle className='h-5 w-5 text-destructive shrink-0 mt-0.5' />
-          <div className='flex-1'>
-            <p className='text-sm font-medium text-destructive mb-1'>
+        <div className="bg-destructive/10 border border-destructive/30 rounded-lg p-4 flex items-start gap-3">
+          <AlertCircle className="h-5 w-5 text-destructive shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="text-sm font-medium text-destructive mb-1">
               此话题审核未通过
             </p>
-            <p className='text-xs text-muted-foreground'>
+            <p className="text-xs text-muted-foreground">
               您可以编辑话题内容后重新提交审核。编辑后，话题将自动重新进入待审核状态。
+            </p>
+          </div>
+        </div>
+      )}
+
+      {showPendingRevision && (
+        <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-4 flex items-start gap-3">
+          <Clock className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="text-sm font-medium text-amber-800 dark:text-amber-300 mb-1">
+              您提交的话题修改正在等待审核
+            </p>
+            <p className="text-xs text-muted-foreground">
+              审核通过前前台将继续展示当前已公开的原版本内容；期间再次编辑将覆盖待审修改。
             </p>
           </div>
         </div>

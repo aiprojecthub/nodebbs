@@ -594,36 +594,30 @@ export const moderationApi = {
     return apiClient.get(`/moderation/users/${id}/status`);
   },
 
-  // ============= 内容审核 API =============
-  // 获取待审核统计数据
-  async getStat() {
-    return apiClient.get('/moderation/stat');
+  // ============= 通用内容审核队列 =============
+  // 获取统一审核队列（支持 type / status / operation / triggerSource / search / submittedBy / page / limit）
+  async getQueue(params = {}) {
+    const query = {
+      type: params.type || 'all',
+      status: params.status || 'pending',
+      operation: params.operation || 'all',
+      triggerSource: params.triggerSource || 'all',
+      page: params.page || 1,
+      limit: params.limit || 20,
+      ...(params.search ? { search: params.search } : {}),
+      ...(params.submittedBy ? { submittedBy: params.submittedBy } : {}),
+    };
+    return apiClient.get('/moderation/queue', query);
   },
 
-  // 获取待审核内容列表
-  async getPending(type = 'all', page = 1, limit = 20) {
-    return apiClient.get('/moderation/pending', { type, page, limit });
-  },
-
-  // 批准内容
-  async approve(type, id) {
-    return apiClient.post(`/moderation/approve/${type}/${id}`);
-  },
-
-  // 拒绝内容
-  async reject(type, id) {
-    return apiClient.post(`/moderation/reject/${type}/${id}`);
-  },
-
-  // ============= 通用审核队列（P1）=============
-  // 获取统一审核队列
-  async getQueue(type = 'all', status = 'pending', page = 1, limit = 20) {
-    return apiClient.get('/moderation/queue', { type, status, page, limit });
-  },
-
-  // 审核队列各类型待审计数（含已注册类型列表）
+  // 审核队列各类型待审计数与审核台元数据
   async getQueueStat() {
     return apiClient.get('/moderation/queue/stat');
+  },
+
+  // 获取单条审核项完整详情（含全文快照、实时存活状态与可用联动动作）
+  async getItemDetail(id) {
+    return apiClient.get(`/moderation/queue/${id}`);
   },
 
   // 通过一个审核项
@@ -631,17 +625,23 @@ export const moderationApi = {
     return apiClient.post(`/moderation/queue/${id}/approve`);
   },
 
-  // 驳回一个审核项
-  async rejectItem(id, reason) {
-    return apiClient.post(`/moderation/queue/${id}/reject`, { reason });
+  // 驳回一个审核项（支持字符串原因或完整联动处置对象）
+  async rejectItem(id, payload = {}) {
+    const body = typeof payload === 'string' ? { reason: payload } : payload || {};
+    return apiClient.post(`/moderation/queue/${id}/reject`, body);
   },
 
-  // 读取内容审核配置
+  // 批量通过或批量驳回
+  async batchReview(payload) {
+    return apiClient.post('/moderation/queue/batch', payload);
+  },
+
+  // 读取内容审核策略配置
   async getModerationConfig() {
     return apiClient.get('/moderation/config');
   },
 
-  // 保存内容审核配置
+  // 保存内容审核策略配置
   async setModerationConfig(config) {
     return apiClient.put('/moderation/config', config);
   },

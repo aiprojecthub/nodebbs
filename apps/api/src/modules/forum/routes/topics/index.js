@@ -37,6 +37,10 @@ import { dispatchMentionNotifications } from '../../services/mentionService.js';
 import { recordPostRevision } from '../../services/revisionService.js';
 import { getReactionsByPostIds } from '../../services/reactionService.js';
 import { publishTopicEvent, subscribeTopicStream } from '../../services/topicStreamService.js';
+import {
+  incrementTopicTagCountsInTx,
+  publishApprovedTopicEffects,
+} from '../../services/publishEffects.js';
 
 // markdown 图片：![alt](url) 或 ![alt](url "title")
 // 已知限制（摘要场景可接受）：
@@ -927,12 +931,32 @@ export default async function topicRoutes(fastify, options) {
         canManage: canManageTopics,
       });
 
+      // 若访问者为作者本人，查询是否存在尚未通过的 stage 编辑修订（用于前端回显“修改审核中”）
+      let pendingRevision = null;
+      if (request.user && request.user.id === topic.userId && fastify.moderation) {
+        const pendingRows = await fastify.moderation.listPending({
+          submittedBy: request.user.id,
+          targetId: topic.id,
+          targetTypes: ['topic'],
+          mode: 'stage',
+        });
+        if (pendingRows.length > 0) {
+          pendingRevision = {
+            id: pendingRows[0].id,
+            title: pendingRows[0].payload?.title ?? null,
+            content: pendingRows[0].payload?.content ?? null,
+            createdAt: pendingRows[0].createdAt,
+          };
+        }
+      }
+
       // 排除内部字段 userIsBanned，保留 categoryIsPrivate 供前台面包屑展示私有版块锁标识
       const { userIsBanned, ...safeTopicData } = topic;
 
       return {
         ...safeTopicData,
         content: topicContent,
+        pendingRevision,
         hasProtectedContent,
         hasReplied,
         firstPostId: firstPost?.id,
@@ -1014,10 +1038,26 @@ export default async function topicRoutes(fastify, options) {
         categoryId: category.id,
       });
 
+      // 1. 先做内容审核前置决策（支持 off / risk_only / manual、RBAC 免审与自动预审），
+      //    确保入库时直接带目标 approvalStatus，彻底消除“先 approved 入库再翻 pending”的瞬时曝光窗口
+      const evalResult = await fastify.moderation.evaluate({
+        targetType: 'topic',
+        operation: 'create',
+        request,
+        context: { categoryId: category.id },
+        content: `${title}\n${content}`,
+      });
+      if (evalResult.decision === 'reject') {
+        return reply.code(400).send({
+          error: evalResult.rejectReason || '话题内容未通过安全风控检测，请修改后重试',
+        });
+      }
+      const initialApprovalStatus = evalResult.decision === 'review' ? 'pending' : 'approved';
+
       // 生成 slug，使用 5 位随机字符作为后缀，并限制总长度不超过 100
       const slug = generateSlug(title, { suffix: nanoid(5).toLowerCase(), maxLength: 100 });
 
-      // 创建话题（默认 approved；下方经审核服务按配置决定是否转入待审）
+      // 创建话题（入库即带目标审核状态）
       const [newTopic] = await db
         .insert(topics)
         .values({
@@ -1025,6 +1065,7 @@ export default async function topicRoutes(fastify, options) {
           slug,
           categoryId,
           userId: request.user.id,
+          approvalStatus: initialApprovalStatus,
           postCount: 1,
           highestPostNumber: 1,
           lastPostAt: new Date(),
@@ -1036,7 +1077,7 @@ export default async function topicRoutes(fastify, options) {
       const afterLotteries = await bindLotteriesToTopic(newTopic.id, afterPolls, request.user.id);
       const cleanContent = await bindAttachmentsToTopic(newTopic.id, afterLotteries, request.user.id);
 
-      // 创建首贴
+      // 创建首贴（与话题保持同一初始审核状态）
       const [firstPost] = await db
         .insert(posts)
         .values({
@@ -1045,10 +1086,12 @@ export default async function topicRoutes(fastify, options) {
           content: cleanContent,
           rawContent: cleanContent,
           postNumber: 1,
+          approvalStatus: initialApprovalStatus,
         })
         .returning();
 
-      // 处理标签（去重防止同话题重复绑定触发 23505）
+      // 处理标签（去重防止同话题重复绑定触发 23505；待审话题暂不递增公开 topicCount，首次审核通过时递增）
+      const shouldIncrementTagCount = initialApprovalStatus === 'approved';
       if (tagNames && tagNames.length > 0) {
         const canUseTags = await fastify.permission.can(request, 'tag.read');
         if (canUseTags) {
@@ -1071,17 +1114,17 @@ export default async function topicRoutes(fastify, options) {
                 .values({
                   name: tagName,
                   slug: tagSlug,
-                  topicCount: 1,
+                  topicCount: shouldIncrementTagCount ? 1 : 0,
                 })
                 .returning();
             } else if (!boundTagIds.has(tag.id)) {
-              await db
-                .update(tags)
-                .set({
-                  topicCount: sql`${tags.topicCount} + 1`,
-                  ...(tag.slug !== tagSlug && { slug: tagSlug }),
-                })
-                .where(eq(tags.id, tag.id));
+              const tagPatch = {
+                ...(tag.slug !== tagSlug && { slug: tagSlug }),
+                ...(shouldIncrementTagCount && { topicCount: sql`${tags.topicCount} + 1` }),
+              };
+              if (Object.keys(tagPatch).length > 0) {
+                await db.update(tags).set(tagPatch).where(eq(tags.id, tag.id));
+              }
             }
 
             if (!boundTagIds.has(tag.id)) {
@@ -1095,39 +1138,28 @@ export default async function topicRoutes(fastify, options) {
         }
       }
 
-      // 通用审核：按配置决定是否转入待审；未开启则直接通过并触发 TOPIC_CREATED（发积分等）
-      const moderation = await fastify.moderation.submit({
-        targetType: 'topic',
-        targetId: newTopic.id,
-        submittedBy: request.user.id,
-        snapshot: {
-          title: newTopic.title,
-          slug: newTopic.slug,
-          preview: cleanContent ? cleanContent.slice(0, 200) : null,
-        },
-      });
-      // 同步返回对象的状态，避免响应体状态陈旧
-      newTopic.approvalStatus = moderation.status;
-      firstPost.approvalStatus = moderation.status;
+      const requiresApproval = initialApprovalStatus === 'pending';
 
-      // 异步解析主帖 @mention 提及通知（仅已审核通过时发送，且校验私密分类可读权防标题泄露）
-      if (moderation.status === 'approved') {
-        dispatchMentionNotifications({
-          notification: fastify.notification,
-          content: cleanContent,
-          authorId: request.user.id,
-          authorName: request.user.name || request.user.username,
-          authorUsername: request.user.username,
-          topicId: newTopic.id,
-          topicTitle: newTopic.title,
-          categoryId: newTopic.categoryId,
-          permission: fastify.permission,
-          postId: firstPost.id,
-        }).catch((err) => fastify.log.error(err, '发送话题 @mention 通知失败'));
-      }
-
-      const requiresApproval = moderation.status === 'pending';
       if (requiresApproval) {
+        await fastify.moderation.enqueueGate({
+          targetType: 'topic',
+          targetId: newTopic.id,
+          operation: 'create',
+          submittedBy: request.user.id,
+          scopeKey: `category:${category.id}`,
+          triggerSource: evalResult.triggerSource || 'manual',
+          riskSignals: evalResult.riskSignals || null,
+          skipSetStatus: true,
+          snapshot: {
+            title: newTopic.title,
+            excerpt: cleanContent || null,
+            content: cleanContent || null,
+            href: `/topic/${newTopic.id}`,
+            hrefLabel: '查看话题',
+            meta: category.name ? [{ label: '分类', value: category.name }] : [],
+          },
+        });
+
         fastify.eventBus?.emit(EVENTS.TOPIC_PENDING, {
           id: newTopic.id,
           userId: newTopic.userId,
@@ -1136,7 +1168,11 @@ export default async function topicRoutes(fastify, options) {
           categoryId: newTopic.categoryId,
           createdAt: newTopic.createdAt,
         });
+      } else {
+        // 直通发布：复用统一通过副作用（发 TOPIC_CREATED 事件 + 主帖 @mention 通知）
+        await publishApprovedTopicEffects(fastify, newTopic.id);
       }
+
       const message = requiresApproval
         ? '您的话题已提交，等待审核后将公开显示'
         : '话题创建成功';
@@ -1273,40 +1309,207 @@ export default async function topicRoutes(fastify, options) {
         });
       }
 
-      // 检查是否开启内容审核（统一读 moderation_config，含 topic 分类型开关）
-      const contentModerationEnabled = await fastify.moderation.isEnabled('topic');
-
       // 准备话题更新（排除内容、标签和编辑原因，它们需要特殊处理）
       const { content, tags: tagNames, editReason, ...topicUpdates } = request.body;
       const updates = { ...topicUpdates };
+      const previousStatus = topic.approvalStatus;
+      const hasUgcEdit = Boolean(request.body.title || content !== undefined);
+      const effectiveCategoryId = request.body.categoryId ?? topic.categoryId;
+
+      // 查询目标分类名（用于审核快照与 scopeKey，兼容同次修改 categoryId）
+      const [topicCategory] = await db
+        .select({ name: categories.name })
+        .from(categories)
+        .where(eq(categories.id, effectiveCategoryId))
+        .limit(1);
+
+      // 复用标签同步辅助函数（normal edit 与 stage edit 共用，避免 stage 编辑丢弃标签变更）
+      const syncTopicTagsIfProvided = async (shouldIncrementCount) => {
+        if (tagNames === undefined) return;
+        const canUseTags = await fastify.permission.can(request, 'tag.read');
+        if (!canUseTags) return;
+
+        const currentTags = await db
+          .select({ tagId: topicTags.tagId })
+          .from(topicTags)
+          .where(eq(topicTags.topicId, id));
+        const currentTagIds = currentTags.map((t) => t.tagId);
+
+        if (currentTagIds.length > 0) {
+          await db.delete(topicTags).where(eq(topicTags.topicId, id));
+          if (previousStatus === 'approved') {
+            for (const tagId of currentTagIds) {
+              await db
+                .update(tags)
+                .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
+                .where(eq(tags.id, tagId));
+            }
+          }
+        }
+
+        if (tagNames.length > 0) {
+          const canCreateTags = await fastify.permission.can(request, 'tag.create');
+          const uniqueTagNames = [...new Set(tagNames.map((t) => String(t).trim()).filter(Boolean))];
+          const boundTagIds = new Set();
+          for (const tagName of uniqueTagNames) {
+            const tagSlug = generateSlug(tagName, { maxLength: 50 });
+            let [tag] = await db
+              .select()
+              .from(tags)
+              .where(or(eq(tags.slug, tagSlug), eq(tags.name, tagName)))
+              .limit(1);
+
+            if (!tag) {
+              if (!canCreateTags) continue;
+              [tag] = await db
+                .insert(tags)
+                .values({
+                  name: tagName,
+                  slug: tagSlug,
+                  topicCount: shouldIncrementCount ? 1 : 0,
+                })
+                .returning();
+            } else if (!boundTagIds.has(tag.id)) {
+              const patch = {
+                ...(tag.slug !== tagSlug && { slug: tagSlug }),
+                ...(shouldIncrementCount && { topicCount: sql`${tags.topicCount} + 1` }),
+              };
+              if (Object.keys(patch).length > 0) {
+                await db.update(tags).set(patch).where(eq(tags.id, tag.id));
+              }
+            }
+
+            if (!boundTagIds.has(tag.id)) {
+              boundTagIds.add(tag.id);
+              await db.insert(topicTags).values({
+                topicId: id,
+                tagId: tag.id,
+              }).onConflictDoNothing();
+            }
+          }
+        }
+      };
+
+      // 非管理者编辑标题或正文时，走三层审核决策引擎：
+      // - 已过审话题编辑命中审核 → stage 暂存修订（线上继续展示原内容，审核台展示新旧 Diff，通过后再覆写）
+      // - 被拒/待审话题编辑重提命中审核 → gate 行门禁（保持 pending）
+      // - 被拒话题编辑重提但审核关闭/获免审（decision==='approve'）→ 直接翻回 approved 并补发首次发布副作用
+      let nextApprovalStatus = null;
+      let evalResult = null;
+
+      if (isOwner && !hasDashboardAccess && hasUgcEdit) {
+        const operation = previousStatus === 'rejected' ? 'resubmit' : 'edit';
+        evalResult = await fastify.moderation.evaluate({
+          targetType: 'topic',
+          operation,
+          request,
+          context: { categoryId: effectiveCategoryId },
+          content: `${request.body.title || topic.title}\n${content ?? ''}`,
+        });
+
+        if (evalResult.decision === 'reject') {
+          return reply.code(400).send({
+            error: evalResult.rejectReason || '修改内容未通过安全风控检测，请修改后重试',
+          });
+        }
+
+        // 已过审话题的编辑命中审核 → stage 暂存，不把线上已发布话题打回隐藏
+        if (evalResult.decision === 'review' && previousStatus === 'approved') {
+          const [firstPost] = await db
+            .select()
+            .from(posts)
+            .where(and(eq(posts.topicId, id), eq(posts.postNumber, 1)))
+            .limit(1);
+
+          const nextTitle = request.body.title || topic.title;
+          const nextContent = content !== undefined ? content : (firstPost?.content ?? '');
+
+          // 允许同时提交的非 UGC 属性（如 isClosed / categoryId）及标签直接生效
+          const nonUgcUpdates = { ...topicUpdates };
+          delete nonUgcUpdates.title;
+          let latestTopic = topic;
+          if (Object.keys(nonUgcUpdates).length > 0) {
+            const [patched] = await db
+              .update(topics)
+              .set(nonUgcUpdates)
+              .where(eq(topics.id, id))
+              .returning();
+            if (patched) latestTopic = patched;
+          }
+          await syncTopicTagsIfProvided(true);
+
+          await fastify.moderation.stageChange({
+            targetType: 'topic',
+            targetId: id,
+            operation: 'edit',
+            submittedBy: request.user.id,
+            scopeKey: `category:${effectiveCategoryId}`,
+            triggerSource: evalResult.triggerSource || 'manual',
+            riskSignals: evalResult.riskSignals || null,
+            payload: {
+              title: request.body.title || undefined,
+              content: content !== undefined ? content : undefined,
+              editReason: editReason || null,
+              editorId: request.user.id,
+            },
+            snapshot: {
+              title: nextTitle,
+              excerpt: nextContent || nextTitle,
+              content: nextContent,
+              href: `/topic/${id}`,
+              hrefLabel: '查看话题',
+              diff: {
+                kind: 'fields',
+                before: {
+                  标题: topic.title,
+                  正文: firstPost?.content ?? '',
+                },
+                after: {
+                  标题: nextTitle,
+                  正文: nextContent,
+                },
+              },
+              meta: [
+                ...(topicCategory?.name ? [{ label: '分类', value: topicCategory.name }] : []),
+                { label: '变更类型', value: '已过审内容修订（线上保留旧版）' },
+              ],
+            },
+          });
+
+          await fastify.oplog.add({
+            action: 'edit_resubmit',
+            targetType: 'topic',
+            targetId: id,
+            moderatorId: request.user.id,
+            previousStatus,
+            newStatus: 'approved',
+            metadata: { note: '已批准话题编辑暂存待审（线上保持原版可见）' },
+            ip: request.ip,
+            targetLabel: nextTitle,
+          });
+
+          return {
+            topic: latestTopic,
+            pendingRevision: true,
+            requiresApproval: true,
+            message: '您的修改已提交审核，审核通过前仍展示原内容',
+          };
+        }
+
+        // 未过审（rejected / pending）话题重提
+        if (evalResult.decision === 'review' && (previousStatus === 'rejected' || previousStatus === 'pending')) {
+          updates.approvalStatus = 'pending';
+          nextApprovalStatus = 'pending';
+        } else if (evalResult.decision === 'approve' && previousStatus === 'rejected') {
+          // 审核已关闭或用户获免审：被拒话题修改后直接放行，避免永久卡死在 rejected
+          updates.approvalStatus = 'approved';
+          nextApprovalStatus = 'approved';
+        }
+      }
 
       // 如果标题变更，更新 slug，并限制总长度不超过 100
       if (request.body.title) {
         updates.slug = generateSlug(request.body.title, { suffix: topic.id, maxLength: 100 });
-      }
-
-      // 审核状态变更跟踪
-      let statusChanged = false;
-      let needsReapproval = false; // 区分是已批准内容的编辑还是被拒绝内容的重新提交
-      const previousStatus = topic.approvalStatus;
-
-      // 如果内容审核开启，且编辑者不具备该分类的 dashboard.topics 管理权限
-      if (contentModerationEnabled && isOwner && !hasDashboardAccess) {
-        // 编辑标题或内容时，需要重新审核
-        if (request.body.title || content !== undefined) {
-          // 已批准的内容编辑后需要重新审核
-          if (previousStatus === 'approved') {
-            updates.approvalStatus = 'pending';
-            statusChanged = true;
-            needsReapproval = true;
-          }
-          // 被拒绝的内容编辑后重新提交审核
-          else if (previousStatus === 'rejected') {
-            updates.approvalStatus = 'pending';
-            statusChanged = true;
-            needsReapproval = false;
-          }
-        }
       }
 
       // 更新话题
@@ -1317,6 +1520,7 @@ export default async function topicRoutes(fastify, options) {
         .returning();
 
       // 如果提供了内容，更新首贴（话题内容）
+      let finalFirstPostContent = null;
       if (content !== undefined) {
         const [firstPost] = await db
           .select()
@@ -1325,14 +1529,11 @@ export default async function topicRoutes(fastify, options) {
           .limit(1);
 
         if (firstPost) {
-          // 绑定正文里的 ::poll{id} / ::lottery{id} / ::attachment{id} 到本话题，剥离非法/盗用引用。
-          // 使用 topic.userId（话题作者）作为所有权基准，
-          // 避免 admin/版主编辑别人话题时"无声"剥离原作者的投票/抽奖/附件
           const afterPolls = await bindPollsToTopic(id, content, topic.userId);
           const afterLotteries = await bindLotteriesToTopic(id, afterPolls, topic.userId);
           const cleanContent = await bindAttachmentsToTopic(id, afterLotteries, topic.userId);
+          finalFirstPostContent = cleanContent;
 
-          // 记录首帖编辑历史快照（含标题与正文变更）
           await recordPostRevision({
             postId: firstPost.id,
             topicId: id,
@@ -1349,50 +1550,73 @@ export default async function topicRoutes(fastify, options) {
             rawContent: cleanContent,
             editedAt: new Date(),
             editCount: sql`${posts.editCount} + 1`,
+            ...(nextApprovalStatus ? { approvalStatus: nextApprovalStatus } : {}),
           };
-
-          // 如果话题状态被重置，第一条回复也需要重置
-          if (statusChanged) {
-            postUpdates.approvalStatus = 'pending';
-          }
 
           await db
             .update(posts)
             .set(postUpdates)
             .where(eq(posts.id, firstPost.id));
         }
+      } else if (nextApprovalStatus) {
+        // 仅修改标题重提/放行时，同步更新首帖审核状态，避免首帖滞留在 rejected
+        await db
+          .update(posts)
+          .set({ approvalStatus: nextApprovalStatus })
+          .where(and(eq(posts.topicId, id), eq(posts.postNumber, 1)));
       }
 
-      // 记录审核日志
-      if (statusChanged) {
-        const action = needsReapproval ? 'edit_resubmit' : 'resubmit';
-        const note = needsReapproval
-          ? '已批准的话题编辑后重新提交审核'
-          : '被拒绝的话题编辑后重新提交审核';
+      // 管理者直接编辑话题时，自动取消冲突的待审暂存修订，避免陈旧草稿覆盖管理者修改
+      if (hasDashboardAccess && hasUgcEdit && fastify.moderation) {
+        await fastify.moderation.cancelPending({
+          targetType: 'topic',
+          targetId: id,
+          reason: '管理员已直接编辑该话题',
+        }).catch((err) => fastify.log.warn(err, '[内容审核] 取消冲突的话题待审项失败'));
+      }
 
+      // 同步标签（按最终审核状态决定是否计入公开 topicCount）
+      const finalApproved = (nextApprovalStatus || previousStatus) === 'approved';
+      await syncTopicTagsIfProvided(finalApproved);
+
+      // 若被拒话题直接放行（未改动标签时需补增原有标签计数），触发首次发布副作用
+      if (nextApprovalStatus === 'approved') {
+        if (tagNames === undefined) {
+          await db.transaction((tx) => incrementTopicTagCountsInTx(tx, id));
+        }
+        await publishApprovedTopicEffects(fastify, id);
+      }
+
+      // 记录审核日志与重新入队（gate 重提场景）
+      if (nextApprovalStatus === 'pending') {
         await fastify.oplog.add({
-          action,
+          action: 'resubmit',
           targetType: 'topic',
           targetId: id,
           moderatorId: request.user.id,
           previousStatus,
           newStatus: 'pending',
-          metadata: { note },
+          metadata: { note: '被拒绝或待审的话题编辑后重新提交审核' },
           ip: request.ip,
           targetLabel: request.body.title || topic.title,
         });
-      }
 
-      // 通用审核队列：编辑触发重审时登记队列项，使其出现在统一审核台
-      if (statusChanged) {
-        await fastify.moderation.submitForReview({
+        await fastify.moderation.enqueueGate({
           targetType: 'topic',
           targetId: id,
+          operation: previousStatus === 'rejected' ? 'resubmit' : 'create',
           submittedBy: request.user.id,
+          scopeKey: `category:${effectiveCategoryId}`,
+          triggerSource: evalResult?.triggerSource || 'resubmit',
+          riskSignals: evalResult?.riskSignals || null,
+          skipSetStatus: true,
           snapshot: {
             title: request.body.title || topic.title,
-            slug: updatedTopic.slug,
-            preview: content !== undefined && content ? content.slice(0, 200) : null,
+            excerpt: finalFirstPostContent ?? content ?? null,
+            content: finalFirstPostContent ?? content ?? null,
+            href: `/topic/${id}`,
+            hrefLabel: '查看话题',
+            meta: topicCategory?.name ? [{ label: '分类', value: topicCategory.name }] : [],
           },
         });
 
@@ -1406,90 +1630,13 @@ export default async function topicRoutes(fastify, options) {
         });
       }
 
-      // 如果提供了标签，更新标签
-      if (tagNames !== undefined) {
-        const canUseTags = await fastify.permission.can(request, 'tag.read');
-        if (canUseTags) {
-          // 获取当前标签
-          const currentTags = await db
-            .select({ tagId: topicTags.tagId })
-            .from(topicTags)
-            .where(eq(topicTags.topicId, id));
-
-          const currentTagIds = currentTags.map((t) => t.tagId);
-
-          // 移除所有当前标签关联
-          if (currentTagIds.length > 0) {
-            await db.delete(topicTags).where(eq(topicTags.topicId, id));
-
-            // 减少被移除标签的话题计数
-            for (const tagId of currentTagIds) {
-              await db
-                .update(tags)
-                .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
-                .where(eq(tags.id, tagId));
-            }
-          }
-
-          // 添加新标签（去重防止 23505）
-          if (tagNames.length > 0) {
-            const canCreateTags = await fastify.permission.can(request, 'tag.create');
-            const uniqueTagNames = [...new Set(tagNames.map((t) => String(t).trim()).filter(Boolean))];
-            const boundTagIds = new Set();
-            for (const tagName of uniqueTagNames) {
-              const tagSlug = generateSlug(tagName, { maxLength: 50 });
-
-              // 获取或创建标签（同时匹配 slug 和 name，兼容旧 slug）
-              let [tag] = await db
-                .select()
-                .from(tags)
-                .where(or(eq(tags.slug, tagSlug), eq(tags.name, tagName)))
-                .limit(1);
-
-              if (!tag) {
-                if (!canCreateTags) continue; // 无创建权限，跳过不存在的标签
-                [tag] = await db
-                  .insert(tags)
-                  .values({
-                    name: tagName,
-                    slug: tagSlug,
-                    topicCount: 1,
-                  })
-                  .returning();
-              } else if (!boundTagIds.has(tag.id)) {
-                await db
-                  .update(tags)
-                  .set({
-                    topicCount: sql`${tags.topicCount} + 1`,
-                    ...(tag.slug !== tagSlug && { slug: tagSlug }),
-                  })
-                  .where(eq(tags.id, tag.id));
-              }
-
-              if (!boundTagIds.has(tag.id)) {
-                boundTagIds.add(tag.id);
-                await db.insert(topicTags).values({
-                  topicId: id,
-                  tagId: tag.id,
-                }).onConflictDoNothing();
-              }
-            }
-          }
-        }
-      }
-
-      // 生成返回消息
-      let message = '话题更新成功';
-      if (needsReapproval) {
-        message = '话题已更新，正在等待审核后公开显示';
-      } else if (statusChanged) {
-        message = '话题已重新提交审核';
-      }
+      const requiresApproval = nextApprovalStatus === 'pending';
+      const message = requiresApproval ? '话题已重新提交审核' : '话题更新成功';
 
       return {
         topic: updatedTopic,
         message,
-        requiresApproval: needsReapproval || statusChanged,
+        requiresApproval,
       };
     }
   );
@@ -1615,6 +1762,21 @@ export default async function topicRoutes(fastify, options) {
             }
           }
         });
+      }
+
+      if (fastify.moderation && existingIds.length > 0) {
+        const childPostIds = (
+          await db.select({ id: posts.id }).from(posts).where(inArray(posts.topicId, existingIds))
+        ).map((p) => p.id);
+        const cancelReason = permanent ? '话题已批量彻底删除' : '话题已批量删除';
+        await fastify.moderation
+          .cancelPendingBatch({ targetType: 'topic', targetIds: existingIds, reason: cancelReason })
+          .catch(() => {});
+        if (childPostIds.length > 0) {
+          await fastify.moderation
+            .cancelPendingBatch({ targetType: 'post', targetIds: childPostIds, reason: `所属${cancelReason}` })
+            .catch(() => {});
+        }
       }
 
       return {
@@ -1762,8 +1924,12 @@ export default async function topicRoutes(fastify, options) {
         await refundPendingLotteriesByTopicIds(id, fastify.ledger);
         await deleteAttachmentsByTopicIds(id, fastify.storage);
 
+        const childPostIds = (
+          await db.select({ id: posts.id }).from(posts).where(eq(posts.topicId, id))
+        ).map((p) => p.id);
+
         await db.transaction(async (tx) => {
-          if (!topic.isDeleted) {
+          if (!topic.isDeleted && topic.approvalStatus === 'approved') {
             const currentTags = await tx
               .select({ tagId: topicTags.tagId })
               .from(topicTags)
@@ -1784,17 +1950,32 @@ export default async function topicRoutes(fastify, options) {
           await tx.delete(topics).where(eq(topics.id, id));
         });
 
+        if (fastify.moderation) {
+          await fastify.moderation
+            .cancelPendingBatch({ targetType: 'topic', targetIds: [id], reason: '话题已彻底删除' })
+            .catch(() => {});
+          if (childPostIds.length > 0) {
+            await fastify.moderation
+              .cancelPendingBatch({ targetType: 'post', targetIds: childPostIds, reason: '所属话题已彻底删除' })
+              .catch(() => {});
+          }
+        }
+
         return { message: '话题已彻底删除' };
       } else {
-        // 逻辑删除（同步扣减标签计数，防重复扣减）
+        const childPostIds = (
+          await db.select({ id: posts.id }).from(posts).where(eq(posts.topicId, id))
+        ).map((p) => p.id);
+
+        // 逻辑删除（同步扣减已过审话题的标签计数，防重复扣减）
         await db.transaction(async (tx) => {
           const updated = await tx
             .update(topics)
             .set({ isDeleted: true })
             .where(and(eq(topics.id, id), eq(topics.isDeleted, false)))
-            .returning({ id: topics.id });
+            .returning({ id: topics.id, approvalStatus: topics.approvalStatus });
 
-          if (updated.length > 0) {
+          if (updated.length > 0 && updated[0].approvalStatus === 'approved') {
             const currentTags = await tx
               .select({ tagId: topicTags.tagId })
               .from(topicTags)
@@ -1808,6 +1989,17 @@ export default async function topicRoutes(fastify, options) {
             }
           }
         });
+
+        if (fastify.moderation) {
+          await fastify.moderation
+            .cancelPendingBatch({ targetType: 'topic', targetIds: [id], reason: '话题已删除' })
+            .catch(() => {});
+          if (childPostIds.length > 0) {
+            await fastify.moderation
+              .cancelPendingBatch({ targetType: 'post', targetIds: childPostIds, reason: '所属话题已删除' })
+              .catch(() => {});
+          }
+        }
 
         return { message: '话题删除成功' };
       }
