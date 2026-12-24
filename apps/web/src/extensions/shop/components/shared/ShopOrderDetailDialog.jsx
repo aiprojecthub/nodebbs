@@ -1,13 +1,8 @@
 'use client';
 
 import { FormDialog } from '@/components/common/FormDialog';
-import { ExternalRefundNotice } from '@/components/common/AdminOrderPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { Switch } from '@/components/ui/switch';
 import CopyButton from '@/components/common/CopyButton';
 import Link from '@/components/common/Link';
 import Time from '@/components/common/Time';
@@ -16,6 +11,7 @@ import { isExtensionEnabled } from '@/extensions';
 import { buildAdminLedgerTxHref, buildAdminPaymentOrderHref } from '@/lib/commerce';
 import { cn } from '@/lib/utils';
 import { ItemTypeIcon } from '@/extensions/shop/components/shared/ItemTypeIcon';
+import { OrderCodesSection } from '@/extensions/shop/components/shared/ShopOrderCodesDialog';
 import {
   ITEM_TYPES,
   FULFILLMENT_MODES,
@@ -67,95 +63,51 @@ function DetailRow({ label, value, mono = false, copyValue = null }) {
 }
 
 /**
- * 共享卡密与使用说明渲染区块（独立卡密弹窗与统一订单详情弹窗共用）
+ * 买家收货/领奖表单信息展示块（订单详情与发货弹窗复用）
  */
-function OrderCodesSection({ codes, usageGuide, compact = false }) {
-  if (!codes.length) {
-    return (
-      <div className="text-center py-6 text-sm text-muted-foreground">
-        暂无可展示的卡密凭证
-      </div>
-    );
-  }
+export function OrderBuyerFormSection({
+  buyerFormData,
+  title = '收货 / 领奖信息',
+  compact = false,
+}) {
+  const entries = getBuyerFormEntries(buyerFormData);
+  if (entries.length === 0) return null;
 
   return (
-    <div className="space-y-3">
-      {usageGuide && (
-        <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground whitespace-pre-wrap">
-          <div className="font-medium text-foreground mb-1">使用说明</div>
-          {usageGuide}
-        </div>
+    <div
+      className={cn(
+        'rounded-lg border border-border bg-muted/30',
+        compact ? 'p-3 space-y-1.5' : 'p-3.5 space-y-2'
       )}
-
-      <div className="space-y-2">
-        {codes.map((d, idx) => (
-          <div
-            key={`${d.code}-${idx}`}
-            className="rounded-lg border border-border bg-card p-3 space-y-1.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span
-                className={cn(
-                  'font-mono font-semibold break-all select-all',
-                  compact ? 'text-xs' : 'text-sm',
-                )}
-              >
-                {d.code}
-              </span>
-              <CopyButton value={d.code} variant="outline" size="sm" className="h-7 px-2 text-xs shrink-0">
-                {({ copied }) => (copied ? '已复制' : '复制')}
-              </CopyButton>
-            </div>
-            {d.secret && (
-              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                <span className="font-mono break-all">附加信息：{d.secret}</span>
-                <CopyButton value={d.secret} variant="ghost" size="sm" className="h-6 px-1.5 text-[11px] shrink-0">
-                  {({ copied }) => (copied ? '已复制' : '复制')}
-                </CopyButton>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-/**
- * 订单卡密直接展示对话框（零额外请求，直接读取订单内已发放的卡密列表）
- */
-export function ShopOrderCodesDialog({ order, onClose }) {
-  const codes = Array.isArray(order?.codes) ? order.codes : [];
-  const snapshot = parseJsonObject(order?.itemSnapshot);
-  const usageGuide = getUsageGuideFromSnapshot(snapshot);
-
-  return (
-    <FormDialog
-      open={!!order}
-      onOpenChange={(open) => !open && onClose()}
-      title="订单卡密 / 凭证"
-      description={order ? `订单号：${order.orderNo} · ${order.itemName}` : ''}
-      footer={
-        <div className="flex justify-end gap-2 p-6 pt-2">
-          {codes.length > 1 && (
-            <CopyButton
-              value={formatCodesForCopy(codes)}
-              variant="outline"
-              size="sm"
-            >
-              {({ copied }) => (copied ? '已复制全部' : '一键复制全部')}
-            </CopyButton>
-          )}
-          <Button size="sm" onClick={onClose}>
-            关闭
-          </Button>
-        </div>
-      }
     >
-      <div className="py-1">
-        <OrderCodesSection codes={codes} usageGuide={usageGuide} />
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-muted-foreground">{title}</span>
+        <CopyButton
+          value={formatBuyerFormForCopy(buyerFormData)}
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-xs"
+        >
+          {({ copied }) => (copied ? '已复制' : '一键复制')}
+        </CopyButton>
       </div>
-    </FormDialog>
+      {entries.map(([key, val]) =>
+        compact ? (
+          <div key={key} className="text-xs flex gap-2">
+            <span className="text-muted-foreground shrink-0">
+              {FORM_FIELD_LABELS[key] || key}:
+            </span>
+            <span className="break-all">{String(val)}</span>
+          </div>
+        ) : (
+          <DetailRow
+            key={key}
+            label={FORM_FIELD_LABELS[key] || key}
+            value={String(val)}
+          />
+        )
+      )}
+    </div>
   );
 }
 
@@ -199,7 +151,6 @@ export function ShopOrderDetailDialog({ order, onClose, isAdmin = false, current
       !orderMeta.operatorUserId &&
       order.buyerUserId === order.recipientUserId,
   );
-  const buyerFormEntries = getBuyerFormEntries(order?.buyerFormData);
   const showShippingInfo = hasShippingInfo(order?.shippingInfo);
 
   return (
@@ -446,28 +397,7 @@ export function ShopOrderDetailDialog({ order, onClose, isAdmin = false, current
           )}
 
           {/* 4. 收货/领奖表单与发货回执 */}
-          {buyerFormEntries.length > 0 && (
-            <div className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted-foreground">收货 / 领奖信息</span>
-                <CopyButton
-                  value={formatBuyerFormForCopy(order.buyerFormData)}
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 px-2 text-xs"
-                >
-                  {({ copied }) => (copied ? '已复制' : '一键复制')}
-                </CopyButton>
-              </div>
-              {buyerFormEntries.map(([key, val]) => (
-                <DetailRow
-                  key={key}
-                  label={FORM_FIELD_LABELS[key] || key}
-                  value={String(val)}
-                />
-              ))}
-            </div>
-          )}
+          <OrderBuyerFormSection buyerFormData={order.buyerFormData} />
 
           {showShippingInfo && (
             <div className="rounded-lg border border-border bg-card p-3.5 space-y-2">
@@ -500,174 +430,6 @@ export function ShopOrderDetailDialog({ order, onClose, isAdmin = false, current
             )}
         </div>
       )}
-    </FormDialog>
-  );
-}
-
-/**
- * 管理员发货 / 修改物流对话框（发货即完成订单）
- */
-export function ShopOrderShipDialog({
-  target,
-  onClose,
-  carrier,
-  onCarrierChange,
-  trackingNo,
-  onTrackingNoChange,
-  remark,
-  onRemarkChange,
-  loading,
-  onSubmit,
-}) {
-  const isEditing = Boolean(target?.shippedAt);
-  const buyerFormEntries = getBuyerFormEntries(target?.buyerFormData);
-
-  return (
-    <FormDialog
-      open={!!target}
-      onOpenChange={(open) => !open && onClose()}
-      title={isEditing ? '修改物流/履约信息' : '订单发货 / 人工履约'}
-      description={
-        target ? `订单 ${target.orderNo}（${target.itemName} ×${target.quantity}）` : ''
-      }
-      submitText={isEditing ? '保存修改' : '确认发货并完成'}
-      loading={loading}
-      onSubmit={onSubmit}
-    >
-      <div className="space-y-4 py-2">
-        {buyerFormEntries.length > 0 && (
-          <div className="rounded-lg border border-border bg-muted/30 p-3 space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-muted-foreground">买家填写信息</span>
-              <CopyButton
-                value={formatBuyerFormForCopy(target.buyerFormData)}
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs"
-              >
-                {({ copied }) => (copied ? '已复制' : '一键复制')}
-              </CopyButton>
-            </div>
-            {buyerFormEntries.map(([key, val]) => (
-              <div key={key} className="text-xs flex gap-2">
-                <span className="text-muted-foreground shrink-0">
-                  {FORM_FIELD_LABELS[key] || key}:
-                </span>
-                <span className="break-all">{String(val)}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="shipCarrier">快递公司 / 发放渠道</Label>
-            <Input
-              id="shipCarrier"
-              value={carrier}
-              onChange={(e) => onCarrierChange(e.target.value)}
-              placeholder="如：顺丰速运 / 站内发放"
-              maxLength={60}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="shipTrackingNo">物流单号 / 凭证号</Label>
-            <Input
-              id="shipTrackingNo"
-              value={trackingNo}
-              onChange={(e) => onTrackingNoChange(e.target.value)}
-              placeholder="如：SF1234567890"
-              maxLength={100}
-            />
-          </div>
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="shipRemark">发货/发奖备注</Label>
-          <Textarea
-            id="shipRemark"
-            value={remark}
-            onChange={(e) => onRemarkChange(e.target.value)}
-            placeholder="选填：如发奖说明、注意事项等"
-            rows={2}
-            maxLength={300}
-            className="resize-none"
-          />
-        </div>
-      </div>
-    </FormDialog>
-  );
-}
-
-/**
- * 管理员商城订单退款对话框（支持站内余额冲正与外部法币原路全额退款）
- */
-export function ShopOrderRefundDialog({
-  target,
-  onClose,
-  reason,
-  onReasonChange,
-  restock,
-  onRestockChange,
-  loading,
-  onSubmit,
-}) {
-  const isExternal = target?.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT;
-  const totalAmount = target ? (target.settledTotalAmount ?? target.totalAmount ?? 0) : 0;
-
-  return (
-    <FormDialog
-      open={!!target}
-      onOpenChange={(open) => !open && onClose()}
-      title={isExternal ? '商城订单原路退款' : '商城订单退款'}
-      description={
-        target
-          ? isExternal
-            ? `确认对订单 ${target.orderNo}（${target.itemName}）向原支付渠道全额退回 ${formatOrderAmount(totalAmount, target)} 吗？退款完成后将自动回收已发放权益。`
-            : `确认对订单 ${target.orderNo}（${target.itemName}）执行退款吗？将冲正资金流水并回收已发放权益。`
-          : ''
-      }
-      submitText={isExternal ? '确认原路退款' : '确认退款'}
-      loading={loading}
-      onSubmit={onSubmit}
-    >
-      <div className="space-y-4 py-2">
-        {isExternal && (
-          <ExternalRefundNotice
-            paymentOrderNo={target?.paymentOrderNo}
-            paymentHref={
-              isExtensionEnabled('payment') && target?.paymentOrderNo
-                ? buildAdminPaymentOrderHref({ keyword: target.paymentOrderNo })
-                : null
-            }
-            description="外部支付退款将调用微信/支付宝原路全额退回（不支持部分退款）。微信渠道可能异步到账，完成后自动更新本单状态并回滚权益。"
-          />
-        )}
-        <div className="space-y-2">
-          <Label htmlFor="shopRefundReason">退款原因</Label>
-          <Input
-            id="shopRefundReason"
-            value={reason}
-            onChange={(e) => onReasonChange(e.target.value)}
-            placeholder="例如：用户误购申请退回"
-          />
-        </div>
-        <div className="flex items-center justify-between gap-4 rounded-lg border border-border px-3 py-2.5">
-          <div className="space-y-0.5">
-            <Label htmlFor="shopRefundRestock" className="text-xs font-medium cursor-pointer">
-              退回库存 / 卡密重新上架
-            </Label>
-            <p className="text-[11px] text-muted-foreground">
-              开启后将恢复商品库存或将卡密放回可用池（卡密若已被使用请保持关闭）
-            </p>
-          </div>
-          <Switch
-            id="shopRefundRestock"
-            checked={restock}
-            onCheckedChange={onRestockChange}
-          />
-        </div>
-      </div>
     </FormDialog>
   );
 }

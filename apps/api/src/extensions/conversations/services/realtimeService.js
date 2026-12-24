@@ -45,9 +45,13 @@ function formatSseFrame(eventName, data, id = null) {
  * @param {import('fastify').FastifyInstance} fastify
  * @param {ReturnType<import('./conversationService.js').createConversationService>} conversationService
  */
-export function createRealtimeService(fastify, conversationService) {
+export function createRealtimeService(fastify, conversationService, governanceService) {
   /** @type {Map<number, Set<{ id: number, res: import('node:http').ServerResponse, heartbeatTimer: NodeJS.Timeout, createdAt: number }>>} */
   const connectionsByUser = new Map();
+  /** @type {Set<number>} */
+  const subscribedUsers = new Set();
+  /** @type {Map<number, Promise<void>>} */
+  const pendingSubscribes = new Map();
   let nextConnectionId = 1;
   let subscriber = null;
   let subscriberReady = false;
@@ -94,12 +98,21 @@ export function createRealtimeService(fastify, conversationService) {
 
         sub.on('ready', async () => {
           subscriberReady = true;
+          subscribedUsers.clear();
           // 断线重连后自动恢复当前 Worker 上所有在线用户的频道订阅
           const activeUserIds = Array.from(connectionsByUser.keys());
           if (activeUserIds.length > 0) {
             const channels = activeUserIds.map(getUserChannel);
             try {
               await sub.subscribe(...channels);
+              for (const uid of activeUserIds) {
+                const set = connectionsByUser.get(uid);
+                if (!closed && set && set.size > 0) {
+                  subscribedUsers.add(uid);
+                } else {
+                  sub.unsubscribe(getUserChannel(uid)).catch(() => {});
+                }
+              }
             } catch (err) {
               fastify.log.warn({ err }, '[会话实时] Redis 重连恢复订阅失败');
             }
@@ -108,6 +121,7 @@ export function createRealtimeService(fastify, conversationService) {
 
         sub.on('end', () => {
           subscriberReady = false;
+          subscribedUsers.clear();
         });
 
         if (sub.status === 'wait') {
@@ -197,6 +211,49 @@ export function createRealtimeService(fastify, conversationService) {
   }
 
   /**
+   * 原子化确保指定用户的 Redis 频道处于已订阅状态；
+   * 若在 subscribe 异步在途期间连接数归零，立即退订防止频道泄漏。
+   */
+  async function ensureUserSubscribed(userId) {
+    if (closed || subscribedUsers.has(userId)) return;
+    if (pendingSubscribes.has(userId)) {
+      return pendingSubscribes.get(userId);
+    }
+
+    const task = (async () => {
+      const sub = await ensureSubscriber();
+      if (closed || !sub) return;
+
+      const activeBefore = connectionsByUser.get(userId);
+      if (!activeBefore || activeBefore.size === 0) return;
+
+      if (sub.status === 'ready' || sub.status === 'connecting') {
+        const channel = getUserChannel(userId);
+        try {
+          await sub.subscribe(channel);
+          const activeAfter = connectionsByUser.get(userId);
+          if (closed || !activeAfter || activeAfter.size === 0) {
+            subscribedUsers.delete(userId);
+            await sub.unsubscribe(channel).catch(() => {});
+          } else {
+            subscribedUsers.add(userId);
+          }
+        } catch (err) {
+          fastify.log.warn(
+            { err, userId },
+            '[会话实时] 订阅用户 Redis 频道失败'
+          );
+        }
+      }
+    })().finally(() => {
+      pendingSubscribes.delete(userId);
+    });
+
+    pendingSubscribes.set(userId, task);
+    return task;
+  }
+
+  /**
    * 清理并移除单个 SSE 连接（最后一个连接退出时取消该用户的 Redis 频道订阅）
    */
   function detachConnection(userId, conn) {
@@ -211,7 +268,8 @@ export function createRealtimeService(fastify, conversationService) {
 
     if (set.size === 0) {
       connectionsByUser.delete(userId);
-      if (subscriber && subscriberReady) {
+      const wasSubscribed = subscribedUsers.delete(userId);
+      if (wasSubscribed && subscriber && subscriberReady) {
         subscriber.unsubscribe(getUserChannel(userId)).catch(() => {});
       }
     }
@@ -249,7 +307,6 @@ export function createRealtimeService(fastify, conversationService) {
     }
 
     let userSet = connectionsByUser.get(userId);
-    const isFirstForUser = !userSet || userSet.size === 0;
     if (!userSet) {
       userSet = new Set();
       connectionsByUser.set(userId, userSet);
@@ -311,28 +368,23 @@ export function createRealtimeService(fastify, conversationService) {
 
     userSet.add(conn);
 
-    // 仅该用户在当前 Worker 建立首个连接时订阅 Redis 频道
-    if (isFirstForUser) {
-      const sub = await ensureSubscriber();
-      if (disconnected) return;
-      if (sub && (sub.status === 'ready' || sub.status === 'connecting')) {
-        try {
-          await sub.subscribe(getUserChannel(userId));
-        } catch (err) {
-          fastify.log.warn(
-            { err, userId },
-            '[会话实时] 订阅用户 Redis 频道失败'
-          );
-        }
-      }
-    }
+    // 幂等确保当前 Worker 已订阅该用户的 Redis 频道（内部处理在途退订竞态）
+    await ensureUserSubscribed(userId);
 
     if (disconnected) return;
 
-    // 写入重连建议间隔与握手事件（携带当前未读计数快照）
+    // 写入重连建议间隔与握手事件（携带当前未读计数与全站开关快照）
     let unread = { count: 0, totalUnread: 0, mutedUnread: 0 };
+    let enabled = true;
     try {
-      unread = await conversationService.getUnreadCount(userId);
+      const [unreadData, configData] = await Promise.all([
+        conversationService.getUnreadCount(userId),
+        governanceService?.getConfig
+          ? governanceService.getConfig()
+          : Promise.resolve({ enabled: true }),
+      ]);
+      unread = unreadData;
+      enabled = Boolean(configData?.enabled ?? true);
     } catch {
       // 握手查询失败不阻断建连
     }
@@ -343,7 +395,8 @@ export function createRealtimeService(fastify, conversationService) {
         formatSseFrame('connected', {
           userId,
           serverTime: new Date().toISOString(),
-          unread,
+          enabled,
+          unread: { ...unread, enabled },
         })
       );
     }
@@ -451,6 +504,9 @@ export function createRealtimeService(fastify, conversationService) {
       }
       connectionsByUser.delete(userId);
     }
+
+    subscribedUsers.clear();
+    pendingSubscribes.clear();
 
     if (subscriber) {
       const sub = subscriber;

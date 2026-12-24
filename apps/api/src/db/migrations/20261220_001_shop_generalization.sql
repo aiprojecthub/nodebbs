@@ -48,6 +48,12 @@ BEGIN
   END LOOP;
 END $$;
 
+-- 2b. Backfill: 将 v3.0 遗留的 type = 'custom' 商品平滑迁移为 physical（对应 async_manual 履约模式）并默认下架，保留历史持有与订单供管理员复核
+UPDATE shop_items
+   SET type = 'physical',
+       is_active = false
+ WHERE type = 'custom';
+
 -- 3. 幂等补充 shop_items 约束
 DO $$
 BEGIN

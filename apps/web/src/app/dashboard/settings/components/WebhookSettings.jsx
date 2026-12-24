@@ -1,29 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Code2,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  RotateCcw,
-  Save,
-  Send,
-  ShieldCheck,
-  Sparkles,
-  X,
-  XCircle,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, RotateCcw, Save, Send } from 'lucide-react';
 import { toast } from 'sonner';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import {
   Select,
@@ -36,131 +17,22 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import CopyButton from '@/components/common/CopyButton';
 import { SettingItem, SettingSection } from '@/components/common/SettingLayout';
 import { WebhookLogsPanel } from '@/app/dashboard/settings/components/WebhookLogsPanel';
+import { WebhookEventPicker } from '@/app/dashboard/settings/components/webhook/WebhookEventPicker';
+import { WebhookProtocolDocs } from '@/app/dashboard/settings/components/webhook/WebhookProtocolDocs';
+import { WebhookSecretSection } from '@/app/dashboard/settings/components/webhook/WebhookSecretSection';
+import { WebhookTestResultCard } from '@/app/dashboard/settings/components/webhook/WebhookTestResultCard';
+import {
+  FALLBACK_CHANNEL_META,
+  cleanChannelConfig,
+  generateRandomSecret,
+  isValidHttpUrlPrefix,
+  normalizeEffectiveUrl,
+  normalizeSavedWebhookConfig,
+} from '@/app/dashboard/settings/components/webhook/webhookHelpers';
 import { useSettings } from '@/contexts/SettingsContext';
 import { webhookConfigApi } from '@/lib/api';
-import { cn } from '@/lib/utils';
-
-const DEFAULT_CHANNEL = 'generic';
-const DEFAULT_RETRY_COUNT = 3;
-const DEFAULT_TIMEOUT_MS = 5000;
-
-const FALLBACK_CHANNEL_META = {
-  id: 'generic',
-  label: '标准通用 Webhook',
-  category: '通用',
-  description: '发送标准事件 JSON 并附带 X-Webhook-* 请求头与 HMAC-SHA256 防重放签名',
-  defaultUrl: '',
-  urlRequired: true,
-  urlLabel: 'Webhook URL',
-  urlPlaceholder: 'https://your-service.example.com/webhooks/nodebbs',
-  secretMode: 'optional',
-  secretLabel: 'HMAC-SHA256 签名密钥（可选）',
-  secretDescription: '设置后会在 X-Webhook-Signature 请求头中附带 sha256=... 防重放签名',
-  extraFields: [],
-};
-
-const VERIFY_SAMPLE_CODE = `import crypto from 'node:crypto';
-
-/**
- * NodeBBS Webhook 验签示例（防篡改 + 5 分钟防重放）
- * rawBody 必须是未经 JSON.parse 重新序列化的原始 UTF-8 请求体字符串
- */
-export function verifyNodeBBSWebhook(headers, rawBody, secret, toleranceSec = 300) {
-  const timestamp = headers['x-webhook-timestamp'];
-  const signature = headers['x-webhook-signature'];
-  const deliveryId = headers['x-webhook-delivery'];
-
-  if (!timestamp || !signature) return { ok: false, reason: 'missing_headers' };
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (Math.abs(nowSec - Number(timestamp)) > toleranceSec) {
-    return { ok: false, reason: 'timestamp_expired' };
-  }
-
-  const expected =
-    'sha256=' +
-    crypto
-      .createHmac('sha256', secret)
-      .update(\`\${timestamp}.\${rawBody}\`)
-      .digest('hex');
-
-  const sigBuf = Buffer.from(signature, 'utf8');
-  const expBuf = Buffer.from(expected, 'utf8');
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return { ok: false, reason: 'invalid_signature' };
-  }
-
-  return { ok: true, deliveryId };
-}`;
-
-const SAMPLE_PAYLOAD_JSON = `{
-  "id": "550e8400-e29b-41d4-a716-446655440000",
-  "event": "topic.created",
-  "timestamp": "2026-12-21T15:05:14.000Z",
-  "data": {
-    "id": 42,
-    "userId": 7,
-    "title": "示例话题标题",
-    "slug": "example-topic",
-    "categoryId": 1,
-    "createdAt": "2026-12-21T15:05:14.000Z"
-  }
-}`;
-
-function generateRandomSecret() {
-  const bytes = new Uint8Array(32);
-  window.crypto.getRandomValues(bytes);
-  return `whsec_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
-}
-
-/** 清理空字符串键，避免输入框填写再清空后产生 `{ key: '' } !== {}` 假脏状态 */
-function cleanChannelConfig(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const cleaned = {};
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === 'string' && v.trim() !== '') {
-      cleaned[k] = v.trim();
-    }
-  }
-  return cleaned;
-}
-
-function normalizeSavedWebhookConfig(raw) {
-  const cfg = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const retryCount =
-    typeof cfg.retryCount === 'number' && Number.isInteger(cfg.retryCount)
-      ? cfg.retryCount
-      : DEFAULT_RETRY_COUNT;
-  const timeout =
-    typeof cfg.timeout === 'number' && Number.isFinite(cfg.timeout)
-      ? Math.round(cfg.timeout)
-      : DEFAULT_TIMEOUT_MS;
-
-  return {
-    channel: typeof cfg.channel === 'string' && cfg.channel ? cfg.channel : DEFAULT_CHANNEL,
-    channelConfig: cleanChannelConfig(cfg.channelConfig),
-    enabled: Boolean(cfg.enabled),
-    url: typeof cfg.url === 'string' ? cfg.url : '',
-    hasSecret: Boolean(cfg.hasSecret),
-    secretMasked: typeof cfg.secretMasked === 'string' ? cfg.secretMasked : null,
-    events: Array.isArray(cfg.events) ? cfg.events : [],
-    retryCount,
-    timeout,
-  };
-}
-
-function isValidHttpUrlPrefix(value) {
-  if (!value) return true;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 
 export function WebhookSettings() {
   const { settings, updateSetting, refreshSettings } = useSettings();
@@ -191,7 +63,9 @@ export function WebhookSettings() {
   // 密钥/凭据编辑状态：'keep'（保持已保存）| 'replace'（替换为新值）| 'clear'（显式清空）
   const [secretMode, setSecretMode] = useState('keep');
   const [newSecret, setNewSecret] = useState('');
-  const [showNewSecret, setShowNewSecret] = useState(false);
+
+  const savedConfigRef = useRef(savedConfig);
+  savedConfigRef.current = savedConfig;
 
   // 动态事件目录与渠道目录
   const [channels, setChannels] = useState([FALLBACK_CHANNEL_META]);
@@ -203,7 +77,6 @@ export function WebhookSettings() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
-  const [docsOpen, setDocsOpen] = useState(false);
 
   // 若从非管理页跳转进入且初始上下文缺少 webhook_config，静默刷新一次
   useEffect(() => {
@@ -212,36 +85,30 @@ export function WebhookSettings() {
     }
   }, [settings?.webhook_config, refreshSettings]);
 
-  // 统一同步/重置草稿状态（供远端更新同步与「重置修改」共用）
-  const syncDraftFromSaved = useCallback(
-    ({ clearTestResult = false } = {}) => {
-      setChannel(savedConfig.channel);
-      setChannelConfig(savedConfig.channelConfig);
-      setEnabled(savedConfig.enabled);
-      setUrl(savedConfig.url);
-      setEvents(savedConfig.events);
-      setRetryCount(String(savedConfig.retryCount));
-      setTimeoutVal(String(savedConfig.timeout));
-      setSecretMode('keep');
-      setNewSecret('');
-      setShowNewSecret(false);
-      if (clearTestResult) setTestResult(null);
-    },
-    [
-      savedConfig.channel,
-      savedConfig.channelConfig,
-      savedConfig.enabled,
-      savedConfig.url,
-      savedConfig.events,
-      savedConfig.retryCount,
-      savedConfig.timeout,
-    ]
-  );
+  // 统一同步/重置草稿状态（基于稳定序列化键触发，避免无关 refreshSettings 冲掉未保存修改）
+  const syncDraftFromSaved = useCallback(({ clearTestResult = false } = {}) => {
+    const latest = savedConfigRef.current;
+    setChannel(latest.channel);
+    setChannelConfig(latest.channelConfig);
+    setEnabled(latest.enabled);
+    setUrl(latest.url);
+    setEvents(latest.events);
+    setRetryCount(String(latest.retryCount));
+    setTimeoutVal(String(latest.timeout));
+    setSecretMode('keep');
+    setNewSecret('');
+    if (clearTestResult) setTestResult(null);
+  }, []);
 
   useEffect(() => {
     syncDraftFromSaved();
   }, [
     syncDraftFromSaved,
+    savedConfig.channel,
+    savedConfig.enabled,
+    savedConfig.url,
+    savedConfig.retryCount,
+    savedConfig.timeout,
     savedChannelConfigKey,
     savedEventsKey,
     savedConfig.hasSecret,
@@ -303,21 +170,13 @@ export function WebhookSettings() {
   const hasReusableSavedSecret = isSameChannelAsSaved && savedConfig.hasSecret;
   const cleanedChannelConfig = useMemo(() => cleanChannelConfig(channelConfig), [channelConfig]);
 
-  // 已订阅但当前已不在注册表中的历史事件（如对应扩展已停用或事件已移除）
-  const staleEvents = useMemo(() => {
-    if (!registeredEventSet) return [];
-    return events.filter((ev) => !registeredEventSet.has(ev));
-  }, [events, registeredEventSet]);
-
-  const totalRegisteredCount = useMemo(
-    () => eventGroups.reduce((sum, g) => sum + (g.events?.length || 0), 0),
-    [eventGroups]
-  );
-
-  const selectedRegisteredCount = useMemo(() => {
-    if (!registeredEventSet) return events.length;
-    return events.filter((ev) => registeredEventSet.has(ev)).length;
-  }, [events, registeredEventSet]);
+  const isUrlChangedFromSaved = useMemo(() => {
+    if (!isSameChannelAsSaved) return false;
+    return (
+      normalizeEffectiveUrl(url, currentChannelMeta) !==
+      normalizeEffectiveUrl(savedConfig.url, currentChannelMeta)
+    );
+  }, [isSameChannelAsSaved, url, savedConfig.url, currentChannelMeta]);
 
   const isDirty = useMemo(() => {
     const currentEventsKey = JSON.stringify([...events].sort());
@@ -355,12 +214,21 @@ export function WebhookSettings() {
     return Boolean(trimmed) && !isValidHttpUrlPrefix(trimmed);
   }, [url]);
 
-  // 统一渠道前置校验（供「测试连接」可用态、触发测试与启用保存三处共用）
   const getChannelInputError = useCallback(
     (requireActiveFields) => {
       const trimmedUrl = url.trim();
       if (trimmedUrl && !isValidHttpUrlPrefix(trimmedUrl)) {
         return 'Webhook URL 必须以 http:// 或 https:// 开头且格式合法';
+      }
+      if (
+        currentChannelMeta.secretMode !== 'none' &&
+        secretMode === 'replace' &&
+        newSecret.trim() === '' &&
+        (requireActiveFields || hasReusableSavedSecret)
+      ) {
+        return currentChannelMeta.secretMode === 'required'
+          ? `请先填写 ${currentChannelMeta.secretLabel}`
+          : `请填写新的 ${currentChannelMeta.secretLabel}，或点击「取消修改」/「清除」`;
       }
       if (!requireActiveFields) return null;
 
@@ -369,9 +237,12 @@ export function WebhookSettings() {
       }
       if (currentChannelMeta.secretMode === 'required') {
         const hasNewSecret = secretMode === 'replace' && newSecret.trim() !== '';
-        const canUseSaved = secretMode === 'keep' && hasReusableSavedSecret;
+        const canUseSaved =
+          secretMode === 'keep' && hasReusableSavedSecret && !isUrlChangedFromSaved;
         if (!hasNewSecret && !canUseSaved) {
-          return `请先填写 ${currentChannelMeta.secretLabel}`;
+          return secretMode === 'keep' && hasReusableSavedSecret && isUrlChangedFromSaved
+            ? '修改推送地址后请重新填写密钥，不可复用原地址已保存密钥'
+            : `请先填写 ${currentChannelMeta.secretLabel}`;
         }
       }
       for (const field of currentChannelMeta.extraFields || []) {
@@ -381,7 +252,15 @@ export function WebhookSettings() {
       }
       return null;
     },
-    [url, currentChannelMeta, secretMode, newSecret, hasReusableSavedSecret, cleanedChannelConfig]
+    [
+      url,
+      currentChannelMeta,
+      secretMode,
+      newSecret,
+      hasReusableSavedSecret,
+      isUrlChangedFromSaved,
+      cleanedChannelConfig,
+    ]
   );
 
   const canTestNow = useMemo(() => getChannelInputError(true) === null, [getChannelInputError]);
@@ -397,14 +276,17 @@ export function WebhookSettings() {
       setChannelConfig(savedConfig.channelConfig);
       setSecretMode('keep');
       setNewSecret('');
-      setShowNewSecret(false);
     } else {
       setUrl('');
       setChannelConfig({});
       setSecretMode(nextMeta.secretMode === 'required' ? 'replace' : 'keep');
       setNewSecret('');
-      setShowNewSecret(false);
     }
+  };
+
+  const handleSecretModeChange = (nextMode) => {
+    setSecretMode(nextMode);
+    setNewSecret('');
   };
 
   const updateChannelConfigField = (key, val) => {
@@ -438,7 +320,6 @@ export function WebhookSettings() {
     const generated = generateRandomSecret();
     setSecretMode('replace');
     setNewSecret(generated);
-    setShowNewSecret(true);
     toast.info('已生成新签名密钥，请先复制再点击保存配置');
   };
 
@@ -470,13 +351,15 @@ export function WebhookSettings() {
     try {
       setTesting(true);
       setTestResult(null);
+      const shouldUseSavedSecret =
+        secretMode === 'keep' && isSameChannelAsSaved && !isUrlChangedFromSaved;
+
       const res = await webhookConfigApi.testWebhook({
         channel,
         channelConfig: cleanedChannelConfig,
         url: url.trim(),
         secret: secretMode === 'replace' ? newSecret.trim() : undefined,
-        // 仅在保持原密钥模式且未切换渠道时复用服务端已存密钥，避免 replace 留空误复用旧密钥
-        useSavedSecret: secretMode === 'keep' && isSameChannelAsSaved,
+        useSavedSecret: shouldUseSavedSecret,
         timeout: bounds.timeout,
       });
 
@@ -512,6 +395,16 @@ export function WebhookSettings() {
       return;
     }
 
+    if (
+      currentChannelMeta.secretMode !== 'none' &&
+      secretMode === 'keep' &&
+      hasReusableSavedSecret &&
+      isUrlChangedFromSaved
+    ) {
+      toast.error('修改推送地址后请重新填写密钥，或点击「清除」清空已保存密钥');
+      return;
+    }
+
     const bounds = parseNumericBounds();
     if (bounds.error) {
       toast.error(bounds.error);
@@ -542,7 +435,6 @@ export function WebhookSettings() {
       if (result?.success) {
         setSecretMode('keep');
         setNewSecret('');
-        setShowNewSecret(false);
         toast.success('Webhook 配置已保存');
       } else {
         toast.error(result?.error || '保存 Webhook 配置失败');
@@ -650,277 +542,29 @@ export function WebhookSettings() {
             ))}
           </SettingSection>
 
-          {/* 区块 2：凭据 / 签名密钥管理（仅当前渠道支持密钥时展示） */}
-          {currentChannelMeta.secretMode !== 'none' && (
-            <SettingSection
-              title={channel === 'generic' ? '签名密钥' : '渠道凭据与加签'}
-              description="使用 AES-256-GCM 静态加密存储且保存后永不回传明文，防止凭据泄露。"
-            >
-              <SettingItem
-                title={currentChannelMeta.secretLabel}
-                description={currentChannelMeta.secretDescription}
-                layout="vertical"
-              >
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/40 border border-border/60 px-3 py-2">
-                    <div className="flex items-center gap-2 text-xs">
-                      <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
-                      {secretMode === 'clear' ? (
-                        <span className="text-amber-600 dark:text-amber-400 font-medium">
-                          待清除（点击「保存配置」后生效）
-                        </span>
-                      ) : secretMode === 'replace' ? (
-                        <span className="text-primary font-medium">
-                          {newSecret.trim()
-                            ? '已填入新值（保存后将加密存储且不再展示明文）'
-                            : `请输入 ${currentChannelMeta.secretLabel}`}
-                        </span>
-                      ) : hasReusableSavedSecret ? (
-                        <>
-                          <span className="text-muted-foreground">当前已配置：</span>
-                          <code className="font-mono text-foreground">
-                            {savedConfig.secretMasked || '••••••••'}
-                          </code>
-                        </>
-                      ) : (
-                        <span className="text-muted-foreground">
-                          {!isSameChannelAsSaved && savedConfig.hasSecret
-                            ? '已切换渠道，原渠道密钥不会沿用，请重新填写'
-                            : '当前未配置'}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {channel === 'generic' && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 text-xs"
-                          onClick={handleGenerateSecret}
-                        >
-                          <Sparkles className="mr-1 h-3.5 w-3.5" />
-                          生成密钥
-                        </Button>
-                      )}
-                      {secretMode === 'keep' ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 text-xs"
-                          onClick={() => {
-                            setSecretMode('replace');
-                            setNewSecret('');
-                            setShowNewSecret(false);
-                          }}
-                        >
-                          {hasReusableSavedSecret ? '替换' : '填写'}
-                        </Button>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 text-xs"
-                          onClick={() => {
-                            setSecretMode('keep');
-                            setNewSecret('');
-                            setShowNewSecret(false);
-                          }}
-                        >
-                          取消修改
-                        </Button>
-                      )}
-                      {hasReusableSavedSecret &&
-                        currentChannelMeta.secretMode !== 'required' &&
-                        secretMode !== 'clear' && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 text-xs text-destructive hover:text-destructive"
-                            onClick={() => {
-                              setSecretMode('clear');
-                              setNewSecret('');
-                              setShowNewSecret(false);
-                            }}
-                          >
-                            清除
-                          </Button>
-                        )}
-                    </div>
-                  </div>
-
-                  {secretMode === 'replace' && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <div className="relative flex-1">
-                          <Input
-                            id="webhook-secret"
-                            type={showNewSecret ? 'text' : 'password'}
-                            placeholder={
-                              channel === 'generic'
-                                ? '输入或点击上方「生成密钥」创建高强度密钥'
-                                : `请输入 ${currentChannelMeta.secretLabel}`
-                            }
-                            value={newSecret}
-                            onChange={(e) => setNewSecret(e.target.value)}
-                            autoComplete="new-password"
-                            className="pr-9 font-mono text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowNewSecret((v) => !v)}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                            aria-label={showNewSecret ? '隐藏密钥' : '显示密钥'}
-                          >
-                            {showNewSecret ? (
-                              <EyeOff className="h-4 w-4" />
-                            ) : (
-                              <Eye className="h-4 w-4" />
-                            )}
-                          </button>
-                        </div>
-                        {channel === 'generic' && newSecret.trim() && (
-                          <CopyButton
-                            value={newSecret.trim()}
-                            variant="outline"
-                            size="sm"
-                            className="h-9 px-3 shrink-0"
-                          >
-                            {({ copied }) => (copied ? '已复制' : '复制密钥')}
-                          </CopyButton>
-                        )}
-                      </div>
-                      <p className="text-xs text-amber-600 dark:text-amber-400">
-                        保存配置后后台将仅展示脱敏掩码，不再回传明文。
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </SettingItem>
-            </SettingSection>
-          )}
+          {/* 区块 2：凭据 / 签名密钥管理 */}
+          <WebhookSecretSection
+            channel={channel}
+            currentChannelMeta={currentChannelMeta}
+            savedConfig={savedConfig}
+            isUrlChangedFromSaved={isUrlChangedFromSaved}
+            secretMode={secretMode}
+            newSecret={newSecret}
+            onSecretModeChange={handleSecretModeChange}
+            onNewSecretChange={setNewSecret}
+            onGenerateSecret={handleGenerateSecret}
+          />
 
           {/* 区块 3：动态订阅事件 */}
-          <SettingSection
-            title="订阅事件"
-            description={
-              loadingMeta
-                ? '正在加载当前已启用模块与扩展的事件目录...'
-                : `已选择 ${selectedRegisteredCount} / ${totalRegisteredCount} 个事件（按当前已启用模块与扩展动态聚合）`
-            }
-          >
-            <SettingItem layout="vertical">
-              {loadingMeta ? (
-                <div className="py-6 flex items-center justify-center text-sm text-muted-foreground gap-2">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  加载事件目录中...
-                </div>
-              ) : eventGroups.length === 0 ? (
-                <p className="text-sm text-muted-foreground py-4">暂无可订阅的 Webhook 事件</p>
-              ) : (
-                <div className="space-y-4">
-                  {staleEvents.length > 0 && (
-                    <Alert>
-                      <AlertTriangle className="h-4 w-4" />
-                      <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs">
-                          检测到 {staleEvents.length} 个已订阅事件当前未注册（对应扩展可能已停用或事件已移除）：
-                          <code className="ml-1 font-mono">{staleEvents.join(', ')}</code>
-                        </span>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="h-7 text-xs"
-                          onClick={handleRemoveStaleEvents}
-                        >
-                          移除失效事件
-                        </Button>
-                      </AlertDescription>
-                    </Alert>
-                  )}
-
-                  {eventGroups.map((group) => {
-                    const groupEvents = group.events || [];
-                    const selectedInGroup = groupEvents.filter((item) =>
-                      events.includes(item.event)
-                    ).length;
-                    const allSelected =
-                      groupEvents.length > 0 && selectedInGroup === groupEvents.length;
-
-                    return (
-                      <div
-                        key={group.key}
-                        className="rounded-lg border border-border/70 bg-muted/20 p-3.5 space-y-3"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-medium">{group.label}</span>
-                            <Badge variant="secondary" className="text-[11px] h-5 px-1.5 tabular-nums">
-                              {selectedInGroup}/{groupEvents.length}
-                            </Badge>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 text-xs text-muted-foreground"
-                            onClick={() => toggleGroupEvents(groupEvents)}
-                          >
-                            {allSelected ? '取消全选' : '全选本组'}
-                          </Button>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                          {groupEvents.map((item) => {
-                            const checked = events.includes(item.event);
-                            return (
-                              <label
-                                key={item.event}
-                                htmlFor={`webhook-event-${item.event}`}
-                                className={cn(
-                                  'flex items-start gap-2.5 rounded-md border p-2.5 cursor-pointer transition-colors',
-                                  checked
-                                    ? 'border-primary/40 bg-primary/5'
-                                    : 'border-border/60 bg-background hover:bg-muted/40'
-                                )}
-                              >
-                                <Checkbox
-                                  id={`webhook-event-${item.event}`}
-                                  checked={checked}
-                                  onCheckedChange={() => toggleEvent(item.event)}
-                                  className="mt-0.5"
-                                />
-                                <div className="min-w-0 flex-1 space-y-0.5">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="text-sm font-medium leading-none">
-                                      {item.label}
-                                    </span>
-                                    <code className="text-[11px] font-mono text-muted-foreground bg-muted px-1 py-0.5 rounded">
-                                      {item.event}
-                                    </code>
-                                  </div>
-                                  {item.description && (
-                                    <p className="text-xs text-muted-foreground leading-snug">
-                                      {item.description}
-                                    </p>
-                                  )}
-                                </div>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </SettingItem>
-          </SettingSection>
+          <WebhookEventPicker
+            loadingMeta={loadingMeta}
+            eventGroups={eventGroups}
+            registeredEventSet={registeredEventSet}
+            events={events}
+            onToggleEvent={toggleEvent}
+            onToggleGroupEvents={toggleGroupEvents}
+            onRemoveStaleEvents={handleRemoveStaleEvents}
+          />
 
           {/* 区块 4：投递与重试策略 */}
           <SettingSection
@@ -1013,169 +657,14 @@ export function WebhookSettings() {
           </div>
 
           {/* 测试连接诊断结果卡片 */}
-          {testResult && (
-            <div
-              className={cn(
-                'rounded-xl border p-4 space-y-2.5 text-sm',
-                testResult.success
-                  ? 'border-emerald-500/30 bg-emerald-500/5'
-                  : 'border-destructive/40 bg-destructive/5'
-              )}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  {testResult.success ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
-                  ) : (
-                    <XCircle className="h-4 w-4 text-destructive shrink-0" />
-                  )}
-                  <span className="font-medium">
-                    {testResult.success ? '测试投递成功' : '测试投递失败'}
-                  </span>
-                  <Badge variant="outline" className="text-xs font-normal">
-                    {currentChannelMeta.label}
-                  </Badge>
-                  <Badge
-                    variant={testResult.success ? 'outline' : 'destructive'}
-                    className="font-mono text-xs tabular-nums"
-                  >
-                    {testResult.statusCode ? `HTTP ${testResult.statusCode}` : '未收到 HTTP 响应'}
-                  </Badge>
-                  {testResult.durationMs !== null && (
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      耗时 {testResult.durationMs}ms
-                    </span>
-                  )}
-                </div>
-
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6 shrink-0"
-                  onClick={() => setTestResult(null)}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-
-              {testResult.error && (
-                <p className="text-xs text-destructive">{testResult.error}</p>
-              )}
-
-              {testResult.deliveryId && (
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span>Delivery ID:</span>
-                  <code className="font-mono text-foreground">{testResult.deliveryId}</code>
-                  <CopyButton
-                    value={testResult.deliveryId}
-                    size="icon"
-                    className="h-5 w-5"
-                    iconSize="h-3 w-3"
-                  />
-                </div>
-              )}
-
-              {testResult.responseSnippet && (
-                <div className="space-y-1">
-                  <div className="text-xs text-muted-foreground">目标响应片段：</div>
-                  <pre className="p-2.5 rounded-md bg-background border border-border/60 font-mono text-xs whitespace-pre-wrap break-all max-h-36 overflow-auto">
-                    {testResult.responseSnippet}
-                  </pre>
-                </div>
-              )}
-            </div>
-          )}
+          <WebhookTestResultCard
+            testResult={testResult}
+            channelLabel={currentChannelMeta.label}
+            onClose={() => setTestResult(null)}
+          />
 
           {/* 区块 5：仅标准通用渠道展示可折叠的协议与验签参考文档 */}
-          {channel === 'generic' && (
-            <div className="bg-card border border-border rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setDocsOpen((v) => !v)}
-                className="w-full px-4 py-3.5 sm:px-5 flex items-center justify-between text-left hover:bg-muted/30 transition-colors"
-              >
-                <div className="flex items-center gap-2.5">
-                  <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-                  <div>
-                    <div className="text-sm font-semibold">请求协议与验签接入参考</div>
-                    <div className="text-xs text-muted-foreground">
-                      查看标准请求头、Payload 结构与 Node.js 防重放验签示例代码
-                    </div>
-                  </div>
-                </div>
-                {docsOpen ? (
-                  <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
-                ) : (
-                  <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
-                )}
-              </button>
-
-              {docsOpen && (
-                <div className="border-t border-border px-4 py-4 sm:px-5 space-y-4 text-xs">
-                  <div className="space-y-2">
-                    <div className="font-semibold text-sm">标准请求头</div>
-                    <div className="rounded-lg border border-border/70 divide-y divide-border/60 overflow-hidden">
-                      {[
-                        ['X-Webhook-Event', '事件名（如 topic.created，测试为 webhook.test）'],
-                        ['X-Webhook-Delivery', '单次事件唯一 UUID v4，重试保持不变，用于幂等去重'],
-                        ['X-Webhook-Attempt', '投递序号（首次为 1，每次重试递增）'],
-                        ['X-Webhook-Timestamp', '本次发包的 Unix 秒级时间戳，用于防重放时间窗校验'],
-                        ['X-Webhook-Signature', '配置密钥时附带：sha256=HMAC_SHA256(secret, "${timestamp}.${rawBody}")'],
-                      ].map(([header, desc]) => (
-                        <div
-                          key={header}
-                          className="px-3 py-2 flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-4"
-                        >
-                          <code className="font-mono font-medium text-foreground sm:w-44 shrink-0">
-                            {header}
-                          </code>
-                          <span className="text-muted-foreground">{desc}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm">请求体（JSON Payload）示例</span>
-                      <CopyButton
-                        value={SAMPLE_PAYLOAD_JSON}
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-xs"
-                      >
-                        {({ copied }) => (copied ? '已复制' : '复制示例')}
-                      </CopyButton>
-                    </div>
-                    <pre className="p-3 rounded-lg bg-muted/40 border border-border/60 font-mono text-[11px] overflow-x-auto leading-relaxed">
-                      {SAMPLE_PAYLOAD_JSON}
-                    </pre>
-                  </div>
-
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm flex items-center gap-1.5">
-                        <Code2 className="h-3.5 w-3.5" />
-                        Node.js 验签与防重放示例
-                      </span>
-                      <CopyButton
-                        value={VERIFY_SAMPLE_CODE}
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 px-2 text-xs"
-                      >
-                        {({ copied }) => (copied ? '已复制' : '复制代码')}
-                      </CopyButton>
-                    </div>
-                    <pre className="p-3 rounded-lg bg-muted/40 border border-border/60 font-mono text-[11px] overflow-x-auto leading-relaxed">
-                      {VERIFY_SAMPLE_CODE}
-                    </pre>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          {channel === 'generic' && <WebhookProtocolDocs />}
         </TabsContent>
 
         <TabsContent value="logs" className="mt-4">

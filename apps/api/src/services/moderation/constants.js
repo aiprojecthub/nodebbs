@@ -1,6 +1,7 @@
 /**
  * 内容审核平台底座常量、配置归一化与声明式快照协议工具
  */
+import { truncateText } from '../../utils/normalization.js';
 
 export const MODERATION_MODES = {
   OFF: 'off',
@@ -78,13 +79,6 @@ export const DEFAULT_REJECT_REASONS = [
     defaultReason: '',
   },
 ];
-
-export function truncateText(value, maxLength) {
-  if (value == null) return '';
-  const text = String(value).trim();
-  if (text.length <= maxLength) return text;
-  return `${text.slice(0, maxLength)}…`;
-}
 
 /**
  * 将历史布尔值或字符串模式统一归一化为 'off' | 'risk_only' | 'manual'

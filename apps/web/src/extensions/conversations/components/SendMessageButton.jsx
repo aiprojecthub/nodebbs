@@ -13,6 +13,7 @@ import { conversationApi, blockedUsersApi } from '@/lib/api';
 import { isExtensionEnabled } from '@/extensions';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermission } from '@/hooks/usePermission';
+import { useConversations } from '@/extensions/conversations/contexts/ConversationsContext';
 
 const MAX_MESSAGE_LENGTH = 2000;
 
@@ -30,6 +31,7 @@ export default function SendMessageButton({
   const router = useRouter();
   const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
   const { hasPermission } = usePermission();
+  const { enabled: conversationsEnabled } = useConversations();
   const hasBypass = hasPermission('conversation.bypass_privacy');
   const canInitiate = hasBypass || hasPermission('conversation.initiate');
   const [isOpen, setIsOpen] = useState(false);
@@ -77,8 +79,12 @@ export default function SendMessageButton({
     return null;
   }
 
-  // 若无穿透权限，按对方与自己的隐私设置及拉黑关系隐藏按钮
+  // 若无穿透权限，按全站开关、对方与自己的隐私设置及拉黑关系隐藏按钮
   if (!hasBypass) {
+    if (conversationsEnabled === false) {
+      return null;
+    }
+
     if (
       recipientMessagePermission &&
       recipientMessagePermission !== 'everyone' &&

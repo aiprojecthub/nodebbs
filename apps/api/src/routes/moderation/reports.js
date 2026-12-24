@@ -12,17 +12,8 @@
  *   POST /report-cases/:id/resolve   - 案件结案（支持组合处置 + 三方通知闭环）
  *   POST /report-cases/:id/reopen    - 重开已结案件
  */
-
-function sendServiceError(reply, err, fallbackMessage = '操作失败') {
-  const statusCode =
-    Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
-      ? err.statusCode
-      : 500;
-  const message = statusCode >= 500 ? fallbackMessage : err?.message || fallbackMessage;
-  const payload = { error: message };
-  if (statusCode < 500 && err?.code) payload.code = err.code;
-  return reply.code(statusCode).send(payload);
-}
+import { MAX_BAN_DURATION_MINUTES } from '../../services/user/index.js';
+import { sendServiceError } from '../../utils/http-helpers.js';
 
 export default async function reportRoutes(fastify) {
   // ============= 用户侧举报接口 =============
@@ -60,7 +51,7 @@ export default async function reportRoutes(fastify) {
           required: ['reportType', 'targetId'],
           properties: {
             reportType: { type: 'string', minLength: 1, maxLength: 50 },
-            targetId: { type: 'number' },
+            targetId: { type: 'integer', minimum: 1 },
             reasonCategory: { type: 'string', maxLength: 50 },
             reason: { type: 'string', maxLength: 500 },
           },
@@ -83,10 +74,10 @@ export default async function reportRoutes(fastify) {
           caseId: result.reportCase.id,
         };
       } catch (err) {
-        if (!err?.statusCode || err.statusCode >= 500) {
-          fastify.log.error(err, '[举报] 提交举报失败');
-        }
-        return sendServiceError(reply, err, '提交举报失败');
+        return sendServiceError(reply, err, '提交举报失败', {
+          log: fastify.log,
+          logMessage: '[举报] 提交举报失败',
+        });
       }
     }
   );
@@ -108,8 +99,10 @@ export default async function reportRoutes(fastify) {
       try {
         return await fastify.reports.getStat(request);
       } catch (err) {
-        fastify.log.error(err, '[举报] 获取统计失败');
-        return sendServiceError(reply, err, '获取举报统计失败');
+        return sendServiceError(reply, err, '获取举报统计失败', {
+          log: fastify.log,
+          logMessage: '[举报] 获取统计失败',
+        });
       }
     }
   );
@@ -129,11 +122,11 @@ export default async function reportRoutes(fastify) {
             reportType: { type: 'string' },
             status: { type: 'string', enum: ['pending', 'resolved', 'dismissed', 'all'] },
             reasonCategory: { type: 'string' },
-            targetUserId: { type: 'number' },
+            targetUserId: { type: 'integer', minimum: 1 },
             search: { type: 'string' },
             sort: { type: 'string', enum: ['priority', 'latest', 'count'] },
-            page: { type: 'number', default: 1, minimum: 1 },
-            limit: { type: 'number', default: 20, minimum: 1, maximum: 100 },
+            page: { type: 'integer', default: 1, minimum: 1 },
+            limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
           },
         },
       },
@@ -142,8 +135,10 @@ export default async function reportRoutes(fastify) {
       try {
         return await fastify.reports.listCases(request, request.query);
       } catch (err) {
-        fastify.log.error(err, '[举报] 获取案件列表失败');
-        return sendServiceError(reply, err, '获取举报案件列表失败');
+        return sendServiceError(reply, err, '获取举报案件列表失败', {
+          log: fastify.log,
+          logMessage: '[举报] 获取案件列表失败',
+        });
       }
     }
   );
@@ -161,7 +156,7 @@ export default async function reportRoutes(fastify) {
           type: 'object',
           required: ['id'],
           properties: {
-            id: { type: 'number' },
+            id: { type: 'integer', minimum: 1 },
           },
         },
       },
@@ -170,10 +165,10 @@ export default async function reportRoutes(fastify) {
       try {
         return await fastify.reports.getCaseDetail(request, request.params.id);
       } catch (err) {
-        if (!err?.statusCode || err.statusCode >= 500) {
-          fastify.log.error(err, '[举报] 获取案件详情失败');
-        }
-        return sendServiceError(reply, err, '获取案件详情失败');
+        return sendServiceError(reply, err, '获取案件详情失败', {
+          log: fastify.log,
+          logMessage: '[举报] 获取案件详情失败',
+        });
       }
     }
   );
@@ -191,7 +186,7 @@ export default async function reportRoutes(fastify) {
           type: 'object',
           required: ['id'],
           properties: {
-            id: { type: 'number' },
+            id: { type: 'integer', minimum: 1 },
           },
         },
         body: {
@@ -201,7 +196,11 @@ export default async function reportRoutes(fastify) {
             verdict: { type: 'string', enum: ['resolve', 'dismiss'] },
             targetAction: { type: ['string', 'null'] },
             userAction: { type: ['string', 'null'], enum: ['warn_user', 'ban_user', null] },
-            banDuration: { type: ['number', 'null'] },
+            banDuration: {
+              type: ['integer', 'null'],
+              minimum: 1,
+              maximum: MAX_BAN_DURATION_MINUTES,
+            },
             note: { type: 'string', maxLength: 500 },
           },
         },
@@ -211,10 +210,10 @@ export default async function reportRoutes(fastify) {
       try {
         return await fastify.reports.resolveCase(request, request.params.id, request.body);
       } catch (err) {
-        if (!err?.statusCode || err.statusCode >= 500) {
-          fastify.log.error(err, '[举报] 结案处理失败');
-        }
-        return sendServiceError(reply, err, '处理举报案件失败');
+        return sendServiceError(reply, err, '处理举报案件失败', {
+          log: fastify.log,
+          logMessage: '[举报] 结案处理失败',
+        });
       }
     }
   );
@@ -232,7 +231,7 @@ export default async function reportRoutes(fastify) {
           type: 'object',
           required: ['id'],
           properties: {
-            id: { type: 'number' },
+            id: { type: 'integer', minimum: 1 },
           },
         },
         body: {
@@ -247,10 +246,10 @@ export default async function reportRoutes(fastify) {
       try {
         return await fastify.reports.reopenCase(request, request.params.id, request.body || {});
       } catch (err) {
-        if (!err?.statusCode || err.statusCode >= 500) {
-          fastify.log.error(err, '[举报] 重开案件失败');
-        }
-        return sendServiceError(reply, err, '重开案件失败');
+        return sendServiceError(reply, err, '重开案件失败', {
+          log: fastify.log,
+          logMessage: '[举报] 重开案件失败',
+        });
       }
     }
   );

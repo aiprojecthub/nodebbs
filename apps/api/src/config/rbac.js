@@ -441,6 +441,7 @@ export const SYSTEM_PERMISSIONS = [
   {
     slug: 'report.create',
     name: '提交举报',
+    description: '允许用户举报违规内容或用户（支持配置频率限制、账号注册天数与生效时间段条件）',
     module: 'report',
     action: 'create',
     isSystem: true,

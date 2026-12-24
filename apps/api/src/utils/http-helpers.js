@@ -120,3 +120,52 @@ export function isOriginAllowed(origin, allowedOrigins) {
     return pattern === origin;
   });
 }
+
+/**
+ * 构造带 HTTP 状态码与业务错误码的标准化服务异常
+ * @param {number} statusCode
+ * @param {string} message
+ * @param {string|null} [code]
+ * @param {object|null} [extra]
+ * @returns {Error}
+ */
+export function createServiceError(statusCode, message, code = null, extra = null) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  if (code) err.code = code;
+  if (extra && typeof extra === 'object') Object.assign(err, extra);
+  return err;
+}
+
+/**
+ * 统一服务层错误响应器：
+ * - 4xx 透传业务可读 message 与可选 code
+ * - 5xx 或无有效 statusCode 的非预期异常一律脱敏为 fallbackMessage 并记录错误日志
+ * @param {object} reply - Fastify reply
+ * @param {any} err
+ * @param {string} [fallbackMessage='操作失败']
+ * @param {{ log?: object, logMessage?: string }} [options]
+ */
+export function sendServiceError(
+  reply,
+  err,
+  fallbackMessage = '操作失败',
+  { log = null, logMessage = null } = {}
+) {
+  const statusCode =
+    Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+      ? err.statusCode
+      : 500;
+
+  if (statusCode >= 500) {
+    const logger = log || reply.log;
+    logger?.error?.(err, logMessage || fallbackMessage);
+  }
+
+  const message = statusCode >= 500 ? fallbackMessage : err?.message || fallbackMessage;
+  const payload = { error: message };
+  if (statusCode < 500 && err?.code) {
+    payload.code = err.code;
+  }
+  return reply.code(statusCode).send(payload);
+}

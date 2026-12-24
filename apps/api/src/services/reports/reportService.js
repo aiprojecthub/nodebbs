@@ -1,31 +1,38 @@
-import { and, count, desc, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+/**
+ * 平台级举报治理服务（装饰为 fastify.reports）
+ *
+ * 负责适配器注册表、权限/元数据、举报提交建案归并、事务原子结案与组合处置、重开案件、三方通知及举报人硬删除清理；
+ * 列表、统计与详情读路径委托至 reportQueryService.js。
+ */
+import { and, desc, eq, gt, ne, sql } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { reportCases, reports, users } from '../../db/schema.js';
 import {
-  applyUserBanDb,
+  applyUserBanGuardedInTx,
   checkCanManageUser,
   finalizeUserBanEffects,
+  formatBanDurationLabel,
   getManageUserError,
-  isUserEffectivelyBanned,
+  hasActiveAdminRole,
+  hasOtherActiveAdmin,
+  validateBanDuration,
 } from '../user/index.js';
+import { createServiceError } from '../../utils/http-helpers.js';
 import { EVENTS } from '../../constants/events.js';
 import { OPLOG_ACTIONS } from '../../constants/oplog.js';
 import {
-  BAN_DURATION_OPTIONS,
   DEFAULT_CONTENT_REASONS,
   DISMISS_COOLDOWN_HOURS,
   REPORT_SEVERITY,
   computeCasePriority,
   pickHigherSeverity,
 } from './constants.js';
-
-function createServiceError(statusCode, message, code) {
-  const err = new Error(message);
-  err.statusCode = statusCode;
-  if (code) err.code = code;
-  return err;
-}
+import {
+  getCaseDetail as queryCaseDetail,
+  getPendingCount as queryPendingCount,
+  getStat as queryStat,
+  listCases as queryListCases,
+} from './reportQueryService.js';
 
 function getReportNotificationMessage(label, verdict) {
   const typeText = label || '内容';
@@ -38,27 +45,6 @@ function getReportNotificationMessage(label, verdict) {
   return '您的举报已被处理';
 }
 
-function formatBanDurationLabel(durationMinutes) {
-  if (!durationMinutes || durationMinutes <= 0) return '永久封禁';
-  const matched = BAN_DURATION_OPTIONS.find((item) => item.value === durationMinutes);
-  if (matched) return matched.label;
-  if (durationMinutes % 1440 === 0) {
-    return `封禁 ${durationMinutes / 1440} 天`;
-  }
-  if (durationMinutes % 60 === 0) {
-    return `封禁 ${durationMinutes / 60} 小时`;
-  }
-  return `封禁 ${durationMinutes} 分钟`;
-}
-
-/**
- * 平台级举报治理服务（装饰为 fastify.reports）
- *
- * - 统一管理目标适配器注册表（底座 user + 业务模块 + 可选扩展）
- * - 案件聚合（report_cases）+ 举报明细（reports）+ 底座双层取证快照
- * - 事务原子结案、组合联动处置（内容级动作 + 通用用户级处罚）与 RBAC 权限校验
- * - 完整三方通知闭环（批量通知举报人 + 实质处罚匿名通知被举报人 + 待办计数）
- */
 export class ReportService {
   constructor(fastify) {
     this.fastify = fastify;
@@ -66,7 +52,7 @@ export class ReportService {
     this.targets = new Map();
   }
 
-  // ============ 适配器注册表 ============
+  // ============ 适配器注册表、元数据汇总与权限可见性 ============
 
   registerTarget(type, handler) {
     if (!type || typeof type !== 'string') {
@@ -114,9 +100,6 @@ export class ReportService {
     return Array.from(this.targets.values());
   }
 
-  /**
-   * 汇总所有已注册目标的原因分类字典（去重，供后台筛选与展示）
-   */
   getAllReasonCategories() {
     const map = new Map();
     for (const reason of DEFAULT_CONTENT_REASONS) {
@@ -140,9 +123,14 @@ export class ReportService {
     return Array.from(map.values());
   }
 
-  /**
-   * 用户端举报弹窗元数据（零硬编码）
-   */
+  resolveReasonSeverity(reportType, reasonCategory) {
+    const target = this.getTarget(reportType);
+    const matched =
+      target?.reasons?.find((r) => r.key === reasonCategory) ||
+      DEFAULT_CONTENT_REASONS.find((r) => r.key === reasonCategory);
+    return matched?.severity || REPORT_SEVERITY.LOW;
+  }
+
   getPublicMeta() {
     const targets = {};
     for (const target of this.targets.values()) {
@@ -165,9 +153,6 @@ export class ReportService {
     };
   }
 
-  /**
-   * 计算当前请求用户有权查看的举报目标类型集合（无适配器声明 viewPermission 时快路径直接返回）
-   */
   async getVisibleTargetTypes(request) {
     const allTargets = this.listTargets();
     if (!allTargets.some((t) => t.viewPermission)) {
@@ -200,9 +185,49 @@ export class ReportService {
       const ctx = await adapter.getPermissionContext(caseRow);
       return ctx && typeof ctx === 'object' ? ctx : {};
     } catch (err) {
-      this.fastify.log.warn(err, `[举报] 解析目标权限上下文失败 (${caseRow.reportType}#${caseRow.targetId})`);
+      this.fastify.log.warn(
+        err,
+        `[举报] 解析目标权限上下文失败 (${caseRow.reportType}#${caseRow.targetId})`
+      );
       return {};
     }
+  }
+
+  /**
+   * 校验自身举报案件操作权限：
+   * - 默认禁止处理/驳回针对自己的举报案件；
+   * - 仅在站点不存在其他有效管理员时，允许唯一管理员执行「驳回」兜底，防止单管理员站点恶意举报成为不可关闭死锁。
+   */
+  async assertNotSelfCaseOrSoleAdminDismiss(request, targetUserId, verdict = null) {
+    if (!targetUserId || targetUserId !== request.user.id) {
+      return;
+    }
+    if (
+      verdict === 'dismiss' &&
+      (await hasActiveAdminRole(request.user.id)) &&
+      !(await hasOtherActiveAdmin(request.user.id))
+    ) {
+      return;
+    }
+    throw createServiceError(403, '不能处理或驳回针对自己的举报案件', 'SELF_MODERATION_FORBIDDEN');
+  }
+
+  // ============ 读路径（委托 reportQueryService）============
+
+  getPendingCount() {
+    return queryPendingCount();
+  }
+
+  getStat(request) {
+    return queryStat(this, request);
+  }
+
+  listCases(request, filters) {
+    return queryListCases(this, request, filters);
+  }
+
+  getCaseDetail(request, caseId) {
+    return queryCaseDetail(this, request, caseId);
   }
 
   // ============ 提交举报（建案 / 归并）============
@@ -277,6 +302,27 @@ export class ReportService {
       );
     }
 
+    // 预检同目标活跃案件，阻止被举报人将反向举报归并到以自己为被举报人的案件中
+    const [existingPendingPreview] = await db
+      .select({ id: reportCases.id, targetUserId: reportCases.targetUserId })
+      .from(reportCases)
+      .where(
+        and(
+          eq(reportCases.reportType, reportType),
+          eq(reportCases.targetId, targetId),
+          eq(reportCases.status, 'pending')
+        )
+      )
+      .limit(1);
+
+    if (existingPendingPreview?.targetUserId && existingPendingPreview.targetUserId === reporterId) {
+      throw createServiceError(
+        409,
+        '该目标已有涉及您的待处理举报案件，暂无法发起反向举报，请等待管理员核实处理',
+        'COUNTER_REPORT_CONFLICT'
+      );
+    }
+
     // 1. 先采集可选的举报人视角取证快照（如站内信上下文），供目标快照直接复用避免双查
     let evidenceSnapshot = null;
     if (typeof target.captureEvidenceSnapshot === 'function') {
@@ -289,18 +335,6 @@ export class ReportService {
 
     // 2. 若当前尚无活跃案件，提前采集公共目标快照
     let preCapturedTargetSnapshot = null;
-    const [existingPendingPreview] = await db
-      .select({ id: reportCases.id })
-      .from(reportCases)
-      .where(
-        and(
-          eq(reportCases.reportType, reportType),
-          eq(reportCases.targetId, targetId),
-          eq(reportCases.status, 'pending')
-        )
-      )
-      .limit(1);
-
     if (!existingPendingPreview && typeof target.captureTargetSnapshot === 'function') {
       try {
         preCapturedTargetSnapshot = await target.captureTargetSnapshot(targetId, {
@@ -333,6 +367,14 @@ export class ReportService {
             .limit(1);
 
           if (activeCase) {
+            if (activeCase.targetUserId && activeCase.targetUserId === reporterId) {
+              throw createServiceError(
+                409,
+                '该目标已有涉及您的待处理举报案件，暂无法发起反向举报，请等待管理员核实处理',
+                'COUNTER_REPORT_CONFLICT'
+              );
+            }
+
             const [dup] = await tx
               .select({ id: reports.id })
               .from(reports)
@@ -457,478 +499,6 @@ export class ReportService {
     return result;
   }
 
-  // ============ 统计与概览 ============
-
-  async getPendingCount() {
-    const [{ total }] = await db
-      .select({ total: count() })
-      .from(reportCases)
-      .where(eq(reportCases.status, 'pending'));
-    return Number(total) || 0;
-  }
-
-  async getStat(request) {
-    const visibleTypes = await this.getVisibleTargetTypes(request);
-    if (visibleTypes.length === 0) {
-      return {
-        pendingTotal: 0,
-        byType: {},
-        byStatus: { pending: 0, resolved: 0, dismissed: 0 },
-        types: [],
-        reasonCategories: this.getAllReasonCategories(),
-      };
-    }
-
-    const [typeRows, statusRows] = await Promise.all([
-      db
-        .select({
-          reportType: reportCases.reportType,
-          total: count(),
-        })
-        .from(reportCases)
-        .where(
-          and(
-            eq(reportCases.status, 'pending'),
-            inArray(reportCases.reportType, visibleTypes)
-          )
-        )
-        .groupBy(reportCases.reportType),
-      db
-        .select({
-          status: reportCases.status,
-          total: count(),
-        })
-        .from(reportCases)
-        .where(inArray(reportCases.reportType, visibleTypes))
-        .groupBy(reportCases.status),
-    ]);
-
-    const byType = {};
-    let pendingTotal = 0;
-    for (const row of typeRows) {
-      const n = Number(row.total) || 0;
-      byType[row.reportType] = n;
-      pendingTotal += n;
-    }
-
-    const byStatus = { pending: 0, resolved: 0, dismissed: 0 };
-    for (const row of statusRows) {
-      byStatus[row.status] = Number(row.total) || 0;
-    }
-
-    const types = visibleTypes.map((type) => {
-      const target = this.getTarget(type);
-      return {
-        type,
-        label: target?.label || type,
-        badgeVariant: target?.badgeVariant || 'secondary',
-        pendingCount: byType[type] || 0,
-      };
-    });
-
-    return {
-      pendingTotal,
-      byType,
-      byStatus,
-      types,
-      reasonCategories: this.getAllReasonCategories(),
-    };
-  }
-
-  // ============ 案件列表（批量状态解析，零 N+1）============
-
-  async listCases(
-    request,
-    {
-      reportType = 'all',
-      status = 'pending',
-      reasonCategory = 'all',
-      targetUserId = null,
-      search = '',
-      sort = 'priority',
-      page = 1,
-      limit = 20,
-    } = {}
-  ) {
-    const visibleTypes = await this.getVisibleTargetTypes(request);
-    if (visibleTypes.length === 0) {
-      return { items: [], page, limit, total: 0 };
-    }
-
-    if (reportType !== 'all' && !visibleTypes.includes(reportType)) {
-      return { items: [], page, limit, total: 0 };
-    }
-
-    const offset = (page - 1) * limit;
-    const conditions = [inArray(reportCases.reportType, visibleTypes)];
-
-    if (reportType !== 'all') {
-      conditions.push(eq(reportCases.reportType, reportType));
-    }
-    if (status !== 'all') {
-      conditions.push(eq(reportCases.status, status));
-    }
-    if (reasonCategory && reasonCategory !== 'all') {
-      conditions.push(sql`${reportCases.reasonSummary} ? ${reasonCategory}`);
-    }
-    if (targetUserId) {
-      conditions.push(eq(reportCases.targetUserId, Number(targetUserId)));
-    }
-
-    const trimmedSearch = typeof search === 'string' ? search.trim() : '';
-    if (trimmedSearch) {
-      const pattern = `%${trimmedSearch}%`;
-      conditions.push(
-        or(
-          sql`COALESCE(${reportCases.targetSnapshot}::text, '') ILIKE ${pattern}`,
-          sql`COALESCE(${reportCases.resolverNote}, '') ILIKE ${pattern}`,
-          sql`EXISTS (
-            SELECT 1 FROM reports r
-            LEFT JOIN users ru ON ru.id = r.reporter_id
-            WHERE r.case_id = ${reportCases.id}
-              AND (r.reason ILIKE ${pattern} OR ru.username ILIKE ${pattern} OR COALESCE(ru.name, '') ILIKE ${pattern})
-          )`,
-          sql`EXISTS (
-            SELECT 1 FROM users tu
-            WHERE tu.id = ${reportCases.targetUserId}
-              AND (tu.username ILIKE ${pattern} OR COALESCE(tu.name, '') ILIKE ${pattern})
-          )`
-        )
-      );
-    }
-
-    const targetUsers = alias(users, 'targetUsers');
-    const resolverUsers = alias(users, 'resolverUsers');
-
-    const orderClauses =
-      sort === 'latest'
-        ? [desc(reportCases.latestReportedAt), desc(reportCases.id)]
-        : sort === 'count'
-          ? [desc(reportCases.reportCount), desc(reportCases.latestReportedAt)]
-          : [desc(reportCases.priority), desc(reportCases.latestReportedAt), desc(reportCases.id)];
-
-    const [rows, [{ total }]] = await Promise.all([
-      db
-        .select({
-          id: reportCases.id,
-          reportType: reportCases.reportType,
-          targetId: reportCases.targetId,
-          targetUserId: reportCases.targetUserId,
-          status: reportCases.status,
-          reportCount: reportCases.reportCount,
-          priority: reportCases.priority,
-          maxSeverity: reportCases.maxSeverity,
-          reasonSummary: reportCases.reasonSummary,
-          targetSnapshot: reportCases.targetSnapshot,
-          latestReportedAt: reportCases.latestReportedAt,
-          resolvedBy: reportCases.resolvedBy,
-          resolvedAt: reportCases.resolvedAt,
-          resolutionActions: reportCases.resolutionActions,
-          resolverNote: reportCases.resolverNote,
-          reopenedCount: reportCases.reopenedCount,
-          createdAt: reportCases.createdAt,
-          targetUsername: targetUsers.username,
-          targetName: targetUsers.name,
-          targetAvatar: targetUsers.avatar,
-          targetIsBanned: targetUsers.isBanned,
-          targetBannedUntil: targetUsers.bannedUntil,
-          resolverUsername: resolverUsers.username,
-          resolverName: resolverUsers.name,
-        })
-        .from(reportCases)
-        .leftJoin(targetUsers, eq(reportCases.targetUserId, targetUsers.id))
-        .leftJoin(resolverUsers, eq(reportCases.resolvedBy, resolverUsers.id))
-        .where(and(...conditions))
-        .orderBy(...orderClauses)
-        .limit(limit)
-        .offset(offset),
-      db
-        .select({ total: count() })
-        .from(reportCases)
-        .where(and(...conditions)),
-    ]);
-
-    // 1. 按 reportType 分组批量查询目标当前存活状态（每种类型至多 1 条 SQL）
-    const idsByType = new Map();
-    for (const row of rows) {
-      if (!idsByType.has(row.reportType)) {
-        idsByType.set(row.reportType, new Set());
-      }
-      idsByType.get(row.reportType).add(row.targetId);
-    }
-
-    const liveStatusByType = new Map();
-    await Promise.all(
-      Array.from(idsByType.entries()).map(async ([type, idSet]) => {
-        const adapter = this.getTarget(type);
-        if (typeof adapter?.batchGetLiveStatus !== 'function') return;
-        try {
-          const map = await adapter.batchGetLiveStatus(Array.from(idSet));
-          liveStatusByType.set(type, map);
-        } catch (err) {
-          this.fastify.log.error(err, `[举报] 批量获取 ${type} 存活状态失败`);
-        }
-      })
-    );
-
-    // 2. 批量统计被举报用户的历史总案件数与已核实违规数（累犯画像）
-    const uniqueTargetUserIds = [
-      ...new Set(rows.map((r) => r.targetUserId).filter((id) => id != null)),
-    ];
-    const targetUserHistoryMap = new Map();
-    if (uniqueTargetUserIds.length > 0) {
-      const historyRows = await db
-        .select({
-          targetUserId: reportCases.targetUserId,
-          totalCases: count(),
-          resolvedCases: sql`COUNT(*) FILTER (WHERE ${reportCases.status} = 'resolved')`,
-        })
-        .from(reportCases)
-        .where(inArray(reportCases.targetUserId, uniqueTargetUserIds))
-        .groupBy(reportCases.targetUserId);
-
-      for (const hr of historyRows) {
-        targetUserHistoryMap.set(hr.targetUserId, {
-          totalCases: Number(hr.totalCases) || 0,
-          resolvedCases: Number(hr.resolvedCases) || 0,
-        });
-      }
-    }
-
-    const items = rows.map((row) => {
-      const adapter = this.getTarget(row.reportType);
-      const liveStatus = liveStatusByType.get(row.reportType)?.get(row.targetId) || null;
-      const history = row.targetUserId ? targetUserHistoryMap.get(row.targetUserId) : null;
-      const targetUser = row.targetUserId
-        ? {
-            id: row.targetUserId,
-            username: row.targetUsername,
-            name: row.targetName,
-            avatar: row.targetAvatar,
-            isBanned: isUserEffectivelyBanned({
-              isBanned: row.targetIsBanned,
-              bannedUntil: row.targetBannedUntil,
-            }),
-            totalCases: history?.totalCases || 0,
-            resolvedCases: history?.resolvedCases || 0,
-          }
-        : null;
-
-      return {
-        id: row.id,
-        reportType: row.reportType,
-        reportTypeLabel: adapter?.label || row.reportType,
-        badgeVariant: adapter?.badgeVariant || 'secondary',
-        targetId: row.targetId,
-        targetUserId: row.targetUserId,
-        targetUser,
-        status: row.status,
-        reportCount: row.reportCount,
-        priority: row.priority,
-        maxSeverity: row.maxSeverity,
-        reasonSummary: row.reasonSummary || {},
-        targetSnapshot: row.targetSnapshot || null,
-        liveStatus,
-        latestReportedAt: row.latestReportedAt,
-        createdAt: row.createdAt,
-        resolvedBy: row.resolvedBy,
-        resolvedAt: row.resolvedAt,
-        resolverUsername: row.resolverUsername,
-        resolverName: row.resolverName,
-        resolutionActions: row.resolutionActions || [],
-        resolverNote: row.resolverNote,
-        reopenedCount: row.reopenedCount || 0,
-      };
-    });
-
-    return {
-      items,
-      page,
-      limit,
-      total: Number(total) || 0,
-    };
-  }
-
-  // ============ 案件详情 + 权限化处置清单 ============
-
-  async getAvailableActionsForCase(request, caseRow, targetUserRow) {
-    const adapter = this.getTarget(caseRow.reportType);
-    const permContext = await this.resolvePermissionContext(adapter, caseRow);
-    const targetActions = [];
-
-    if (adapter && Array.isArray(adapter.actions)) {
-      for (const action of adapter.actions) {
-        const perm = action.permission || 'dashboard.reports';
-        const allowed = await this.fastify.permission.can(request, perm, permContext);
-        if (!allowed) continue;
-        targetActions.push({
-          key: action.key,
-          label: action.label,
-          description: action.description || '',
-          variant: action.variant || 'default',
-        });
-      }
-    }
-
-    const userActions = [];
-    if (caseRow.targetUserId && targetUserRow && !targetUserRow.isDeleted) {
-      userActions.push({
-        key: 'warn_user',
-        label: '发送违规警告',
-        description: '向被举报用户发送匿名违规警告通知（不泄露举报人）',
-        variant: 'outline',
-      });
-
-      const canBanPerm = await this.fastify.permission.can(request, 'dashboard.users');
-      if (canBanPerm && !isUserEffectivelyBanned(targetUserRow)) {
-        const manageCheck = await checkCanManageUser(request.user.id, targetUserRow);
-        if (manageCheck.allowed) {
-          userActions.push({
-            key: 'ban_user',
-            label: '封禁该用户',
-            description: '对被举报用户执行临时或永久封禁',
-            variant: 'destructive',
-            supportsDuration: true,
-            durationOptions: BAN_DURATION_OPTIONS,
-          });
-        }
-      }
-    }
-
-    return { targetActions, userActions };
-  }
-
-  async getCaseDetail(request, caseId) {
-    const resolverUsers = alias(users, 'resolverUsers');
-
-    const [caseRow] = await db
-      .select({
-        id: reportCases.id,
-        reportType: reportCases.reportType,
-        targetId: reportCases.targetId,
-        targetUserId: reportCases.targetUserId,
-        status: reportCases.status,
-        reportCount: reportCases.reportCount,
-        priority: reportCases.priority,
-        maxSeverity: reportCases.maxSeverity,
-        reasonSummary: reportCases.reasonSummary,
-        targetSnapshot: reportCases.targetSnapshot,
-        latestReportedAt: reportCases.latestReportedAt,
-        resolvedBy: reportCases.resolvedBy,
-        resolvedAt: reportCases.resolvedAt,
-        resolutionActions: reportCases.resolutionActions,
-        resolverNote: reportCases.resolverNote,
-        reopenedCount: reportCases.reopenedCount,
-        createdAt: reportCases.createdAt,
-        resolverUsername: resolverUsers.username,
-        resolverName: resolverUsers.name,
-      })
-      .from(reportCases)
-      .leftJoin(resolverUsers, eq(reportCases.resolvedBy, resolverUsers.id))
-      .where(eq(reportCases.id, caseId))
-      .limit(1);
-
-    if (!caseRow) {
-      throw createServiceError(404, '举报案件不存在');
-    }
-
-    await this.assertCanViewTargetType(request, caseRow.reportType);
-
-    const adapter = this.getTarget(caseRow.reportType);
-
-    const [reportRows, liveStatusMap, targetUserRow, targetUserHistory] = await Promise.all([
-      db
-        .select({
-          id: reports.id,
-          caseId: reports.caseId,
-          reporterId: reports.reporterId,
-          reporterUsername: users.username,
-          reporterName: users.name,
-          reporterAvatar: users.avatar,
-          reasonCategory: reports.reasonCategory,
-          reason: reports.reason,
-          evidenceSnapshot: reports.evidenceSnapshot,
-          createdAt: reports.createdAt,
-        })
-        .from(reports)
-        .innerJoin(users, eq(reports.reporterId, users.id))
-        .where(eq(reports.caseId, caseId))
-        .orderBy(desc(reports.createdAt)),
-      typeof adapter?.batchGetLiveStatus === 'function'
-        ? adapter.batchGetLiveStatus([caseRow.targetId]).catch(() => new Map())
-        : Promise.resolve(new Map()),
-      caseRow.targetUserId
-        ? db
-            .select({
-              id: users.id,
-              username: users.username,
-              name: users.name,
-              avatar: users.avatar,
-              role: users.role,
-              isDeleted: users.isDeleted,
-              isBanned: users.isBanned,
-              bannedUntil: users.bannedUntil,
-              bannedReason: users.bannedReason,
-            })
-            .from(users)
-            .where(eq(users.id, caseRow.targetUserId))
-            .limit(1)
-            .then((r) => r[0] || null)
-        : Promise.resolve(null),
-      caseRow.targetUserId
-        ? db
-            .select({
-              totalCases: count(),
-              resolvedCases: sql`COUNT(*) FILTER (WHERE ${reportCases.status} = 'resolved')`,
-              dismissedCases: sql`COUNT(*) FILTER (WHERE ${reportCases.status} = 'dismissed')`,
-              pendingCases: sql`COUNT(*) FILTER (WHERE ${reportCases.status} = 'pending')`,
-            })
-            .from(reportCases)
-            .where(eq(reportCases.targetUserId, caseRow.targetUserId))
-            .then((r) => r[0] || null)
-        : Promise.resolve(null),
-    ]);
-
-    const availableActions = await this.getAvailableActionsForCase(
-      request,
-      caseRow,
-      targetUserRow
-    );
-
-    const reasonLabelMap = new Map();
-    for (const r of this.getAllReasonCategories()) {
-      reasonLabelMap.set(r.key, r.label);
-    }
-
-    return {
-      ...caseRow,
-      reportTypeLabel: adapter?.label || caseRow.reportType,
-      badgeVariant: adapter?.badgeVariant || 'secondary',
-      liveStatus: liveStatusMap.get(caseRow.targetId) || null,
-      targetUser: targetUserRow
-        ? {
-            id: targetUserRow.id,
-            username: targetUserRow.username,
-            name: targetUserRow.name,
-            avatar: targetUserRow.avatar,
-            isDeleted: Boolean(targetUserRow.isDeleted),
-            isBanned: isUserEffectivelyBanned(targetUserRow),
-            bannedUntil: targetUserRow.bannedUntil,
-            bannedReason: targetUserRow.bannedReason,
-            totalCases: Number(targetUserHistory?.totalCases) || 0,
-            resolvedCases: Number(targetUserHistory?.resolvedCases) || 0,
-            dismissedCases: Number(targetUserHistory?.dismissedCases) || 0,
-            pendingCases: Number(targetUserHistory?.pendingCases) || 0,
-          }
-        : null,
-      reports: reportRows.map((item) => ({
-        ...item,
-        reasonCategoryLabel: reasonLabelMap.get(item.reasonCategory) || item.reasonCategory,
-      })),
-      availableActions,
-    };
-  }
-
   // ============ 结案与组合处置（事务原子执行）============
 
   async resolveCase(
@@ -952,6 +522,8 @@ export class ReportService {
 
     await this.assertCanViewTargetType(request, casePreview.reportType);
 
+    await this.assertNotSelfCaseOrSoleAdminDismiss(request, casePreview.targetUserId, verdict);
+
     if (casePreview.status !== 'pending') {
       throw createServiceError(400, '该举报案件已结案，如需修改请先重新打开');
     }
@@ -972,6 +544,7 @@ export class ReportService {
     }
 
     let targetUserRow = null;
+    let validatedBanDuration = null;
     if (verdict === 'resolve' && userAction) {
       if (!['warn_user', 'ban_user'].includes(userAction)) {
         throw createServiceError(400, `不支持的用户处罚动作: ${userAction}`);
@@ -989,12 +562,20 @@ export class ReportService {
       }
       targetUserRow = u;
 
+      if (userAction === 'warn_user') {
+        const manageCheck = await checkCanManageUser(request.user.id, targetUserRow);
+        if (!manageCheck.allowed) {
+          throw createServiceError(403, getManageUserError('warn', manageCheck.code));
+        }
+      }
+
       if (userAction === 'ban_user') {
         await this.fastify.permission.check(request, 'dashboard.users');
         const manageCheck = await checkCanManageUser(request.user.id, targetUserRow);
         if (!manageCheck.allowed) {
           throw createServiceError(403, getManageUserError('ban', manageCheck.code));
         }
+        validatedBanDuration = validateBanDuration(banDuration);
       }
     }
 
@@ -1017,6 +598,7 @@ export class ReportService {
       if (!locked) {
         throw createServiceError(404, '举报案件不存在');
       }
+      await this.assertNotSelfCaseOrSoleAdminDismiss(request, locked.targetUserId, verdict);
       if (locked.status !== 'pending') {
         throw createServiceError(400, '该举报案件已被其他管理员处理');
       }
@@ -1035,15 +617,17 @@ export class ReportService {
           afterCommitHooks.push(actionResult.afterCommit);
         }
 
+        const wasSkipped = Boolean(actionResult?.skipped);
         executedActions.push({
           scope: 'target',
           key: targetActionDef.key,
           label: targetActionDef.label,
           summary: actionResult?.summary || targetActionDef.label,
+          ...(wasSkipped ? { skipped: true } : {}),
           executedAt: now.toISOString(),
         });
 
-        if (targetActionDef.notifiesTargetUser) {
+        if (!wasSkipped && targetActionDef.notifiesTargetUser) {
           targetUserNotices.push(
             actionResult?.targetUserMessage ||
               targetActionDef.targetUserMessage ||
@@ -1066,11 +650,12 @@ export class ReportService {
       if (verdict === 'resolve' && userAction === 'ban_user' && targetUserRow) {
         // 对外封禁说明严格与内部审计备注（resolverNote）隔离，防止泄露内部信息
         const publicBanReason = '因违规内容或行为经核实违反社区规范，账号已被封禁';
-        const banResult = await applyUserBanDb(tx, {
+        const banResult = await applyUserBanGuardedInTx(tx, {
           userId: targetUserRow.id,
           moderatorId: request.user.id,
-          duration: banDuration,
+          duration: validatedBanDuration,
           publicReason: publicBanReason,
+          now,
         });
         banCommitInfo = {
           ...banResult,
@@ -1100,14 +685,33 @@ export class ReportService {
         });
       }
 
+      // 重开后再次结案时保留历史处置记录与审计备注，避免抹除先前审计轨迹
+      const isReopened = (locked.reopenedCount || 0) > 0;
+      const prevActions = Array.isArray(locked.resolutionActions) ? locked.resolutionActions : [];
+      const mergedResolutionActions =
+        isReopened && prevActions.length > 0
+          ? [...prevActions, ...executedActions]
+          : executedActions;
+
+      let mergedResolverNote = locked.resolverNote || null;
+      if (trimmedNote) {
+        if (isReopened && locked.resolverNote) {
+          mergedResolverNote = `${locked.resolverNote}\n[第 ${(locked.reopenedCount || 0) + 1} 次结案] ${trimmedNote}`;
+        } else {
+          mergedResolverNote = trimmedNote;
+        }
+      } else if (!isReopened) {
+        mergedResolverNote = null;
+      }
+
       const [updated] = await tx
         .update(reportCases)
         .set({
           status: nextStatus,
           resolvedBy: request.user.id,
           resolvedAt: now,
-          resolutionActions: executedActions,
-          resolverNote: trimmedNote || null,
+          resolutionActions: mergedResolutionActions,
+          resolverNote: mergedResolverNote,
         })
         .where(and(eq(reportCases.id, caseId), eq(reportCases.status, 'pending')))
         .returning();
@@ -1225,7 +829,7 @@ export class ReportService {
           message: targetUserNotices.join('；'),
           metadata: {
             reportType: lockedCase.reportType,
-            actions: executedActions.map((a) => a.label),
+            actions: executedActions.filter((a) => !a.skipped).map((a) => a.label),
           },
         });
       } catch (err) {
@@ -1268,6 +872,10 @@ export class ReportService {
     }
 
     await this.assertCanViewTargetType(request, caseRow.reportType);
+
+    if (caseRow.targetUserId && caseRow.targetUserId === request.user.id) {
+      throw createServiceError(403, '不能重开针对自己的举报案件', 'SELF_MODERATION_FORBIDDEN');
+    }
 
     if (caseRow.status === 'pending') {
       throw createServiceError(400, '该案件当前处于待处理状态，无需重开');
@@ -1330,5 +938,99 @@ export class ReportService {
       message: '案件已重新打开',
       reportCase: updatedCase,
     };
+  }
+
+  // ============ 举报人硬删除后的案件聚合指标重算 ============
+
+  /**
+   * 采集某举报人关联的全部案件 ID（供 userLifecycle.beforeDelete 调用，纯读无副作用）
+   * @param {number} reporterId
+   * @returns {Promise<number[]>}
+   */
+  async findCaseIdsByReporter(reporterId) {
+    const rows = await db
+      .select({ caseId: reports.caseId })
+      .from(reports)
+      .where(eq(reports.reporterId, reporterId));
+    return [...new Set(rows.map((r) => r.caseId))];
+  }
+
+  /**
+   * 举报人被硬删除且 reports 明细已级联删除后，重算受影响案件的计数/摘要/严重度/优先级，
+   * 并将已无任何剩余举报明细的 pending 案件自动驳回关闭。
+   * @param {number[]} caseIds
+   */
+  async recalculateCasesAfterReporterDelete(caseIds) {
+    if (!Array.isArray(caseIds) || caseIds.length === 0) return;
+
+    const now = new Date();
+    for (const caseId of caseIds) {
+      await db.transaction(async (tx) => {
+        const [lockedCase] = await tx
+          .select()
+          .from(reportCases)
+          .where(eq(reportCases.id, caseId))
+          .for('update')
+          .limit(1);
+
+        if (!lockedCase) return;
+
+        const remainingReports = await tx
+          .select({
+            reasonCategory: reports.reasonCategory,
+            createdAt: reports.createdAt,
+          })
+          .from(reports)
+          .where(eq(reports.caseId, caseId));
+
+        if (remainingReports.length === 0) {
+          const patch = {
+            reportCount: 0,
+            reasonSummary: {},
+            maxSeverity: REPORT_SEVERITY.LOW,
+            priority: 0,
+          };
+          if (lockedCase.status === 'pending') {
+            patch.status = 'dismissed';
+            patch.resolvedAt = now;
+            patch.resolverNote = [
+              lockedCase.resolverNote,
+              '[系统自动关闭] 举报人账号已彻底删除，案件已无有效举报明细',
+            ]
+              .filter(Boolean)
+              .join('\n');
+          }
+          await tx.update(reportCases).set(patch).where(eq(reportCases.id, caseId));
+          return;
+        }
+
+        const reasonSummary = {};
+        let maxSeverity = REPORT_SEVERITY.LOW;
+        let latestReportedAt = remainingReports[0].createdAt || lockedCase.latestReportedAt;
+
+        for (const r of remainingReports) {
+          const cat = r.reasonCategory || 'other';
+          reasonSummary[cat] = (reasonSummary[cat] || 0) + 1;
+          const sev = this.resolveReasonSeverity(lockedCase.reportType, cat);
+          maxSeverity = pickHigherSeverity(maxSeverity, sev);
+          if (r.createdAt && new Date(r.createdAt) > new Date(latestReportedAt)) {
+            latestReportedAt = r.createdAt;
+          }
+        }
+
+        const nextPriority = computeCasePriority(maxSeverity, remainingReports.length);
+
+        await tx
+          .update(reportCases)
+          .set({
+            reportCount: remainingReports.length,
+            reasonSummary,
+            maxSeverity,
+            priority: nextPriority,
+            latestReportedAt,
+          })
+          .where(eq(reportCases.id, caseId));
+      });
+    }
   }
 }

@@ -1,11 +1,11 @@
 import { eq, inArray } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { createFieldAdapter } from '../../services/moderation/adapters.js';
+import { truncateText } from '../../utils/normalization.js';
 import {
   MAX_SNAPSHOT_CONTENT_LENGTH,
   MAX_SNAPSHOT_EXCERPT_LENGTH,
   normalizeSnapshot,
-  truncateText,
 } from '../../services/moderation/constants.js';
 import { postRewards } from './schema.js';
 

@@ -1,6 +1,20 @@
 import crypto from 'node:crypto';
+import { isEncryptedSecret } from './secretCrypto.js';
 
 export const DEFAULT_WEBHOOK_CHANNEL = 'generic';
+
+/**
+ * 规范化 URL 用于前后一致性比对（防止修改推送目标地址时复用原地址密钥导致密钥外泄）
+ */
+export function normalizeUrlForCompare(raw) {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).href;
+  } catch {
+    return trimmed;
+  }
+}
 
 /**
  * 生成通用 Webhook 的防重放 HMAC-SHA256 签名（`sha256=<hex>`）
@@ -86,6 +100,35 @@ function escapeHtml(text) {
     .replace(/"/g, '&quot;');
 }
 
+function escapeMarkdownText(text, { singleLine = false } = {}) {
+  let str = String(text ?? '');
+  if (singleLine) {
+    str = str.replace(/[\r\n]+/g, ' ');
+  }
+  return str
+    .replace(/\\/g, '\\\\')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/([[\]()!*_`~#])/g, '\\$1');
+}
+
+function sanitizeMarkdownUrl(url) {
+  return String(url ?? '')
+    .trim()
+    .replace(/[\r\n\s()<>]/g, (ch) => encodeURIComponent(ch));
+}
+
+function validateTelegramBotToken(token) {
+  const trimmed = typeof token === 'string' ? token.trim() : '';
+  if (!trimmed) {
+    return '请先填写 Bot Token（必填）';
+  }
+  if (/[/?#\s\\]/.test(trimmed)) {
+    return 'Telegram Bot Token 格式无效，不能包含 /、?、#、\\ 或空白字符';
+  }
+  return null;
+}
+
 function formatIsoTime(iso) {
   try {
     const d = iso ? new Date(iso) : new Date();
@@ -98,12 +141,25 @@ function formatIsoTime(iso) {
 
 function renderMarkdownBody(msg, { includeTitle = false } = {}) {
   const lines = [];
-  if (includeTitle) lines.push(`### ${msg.title}`);
-  if (msg.summary) lines.push(msg.summary);
-  if (msg.fields.length > 0) {
-    lines.push(msg.fields.map((f) => `- **${f.label}**：${f.value}`).join('\n'));
+  if (includeTitle) {
+    lines.push(`### ${escapeMarkdownText(msg.title, { singleLine: true })}`);
   }
-  if (msg.url) lines.push(`[查看详情](${msg.url})`);
+  if (msg.summary) {
+    lines.push(escapeMarkdownText(msg.summary));
+  }
+  if (msg.fields.length > 0) {
+    lines.push(
+      msg.fields
+        .map(
+          (f) =>
+            `- **${escapeMarkdownText(f.label, { singleLine: true })}**：${escapeMarkdownText(f.value, { singleLine: true })}`
+        )
+        .join('\n')
+    );
+  }
+  if (msg.url) {
+    lines.push(`[查看详情](${sanitizeMarkdownUrl(msg.url)})`);
+  }
   return lines.join('\n\n');
 }
 
@@ -452,7 +508,15 @@ const CHANNEL_ADAPTER_LIST = [
         maxLength: 128,
       },
     ],
+    validateSecret(secret) {
+      return validateTelegramBotToken(secret);
+    },
     buildRequest({ url, secret, channelConfig, msg }) {
+      const tokenErr = validateTelegramBotToken(secret);
+      if (tokenErr) {
+        throw new Error(tokenErr);
+      }
+      const cleanToken = secret.trim();
       const cleanBase = url.trim().replace(/\/+$/, '');
       const htmlLines = [`<b>${escapeHtml(msg.title)}</b>`];
       if (msg.summary) htmlLines.push(escapeHtml(msg.summary));
@@ -464,7 +528,7 @@ const CHANNEL_ADAPTER_LIST = [
       if (msg.url) htmlLines.push(`<a href="${escapeHtml(msg.url)}">查看详情</a>`);
 
       return {
-        targetUrl: `${cleanBase}/bot${secret}/sendMessage`,
+        targetUrl: `${cleanBase}/bot${cleanToken}/sendMessage`,
         headers: BASE_JSON_HEADERS,
         bodyString: JSON.stringify({
           chat_id: String(channelConfig?.chatId || '').trim(),
@@ -582,6 +646,13 @@ const CHANNEL_ADAPTER_LIST = [
           ...(msg.url ? { click: msg.url } : {}),
         }),
       };
+    },
+    // 脱敏 ntfy capability URL 中的主题路径，防止私有主题名泄露至投递日志与审计日志
+    maskPathname(pathname) {
+      const segs = pathname.split('/').filter(Boolean);
+      if (segs.length === 0) return pathname;
+      segs[segs.length - 1] = '***';
+      return `/${segs.join('/')}`;
     },
   },
   {
@@ -714,7 +785,14 @@ export const CHANNEL_ADAPTERS = Object.fromEntries(
 
 /** 纯 JSON 渠道元数据（供前端渲染，不含服务端函数） */
 export const WEBHOOK_CHANNELS = CHANNEL_ADAPTER_LIST.map(
-  ({ buildRequest: _b, inspectResponse: _i, validateUrl: _v, maskPathname: _m, ...meta }) => meta
+  ({
+    buildRequest: _b,
+    inspectResponse: _i,
+    validateUrl: _v,
+    validateSecret: _vs,
+    maskPathname: _m,
+    ...meta
+  }) => meta
 );
 
 export function isValidWebhookChannel(channelId) {
@@ -786,6 +864,18 @@ export function validateChannelInputs({
 
   if (requireActiveFields && adapter.secretMode === 'required' && !secret) {
     return { valid: false, error: `请先填写 ${adapter.secretLabel}` };
+  }
+
+  // 对明文密钥执行渠道专属格式校验（跳过静态加密密文，由 webhookConfig 在加密前单独校验明文）
+  if (
+    secret &&
+    typeof adapter.validateSecret === 'function' &&
+    !isEncryptedSecret(secret)
+  ) {
+    const secretErr = adapter.validateSecret(secret);
+    if (secretErr) {
+      return { valid: false, error: secretErr };
+    }
   }
 
   return {
@@ -873,6 +963,8 @@ export function maskChannelUrlForLog(urlString, channelId = null) {
         .replace(/(\/open-apis\/bot\/v2\/hook\/)[^/]+/i, '$1***');
       if (parsed.hostname.toLowerCase() === 'api.day.app') {
         pathname = CHANNEL_ADAPTERS.bark.maskPathname(pathname);
+      } else if (parsed.hostname.toLowerCase() === 'ntfy.sh') {
+        pathname = CHANNEL_ADAPTERS.ntfy.maskPathname(pathname);
       }
     }
 

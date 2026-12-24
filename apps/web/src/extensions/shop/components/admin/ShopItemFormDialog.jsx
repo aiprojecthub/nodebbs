@@ -614,7 +614,7 @@ export function ShopItemFormDialog({
                     <Label htmlFor="shopItemMetadata" className="text-xs">扩展元数据 JSON（选填）</Label>
                     <JsonFormatActions
                       value={formData.metadata}
-                      onChange={(next) => setFormData((prev) => ({ ...prev, metadata: next }))}
+                      onFormat={(next) => setFormData((prev) => ({ ...prev, metadata: next }))}
                     />
                   </div>
                   <Textarea

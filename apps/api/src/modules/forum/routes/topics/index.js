@@ -18,7 +18,7 @@ import { createPaginator } from '#core/utils/pagination.js';
 import { userEnricher } from '#core/services/user/index.js';
 import { shouldHideUserInfo } from '#core/utils/visibility.js';
 import { EVENTS } from '#core/constants/events.js';
-import { getHighestPostNumberBase } from '../../utils/postHelpers.js';
+import { getHighestPostNumberBase, getPostHref } from '../../utils/postHelpers.js';
 import { bindPollsToTopic } from '../../services/pollService.js';
 import { bindLotteriesToTopic, refundPendingLotteriesByTopicIds } from '../../services/lotteryService.js';
 import { bindAttachmentsToTopic, deleteAttachmentsByTopicIds } from '../../services/attachmentService.js';
@@ -40,6 +40,12 @@ import {
   incrementTopicTagCountsInTx,
   publishApprovedTopicEffects,
 } from '../../services/publishEffects.js';
+import {
+  cancelTopicAndChildPostsModeration,
+  decrementTopicTagCountsIfApprovedInTx,
+  softDeleteTopicInTx,
+  syncTopicModerationScope,
+} from '../../services/forumMutationHelpers.js';
 
 // markdown 图片：![alt](url) 或 ![alt](url "title")
 // 已知限制（摘要场景可接受）：
@@ -1299,22 +1305,26 @@ export default async function topicRoutes(fastify, options) {
         .limit(1);
 
       // 复用标签同步辅助函数（normal edit 与 stage edit 共用，避免 stage 编辑丢弃标签变更）
-      const syncTopicTagsIfProvided = async (shouldIncrementCount) => {
+      const syncTopicTagsIfProvided = async (
+        executor,
+        shouldIncrementCount,
+        priorApprovalStatus = previousStatus
+      ) => {
         if (tagNames === undefined) return;
         const canUseTags = await fastify.permission.can(request, 'tag.read');
         if (!canUseTags) return;
 
-        const currentTags = await db
+        const currentTags = await executor
           .select({ tagId: topicTags.tagId })
           .from(topicTags)
           .where(eq(topicTags.topicId, id));
         const currentTagIds = currentTags.map((t) => t.tagId);
 
         if (currentTagIds.length > 0) {
-          await db.delete(topicTags).where(eq(topicTags.topicId, id));
-          if (previousStatus === 'approved') {
+          await executor.delete(topicTags).where(eq(topicTags.topicId, id));
+          if (priorApprovalStatus === 'approved') {
             for (const tagId of currentTagIds) {
-              await db
+              await executor
                 .update(tags)
                 .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
                 .where(eq(tags.id, tagId));
@@ -1328,7 +1338,7 @@ export default async function topicRoutes(fastify, options) {
           const boundTagIds = new Set();
           for (const tagName of uniqueTagNames) {
             const tagSlug = generateSlug(tagName, { maxLength: 50 });
-            let [tag] = await db
+            let [tag] = await executor
               .select()
               .from(tags)
               .where(or(eq(tags.slug, tagSlug), eq(tags.name, tagName)))
@@ -1336,7 +1346,7 @@ export default async function topicRoutes(fastify, options) {
 
             if (!tag) {
               if (!canCreateTags) continue;
-              [tag] = await db
+              [tag] = await executor
                 .insert(tags)
                 .values({
                   name: tagName,
@@ -1350,13 +1360,13 @@ export default async function topicRoutes(fastify, options) {
                 ...(shouldIncrementCount && { topicCount: sql`${tags.topicCount} + 1` }),
               };
               if (Object.keys(patch).length > 0) {
-                await db.update(tags).set(patch).where(eq(tags.id, tag.id));
+                await executor.update(tags).set(patch).where(eq(tags.id, tag.id));
               }
             }
 
             if (!boundTagIds.has(tag.id)) {
               boundTagIds.add(tag.id);
-              await db.insert(topicTags).values({
+              await executor.insert(topicTags).values({
                 topicId: id,
                 tagId: tag.id,
               }).onConflictDoNothing();
@@ -1411,7 +1421,19 @@ export default async function topicRoutes(fastify, options) {
               .returning();
             if (patched) latestTopic = patched;
           }
-          await syncTopicTagsIfProvided(true);
+          await syncTopicTagsIfProvided(db, true, previousStatus);
+
+          // 若本次修订同时变更了分类，批量同步下属待审回复的 scopeKey
+          if (
+            request.body.categoryId !== undefined &&
+            request.body.categoryId !== topic.categoryId
+          ) {
+            await syncTopicModerationScope(fastify, {
+              topicId: id,
+              categoryId: effectiveCategoryId,
+              includeTopic: false,
+            });
+          }
 
           await fastify.moderation.stageChange({
             targetType: 'topic',
@@ -1471,12 +1493,16 @@ export default async function topicRoutes(fastify, options) {
           };
         }
 
-        // 未过审（rejected / pending）话题重提
-        if (evalResult.decision === 'review' && (previousStatus === 'rejected' || previousStatus === 'pending')) {
+        // 未过审（pending / rejected）话题重提：
+        // - 已进入 pending 人工队列的话题，作者修改后一律维持 pending 并刷新待审快照（防止改词绕过人工复核）
+        // - 被拒（rejected）话题重提：仍需审核则转 pending，审核已关闭或获免审则直接放行避免卡死
+        if (
+          previousStatus === 'pending' ||
+          (previousStatus === 'rejected' && evalResult.decision === 'review')
+        ) {
           updates.approvalStatus = 'pending';
           nextApprovalStatus = 'pending';
-        } else if (evalResult.decision === 'approve' && previousStatus === 'rejected') {
-          // 审核已关闭或用户获免审：被拒话题修改后直接放行，避免永久卡死在 rejected
+        } else if (previousStatus === 'rejected' && evalResult.decision === 'approve') {
           updates.approvalStatus = 'approved';
           nextApprovalStatus = 'approved';
         }
@@ -1487,78 +1513,169 @@ export default async function topicRoutes(fastify, options) {
         updates.slug = generateSlug(request.body.title, { suffix: topic.id, maxLength: 100 });
       }
 
-      // 更新话题
-      const [updatedTopic] = await db
-        .update(topics)
-        .set(updates)
-        .where(eq(topics.id, id))
-        .returning();
-
-      // 如果提供了内容，更新首贴（话题内容）
-      let finalFirstPostContent = null;
-      if (content !== undefined) {
-        const [firstPost] = await db
+      // 事务行锁保护审核状态跃迁（pending/rejected）与计数同步，防并发审批/重提双计或覆盖
+      const txResult = await db.transaction(async (tx) => {
+        const [lockedTopic] = await tx
           .select()
-          .from(posts)
-          .where(and(eq(posts.topicId, id), eq(posts.postNumber, 1)))
+          .from(topics)
+          .where(eq(topics.id, id))
+          .for('update')
           .limit(1);
 
-        if (firstPost) {
-          const afterPolls = await bindPollsToTopic(id, content, topic.userId);
-          const afterLotteries = await bindLotteriesToTopic(id, afterPolls, topic.userId);
-          const cleanContent = await bindAttachmentsToTopic(id, afterLotteries, topic.userId);
-          finalFirstPostContent = cleanContent;
+        if (!lockedTopic || (lockedTopic.isDeleted && !hasDashboardAccess)) {
+          return { notFound: true };
+        }
 
-          await recordPostRevision({
-            postId: firstPost.id,
-            topicId: id,
-            editorId: request.user.id,
-            previousTitle: topic.title,
-            newTitle: request.body.title || topic.title,
-            previousContent: firstPost.content,
-            newContent: cleanContent,
-            reason: editReason || null,
-          }).catch((revErr) => fastify.log.error(revErr, '记录话题编辑历史失败'));
+        if (nextApprovalStatus && lockedTopic.approvalStatus !== previousStatus) {
+          return { conflict: true };
+        }
 
-          const postUpdates = {
-            content: cleanContent,
-            rawContent: cleanContent,
-            editedAt: new Date(),
-            editCount: sql`${posts.editCount} + 1`,
-            ...(nextApprovalStatus ? { approvalStatus: nextApprovalStatus } : {}),
-          };
+        const updateWhere =
+          nextApprovalStatus === 'approved'
+            ? and(eq(topics.id, id), eq(topics.approvalStatus, 'rejected'))
+            : eq(topics.id, id);
 
-          await db
+        const [updatedTopic] = await tx
+          .update(topics)
+          .set(updates)
+          .where(updateWhere)
+          .returning();
+
+        if (!updatedTopic) {
+          return { conflict: true };
+        }
+
+        let finalFirstPostContent = null;
+        let firstPostBeforeEdit = null;
+        let firstPostId = null;
+
+        if (content !== undefined) {
+          const [firstPost] = await tx
+            .select()
+            .from(posts)
+            .where(and(eq(posts.topicId, id), eq(posts.postNumber, 1)))
+            .limit(1);
+
+          if (firstPost) {
+            firstPostId = firstPost.id;
+            firstPostBeforeEdit = firstPost.content;
+
+            const afterPolls = await bindPollsToTopic(id, content, lockedTopic.userId, tx);
+            const afterLotteries = await bindLotteriesToTopic(id, afterPolls, lockedTopic.userId, tx);
+            const cleanContent = await bindAttachmentsToTopic(id, afterLotteries, lockedTopic.userId, tx);
+            finalFirstPostContent = cleanContent;
+
+            const postUpdates = {
+              content: cleanContent,
+              rawContent: cleanContent,
+              editedAt: new Date(),
+              editCount: sql`${posts.editCount} + 1`,
+              ...(nextApprovalStatus ? { approvalStatus: nextApprovalStatus } : {}),
+            };
+
+            await tx
+              .update(posts)
+              .set(postUpdates)
+              .where(eq(posts.id, firstPost.id));
+          }
+        } else if (nextApprovalStatus) {
+          // 仅修改标题重提/放行时，同步更新首帖审核状态，避免首帖滞留在 rejected
+          await tx
             .update(posts)
-            .set(postUpdates)
-            .where(eq(posts.id, firstPost.id));
+            .set({ approvalStatus: nextApprovalStatus })
+            .where(and(eq(posts.topicId, id), eq(posts.postNumber, 1)));
         }
-      } else if (nextApprovalStatus) {
-        // 仅修改标题重提/放行时，同步更新首帖审核状态，避免首帖滞留在 rejected
-        await db
-          .update(posts)
-          .set({ approvalStatus: nextApprovalStatus })
-          .where(and(eq(posts.topicId, id), eq(posts.postNumber, 1)));
+
+        // 同步标签（按最终审核状态决定是否计入公开 topicCount）
+        const finalApproved = (nextApprovalStatus || lockedTopic.approvalStatus) === 'approved';
+        await syncTopicTagsIfProvided(tx, finalApproved, lockedTopic.approvalStatus);
+
+        // 若被拒话题直接放行（未改动标签时需补增原有标签计数），同一事务内完成防双增
+        if (nextApprovalStatus === 'approved' && tagNames === undefined) {
+          await incrementTopicTagCountsInTx(tx, id);
+        }
+
+        return {
+          updatedTopic,
+          finalFirstPostContent,
+          firstPostBeforeEdit,
+          firstPostId,
+          didTransitionToApproved: nextApprovalStatus === 'approved',
+        };
+      });
+
+      if (txResult.notFound) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+      if (txResult.conflict) {
+        return reply.code(409).send({ error: '话题审核状态已变更，请刷新后重试' });
       }
 
-      // 管理者直接编辑话题时，自动取消冲突的待审暂存修订，避免陈旧草稿覆盖管理者修改
+      const {
+        updatedTopic,
+        finalFirstPostContent,
+        firstPostBeforeEdit,
+        firstPostId,
+        didTransitionToApproved,
+      } = txResult;
+
+      if (content !== undefined && firstPostId) {
+        await recordPostRevision({
+          postId: firstPostId,
+          topicId: id,
+          editorId: request.user.id,
+          previousTitle: topic.title,
+          newTitle: request.body.title || topic.title,
+          previousContent: firstPostBeforeEdit,
+          newContent: finalFirstPostContent,
+          reason: editReason || null,
+        }).catch((revErr) => fastify.log.error(revErr, '记录话题编辑历史失败'));
+      }
+
+      // 管理者直接编辑话题时：
+      // - 仅取消冲突的 stage 修订草稿（绝不取消首次待审的 gate 队列项，防止待审话题变成孤儿数据）
+      // - 若该话题自身仍处于 pending（gate 待审），同步刷新队列快照以反映管理者编辑后的最新标题/正文
       if (hasDashboardAccess && hasUgcEdit && fastify.moderation) {
-        await fastify.moderation.cancelPending({
-          targetType: 'topic',
-          targetId: id,
-          reason: '管理员已直接编辑该话题',
-        }).catch((err) => fastify.log.warn(err, '[内容审核] 取消冲突的话题待审项失败'));
+        await fastify.moderation
+          .cancelPending({
+            targetType: 'topic',
+            targetId: id,
+            mode: 'stage',
+            reason: '管理员已直接编辑该话题',
+          })
+          .catch((err) => fastify.log.warn(err, '[内容审核] 取消冲突的话题待审修订失败'));
+
+        if (updatedTopic.approvalStatus === 'pending') {
+          const snapshotPatch = { title: updatedTopic.title };
+          if (finalFirstPostContent !== null) {
+            snapshotPatch.excerpt = finalFirstPostContent;
+            snapshotPatch.content = finalFirstPostContent;
+          }
+          await fastify.moderation
+            .updatePendingItem({
+              targetType: 'topic',
+              targetId: id,
+              scopeKey: `category:${effectiveCategoryId}`,
+              snapshotPatch,
+            })
+            .catch((err) => fastify.log.warn(err, '[内容审核] 刷新待审话题快照失败'));
+        }
       }
 
-      // 同步标签（按最终审核状态决定是否计入公开 topicCount）
-      const finalApproved = (nextApprovalStatus || previousStatus) === 'approved';
-      await syncTopicTagsIfProvided(finalApproved);
+      // 变更分类时（即使无 UGC 编辑），同步更新待审话题及其待审回复的 scopeKey，防止版主分权作用域错位
+      if (
+        request.body.categoryId !== undefined &&
+        request.body.categoryId !== topic.categoryId
+      ) {
+        await syncTopicModerationScope(fastify, {
+          topicId: id,
+          categoryId: effectiveCategoryId,
+          includeTopic: true,
+        });
+      }
 
-      // 若被拒话题直接放行（未改动标签时需补增原有标签计数），触发首次发布副作用
-      if (nextApprovalStatus === 'approved') {
-        if (tagNames === undefined) {
-          await db.transaction((tx) => incrementTopicTagCountsInTx(tx, id));
-        }
+      // 仅当本次事务原子完成 rejected -> approved 跃迁时触发首次发布副作用
+      if (didTransitionToApproved) {
         await publishApprovedTopicEffects(fastify, id);
       }
 
@@ -1651,9 +1768,14 @@ export default async function topicRoutes(fastify, options) {
         return reply.code(403).send({ error: '没有彻底删除的权限' });
       }
 
-      // 查询所有待删除的话题（含 categoryId 与 isDeleted 用于作用域校验与标签计数修正）
+      // 查询所有待删除的话题（含 categoryId / isDeleted / approvalStatus 用于作用域校验与标签计数修正）
       const topicList = await db
-        .select({ id: topics.id, categoryId: topics.categoryId, isDeleted: topics.isDeleted })
+        .select({
+          id: topics.id,
+          categoryId: topics.categoryId,
+          isDeleted: topics.isDeleted,
+          approvalStatus: topics.approvalStatus,
+        })
         .from(topics)
         .where(inArray(topics.id, ids));
 
@@ -1674,33 +1796,34 @@ export default async function topicRoutes(fastify, options) {
       const existingIds = topicList.map((t) => t.id);
       const activeIds = topicList.filter((t) => !t.isDeleted).map((t) => t.id);
 
+      // 在彻底删除清空 posts 表之前预查全部下属回复 ID，避免删后查空遗漏待审回复取消
+      const childPostIds = (
+        await db.select({ id: posts.id }).from(posts).where(inArray(posts.topicId, existingIds))
+      ).map((p) => p.id);
+
       if (permanent) {
         // 先退还待开奖抽奖的冻结积分并清理附件文件
         await refundPendingLotteriesByTopicIds(existingIds, fastify.ledger);
         await deleteAttachmentsByTopicIds(existingIds, fastify.storage);
 
-        // 彻底删除（事务保护）
+        // 彻底删除（事务内行锁复查最新状态，防止并发软删/审核导致标签计数偏差）
         await db.transaction(async (tx) => {
-          // 1. 仅对尚未软删的话题减少标签计数（已软删的话题在软删时已扣减）
-          if (activeIds.length > 0) {
-            const relatedTags = await tx
-              .select({ tagId: topicTags.tagId })
-              .from(topicTags)
-              .where(inArray(topicTags.topicId, activeIds));
+          const lockedTopics = await tx
+            .select({
+              id: topics.id,
+              isDeleted: topics.isDeleted,
+              approvalStatus: topics.approvalStatus,
+            })
+            .from(topics)
+            .where(inArray(topics.id, existingIds))
+            .for('update');
 
-            if (relatedTags.length > 0) {
-              const tagCountMap = {};
-              for (const t of relatedTags) {
-                tagCountMap[t.tagId] = (tagCountMap[t.tagId] || 0) + 1;
-              }
-              for (const [tagId, tagCount] of Object.entries(tagCountMap)) {
-                await tx
-                  .update(tags)
-                  .set({ topicCount: sql`GREATEST(${tags.topicCount} - ${tagCount}, 0)` })
-                  .where(eq(tags.id, Number(tagId)));
-              }
-            }
-          }
+          const approvedActiveIds = lockedTopics
+            .filter((t) => !t.isDeleted && t.approvalStatus === 'approved')
+            .map((t) => t.id);
+
+          // 1. 仅对「尚未软删且已过审」的话题扣减标签计数
+          await decrementTopicTagCountsIfApprovedInTx(tx, approvedActiveIds);
 
           // 2. 删除相关数据
           await tx.delete(topicTags).where(inArray(topicTags.topicId, existingIds));
@@ -1712,47 +1835,29 @@ export default async function topicRoutes(fastify, options) {
           await tx.delete(topics).where(inArray(topics.id, existingIds));
         });
       } else {
-        // 逻辑删除并同步扣减标签计数
+        // 逻辑删除并同步扣减已过审话题的标签计数
         await db.transaction(async (tx) => {
           if (activeIds.length > 0) {
-            await tx
+            const newlyDeleted = await tx
               .update(topics)
               .set({ isDeleted: true })
-              .where(inArray(topics.id, activeIds));
+              .where(and(inArray(topics.id, activeIds), eq(topics.isDeleted, false)))
+              .returning({ id: topics.id, approvalStatus: topics.approvalStatus });
 
-            const relatedTags = await tx
-              .select({ tagId: topicTags.tagId })
-              .from(topicTags)
-              .where(inArray(topicTags.topicId, activeIds));
-
-            const tagCountMap = {};
-            for (const t of relatedTags) {
-              tagCountMap[t.tagId] = (tagCountMap[t.tagId] || 0) + 1;
-            }
-            for (const [tagId, tagCount] of Object.entries(tagCountMap)) {
-              await tx
-                .update(tags)
-                .set({ topicCount: sql`GREATEST(${tags.topicCount} - ${tagCount}, 0)` })
-                .where(eq(tags.id, Number(tagId)));
-            }
+            const newlyDeletedApprovedIds = newlyDeleted
+              .filter((t) => t.approvalStatus === 'approved')
+              .map((t) => t.id);
+            await decrementTopicTagCountsIfApprovedInTx(tx, newlyDeletedApprovedIds);
           }
         });
       }
 
-      if (fastify.moderation && existingIds.length > 0) {
-        const childPostIds = (
-          await db.select({ id: posts.id }).from(posts).where(inArray(posts.topicId, existingIds))
-        ).map((p) => p.id);
-        const cancelReason = permanent ? '话题已批量彻底删除' : '话题已批量删除';
-        await fastify.moderation
-          .cancelPendingBatch({ targetType: 'topic', targetIds: existingIds, reason: cancelReason })
-          .catch(() => {});
-        if (childPostIds.length > 0) {
-          await fastify.moderation
-            .cancelPendingBatch({ targetType: 'post', targetIds: childPostIds, reason: `所属${cancelReason}` })
-            .catch(() => {});
-        }
-      }
+      const cancelReason = permanent ? '话题已批量彻底删除' : '话题已批量删除';
+      await cancelTopicAndChildPostsModeration(fastify, existingIds, {
+        topicReason: cancelReason,
+        postReason: `所属${cancelReason}`,
+        preQueriedChildPostIds: childPostIds,
+      });
 
       return {
         message: permanent ? '话题已批量彻底删除' : '话题已批量删除',
@@ -1804,20 +1909,11 @@ export default async function topicRoutes(fastify, options) {
           .update(topics)
           .set({ isDeleted: false })
           .where(and(eq(topics.id, id), eq(topics.isDeleted, true)))
-          .returning({ id: topics.id });
+          .returning({ id: topics.id, approvalStatus: topics.approvalStatus });
 
-        if (restored.length > 0) {
-          const relatedTags = await tx
-            .select({ tagId: topicTags.tagId })
-            .from(topicTags)
-            .where(eq(topicTags.topicId, id));
-
-          for (const t of relatedTags) {
-            await tx
-              .update(tags)
-              .set({ topicCount: sql`${tags.topicCount} + 1` })
-              .where(eq(tags.id, t.tagId));
-          }
+        // 仅对已过审的话题补回公开标签计数（pending/rejected 话题软删时未扣减，恢复时不递增）
+        if (restored.length > 0 && restored[0].approvalStatus === 'approved') {
+          await incrementTopicTagCountsInTx(tx, id);
         }
       });
 
@@ -1904,18 +2000,19 @@ export default async function topicRoutes(fastify, options) {
         ).map((p) => p.id);
 
         await db.transaction(async (tx) => {
-          if (!topic.isDeleted && topic.approvalStatus === 'approved') {
-            const currentTags = await tx
-              .select({ tagId: topicTags.tagId })
-              .from(topicTags)
-              .where(eq(topicTags.topicId, id));
+          const [lockedTopic] = await tx
+            .select({
+              id: topics.id,
+              isDeleted: topics.isDeleted,
+              approvalStatus: topics.approvalStatus,
+            })
+            .from(topics)
+            .where(eq(topics.id, id))
+            .for('update')
+            .limit(1);
 
-            for (const t of currentTags) {
-              await tx
-                .update(tags)
-                .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
-                .where(eq(tags.id, t.tagId));
-            }
+          if (lockedTopic && !lockedTopic.isDeleted && lockedTopic.approvalStatus === 'approved') {
+            await decrementTopicTagCountsIfApprovedInTx(tx, [id]);
           }
 
           await tx.delete(topicTags).where(eq(topicTags.topicId, id));
@@ -1925,16 +2022,11 @@ export default async function topicRoutes(fastify, options) {
           await tx.delete(topics).where(eq(topics.id, id));
         });
 
-        if (fastify.moderation) {
-          await fastify.moderation
-            .cancelPendingBatch({ targetType: 'topic', targetIds: [id], reason: '话题已彻底删除' })
-            .catch(() => {});
-          if (childPostIds.length > 0) {
-            await fastify.moderation
-              .cancelPendingBatch({ targetType: 'post', targetIds: childPostIds, reason: '所属话题已彻底删除' })
-              .catch(() => {});
-          }
-        }
+        await cancelTopicAndChildPostsModeration(fastify, [id], {
+          topicReason: '话题已彻底删除',
+          postReason: '所属话题已彻底删除',
+          preQueriedChildPostIds: childPostIds,
+        });
 
         return { message: '话题已彻底删除' };
       } else {
@@ -1944,37 +2036,14 @@ export default async function topicRoutes(fastify, options) {
 
         // 逻辑删除（同步扣减已过审话题的标签计数，防重复扣减）
         await db.transaction(async (tx) => {
-          const updated = await tx
-            .update(topics)
-            .set({ isDeleted: true })
-            .where(and(eq(topics.id, id), eq(topics.isDeleted, false)))
-            .returning({ id: topics.id, approvalStatus: topics.approvalStatus });
-
-          if (updated.length > 0 && updated[0].approvalStatus === 'approved') {
-            const currentTags = await tx
-              .select({ tagId: topicTags.tagId })
-              .from(topicTags)
-              .where(eq(topicTags.topicId, id));
-
-            for (const t of currentTags) {
-              await tx
-                .update(tags)
-                .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
-                .where(eq(tags.id, t.tagId));
-            }
-          }
+          await softDeleteTopicInTx(tx, id);
         });
 
-        if (fastify.moderation) {
-          await fastify.moderation
-            .cancelPendingBatch({ targetType: 'topic', targetIds: [id], reason: '话题已删除' })
-            .catch(() => {});
-          if (childPostIds.length > 0) {
-            await fastify.moderation
-              .cancelPendingBatch({ targetType: 'post', targetIds: childPostIds, reason: '所属话题已删除' })
-              .catch(() => {});
-          }
-        }
+        await cancelTopicAndChildPostsModeration(fastify, [id], {
+          topicReason: '话题已删除',
+          postReason: '所属话题已删除',
+          preQueriedChildPostIds: childPostIds,
+        });
 
         return { message: '话题删除成功' };
       }
@@ -2350,33 +2419,75 @@ export default async function topicRoutes(fastify, options) {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(7001, ${highId}::int)`);
 
         const sourceReplies = await tx
-          .select({ id: posts.id, createdAt: posts.createdAt, userId: posts.userId })
+          .select({
+            id: posts.id,
+            createdAt: posts.createdAt,
+            userId: posts.userId,
+            approvalStatus: posts.approvalStatus,
+          })
           .from(posts)
           .where(and(eq(posts.topicId, sourceId), gt(posts.postNumber, 1), eq(posts.isDeleted, false)))
           .orderBy(posts.postNumber);
 
         let nextNumber = await getHighestPostNumberBase(tx, targetTopicId, 1);
+        let movedApprovedCount = 0;
+        const targetScopeKey = `category:${targetTopic.categoryId}`;
+        const pendingReplyIds =
+          fastify.moderation && sourceReplies.length > 0
+            ? await fastify.moderation.getPendingTargetIds({
+                targetType: 'post',
+                targetIds: sourceReplies.map((r) => r.id),
+                tx,
+              })
+            : new Set();
+
         for (const r of sourceReplies) {
           nextNumber += 1;
+          if (r.approvalStatus === 'approved') {
+            movedApprovedCount += 1;
+          }
           await tx
             .update(posts)
             .set({ topicId: targetTopicId, postNumber: nextNumber, replyToPostId: null })
             .where(eq(posts.id, r.id));
+
+          // 仅对确实存在待审记录的回复更新 scopeKey 与 snapshot.href，避免持咨询锁期间 N+1 空查
+          if (pendingReplyIds.has(r.id)) {
+            await fastify.moderation.updatePendingItem({
+              targetType: 'post',
+              targetId: r.id,
+              scopeKey: targetScopeKey,
+              snapshotPatch: {
+                href: getPostHref(targetTopicId, nextNumber),
+                topicId: targetTopicId,
+                postNumber: nextNumber,
+              },
+              tx,
+            });
+          }
         }
 
         if (sourceReplies.length > 0) {
-          // 按目标话题现有最新活动时间对比，避免合并旧帖时导致目标帖 lastPostAt 回退
+          // 仅以已过审回复计入 postCount 与 lastPostAt，避免未审核回复污染目标话题公开统计
           const [latestTargetPost] = await tx
             .select({ createdAt: posts.createdAt, userId: posts.userId })
             .from(posts)
-            .where(and(eq(posts.topicId, targetTopicId), eq(posts.isDeleted, false)))
+            .where(
+              and(
+                eq(posts.topicId, targetTopicId),
+                eq(posts.isDeleted, false),
+                eq(posts.approvalStatus, 'approved')
+              )
+            )
             .orderBy(desc(posts.createdAt), desc(posts.id))
             .limit(1);
 
           await tx
             .update(topics)
             .set({
-              postCount: sql`${topics.postCount} + ${sourceReplies.length}`,
+              ...(movedApprovedCount > 0
+                ? { postCount: sql`${topics.postCount} + ${movedApprovedCount}` }
+                : {}),
               highestPostNumber: nextNumber,
               ...(latestTargetPost
                 ? {

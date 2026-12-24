@@ -6,21 +6,18 @@ import { and, count, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core';
 import db from '../../db/index.js';
 import { moderationItems, users } from '../../db/schema.js';
-import { checkCanManageUser, isUserEffectivelyBanned } from '../user/index.js';
-import { BAN_DURATION_OPTIONS } from '../reports/constants.js';
+import {
+  BAN_DURATION_OPTIONS,
+  checkCanManageUser,
+  isUserEffectivelyBanned,
+} from '../user/index.js';
+import { createServiceError } from '../../utils/http-helpers.js';
 import {
   DEFAULT_REJECT_REASONS,
   MODERATION_ITEM_MODES,
   MODERATION_STATUSES,
   normalizeSnapshot,
 } from './constants.js';
-
-function createServiceError(statusCode, message, code) {
-  const err = new Error(message);
-  err.statusCode = statusCode;
-  if (code) err.code = code;
-  return err;
-}
 
 /**
  * 列表与详情共用的基础列投影（消除重复 JOIN 投影定义）

@@ -75,7 +75,14 @@ export default async function conversationRoutes(fastify) {
       },
     },
     async (request) => {
-      return svc.getUnreadCount(request.user.id);
+      const [unread, config] = await Promise.all([
+        svc.getUnreadCount(request.user.id),
+        svc.getConfig(),
+      ]);
+      return {
+        ...unread,
+        enabled: Boolean(config.enabled),
+      };
     }
   );
 
@@ -167,16 +174,16 @@ export default async function conversationRoutes(fastify) {
     },
     async (request, reply) => {
       const hasBypass = await svc.hasPrivacyBypass?.(request.user.id);
-      if (!hasBypass && fastify.permission?.hasPermission) {
-        const canInitiate = await fastify.permission.hasPermission(
-          request.user.id,
-          'conversation.initiate'
-        );
-        if (!canInitiate) {
-          return reply
-            .code(403)
-            .send({ error: '你当前的角色暂不支持向陌生人发起新站内信' });
-        }
+      const policyCheck = await svc.checkPreSendPolicy({
+        senderId: request.user.id,
+        senderCreatedAt: request.user.createdAt,
+        conversation: null,
+        hasBypass: Boolean(hasBypass),
+      });
+      if (!policyCheck.allowed) {
+        return reply
+          .code(policyCheck.statusCode || 403)
+          .send({ error: policyCheck.reason || '无权发起站内信' });
       }
 
       const keyword = (request.query.q || '').trim();
@@ -239,30 +246,33 @@ export default async function conversationRoutes(fastify) {
         const currentUserId = request.user.id;
         const { recipientId } = request.body;
 
+        if (currentUserId === recipientId) {
+          return reply.code(400).send({ error: '不能给自己发消息' });
+        }
+
         const [targetUser] = await db
           .select({ id: users.id })
           .from(users)
-          .where(eq(users.id, recipientId))
+          .where(and(eq(users.id, recipientId), eq(users.isDeleted, false)))
           .limit(1);
 
         if (!targetUser) {
           return reply.code(404).send({ error: '收件人不存在' });
         }
 
-        // 若双方尚无既有会话，先校验是否拥有发起新站内信权限，避免无权用户批量创建空会话记录
+        // 若双方尚无既有会话，先完整校验站内信总开关、发起权限、拉黑钩子与对方隐私设置，
+        // 避免无权/被拉黑/对方禁信用户批量插入空会话记录或发起恶意会话举报
         let conv = await svc.getDirectConversation(currentUserId, recipientId);
         if (!conv) {
-          const hasBypass = await svc.hasPrivacyBypass?.(currentUserId);
-          if (!hasBypass && fastify.permission?.hasPermission) {
-            const canInitiate = await fastify.permission.hasPermission(
-              currentUserId,
-              'conversation.initiate'
-            );
-            if (!canInitiate) {
-              return reply
-                .code(403)
-                .send({ error: '你当前的角色暂不支持向陌生人发起新站内信' });
-            }
+          const initiateCheck = await svc.checkCanSend({
+            senderId: currentUserId,
+            conversation: null,
+            recipientIds: [recipientId],
+          });
+          if (!initiateCheck.allowed) {
+            return reply
+              .code(initiateCheck.statusCode || 403)
+              .send({ error: initiateCheck.reason || '当前无法向该用户发起站内信' });
           }
 
           conv = await svc.getOrCreateDirectConversation(

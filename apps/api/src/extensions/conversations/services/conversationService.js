@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm';
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
 import {
@@ -25,7 +25,7 @@ export function createConversationError(statusCode, message) {
 }
 
 /**
- * 归一化站内信权限（历史存量 followers 保守映射为 disabled）
+ * 归一化站内信权限（历史存量 followers 映射为 existing_only）
  * @param {unknown} raw
  * @returns {'everyone' | 'existing_only' | 'disabled'}
  */
@@ -33,6 +33,7 @@ export function normalizeConversationPermission(raw) {
   if (typeof raw === 'string' && VALID_PERMISSIONS.has(raw)) {
     return raw;
   }
+  if (raw === 'followers') return 'existing_only';
   if (!raw) return 'everyone';
   return 'disabled';
 }
@@ -128,6 +129,16 @@ export function createConversationService(fastify) {
     return normalizeConversationPermission(legacyUser?.messagePermission);
   }
 
+  async function upsertPreferenceRow(executor, userId, permission) {
+    await executor
+      .insert(userConversationPreferences)
+      .values({ userId, permission })
+      .onConflictDoUpdate({
+        target: userConversationPreferences.userId,
+        set: { permission, updatedAt: new Date() },
+      });
+  }
+
   /**
    * 更新用户站内信隐私偏好（同步回写过渡列 users.messagePermission 保持平滑兼容）
    * @param {number} userId
@@ -139,13 +150,7 @@ export function createConversationService(fastify) {
     }
 
     await db.transaction(async (tx) => {
-      await tx
-        .insert(userConversationPreferences)
-        .values({ userId, permission })
-        .onConflictDoUpdate({
-          target: userConversationPreferences.userId,
-          set: { permission, updatedAt: new Date() },
-        });
+      await upsertPreferenceRow(tx, userId, permission);
 
       await tx
         .update(users)
@@ -157,6 +162,18 @@ export function createConversationService(fastify) {
       await fastify.clearUserCache(userId);
     }
 
+    return { userId, permission };
+  }
+
+  /**
+   * 响应 USER_PREFERENCE_UPDATED 事件，从 users.messagePermission 同步更新 user_conversation_preferences
+   * @param {number} userId
+   * @param {string} dmPolicy
+   */
+  async function syncPreferenceFromUser(userId, dmPolicy) {
+    if (!userId) return null;
+    const permission = normalizeConversationPermission(dmPolicy);
+    await upsertPreferenceRow(db, userId, permission);
     return { userId, permission };
   }
 
@@ -604,7 +621,6 @@ export function createConversationService(fastify) {
 
     const now = new Date();
     const maxConvMsgId = conv.lastMessageId || 0;
-    const prevReadId = participant.lastReadMessageId || 0;
     let candidateId = maxConvMsgId;
 
     // 校验外部传入的 lastReadMessageId：必须属于当前会话且单调不倒退
@@ -627,16 +643,63 @@ export function createConversationService(fastify) {
       }
     }
 
-    const readCursorId = Math.max(prevReadId, candidateId) || null;
+    const { readCursorId, nextUnreadCount } = await db.transaction(async (tx) => {
+      const [lockedParticipant] = await tx
+        .select()
+        .from(conversationParticipants)
+        .where(eq(conversationParticipants.id, participant.id))
+        .for('update')
+        .limit(1);
 
-    await db
-      .update(conversationParticipants)
-      .set({
-        unreadCount: 0,
-        lastReadMessageId: readCursorId,
-        lastReadAt: now,
-      })
-      .where(eq(conversationParticipants.id, participant.id));
+      // 事务内重新读取会话最新 lastMessageId，避免并发新消息到达时误用事务外旧快照清零未读数
+      const [freshConv] = await tx
+        .select({ lastMessageId: conversations.lastMessageId })
+        .from(conversations)
+        .where(eq(conversations.id, conversationId))
+        .limit(1);
+      const latestConvMsgId = freshConv?.lastMessageId || 0;
+
+      const prevReadId = lockedParticipant?.lastReadMessageId || 0;
+      const cursorId = Math.max(prevReadId, candidateId) || null;
+
+      let remainingUnread = 0;
+      if (latestConvMsgId > 0 && (cursorId == null || cursorId < latestConvMsgId)) {
+        const effectiveFloorId = Math.max(
+          cursorId || 0,
+          lockedParticipant?.clearedBeforeMessageId || 0
+        );
+        const [{ count: remaining }] = await tx
+          .select({ count: count() })
+          .from(messages)
+          .where(
+            and(
+              eq(messages.conversationId, conversationId),
+              gt(messages.id, effectiveFloorId),
+              eq(messages.isRecalled, false),
+              or(
+                isNull(messages.senderId),
+                sql`${messages.senderId} <> ${currentUserId}`
+              ),
+              sql`NOT EXISTS (
+                SELECT 1 FROM message_deletions md
+                WHERE md.message_id = ${messages.id} AND md.user_id = ${currentUserId}
+              )`
+            )
+          );
+        remainingUnread = Number(remaining || 0);
+      }
+
+      await tx
+        .update(conversationParticipants)
+        .set({
+          unreadCount: remainingUnread,
+          lastReadMessageId: cursorId,
+          lastReadAt: now,
+        })
+        .where(eq(conversationParticipants.id, participant.id));
+
+      return { readCursorId: cursorId, nextUnreadCount: remainingUnread };
+    });
 
     await invalidateUnreadCache(currentUserId);
 
@@ -651,7 +714,11 @@ export function createConversationService(fastify) {
       });
     }
 
-    return { success: true, lastReadMessageId: readCursorId };
+    return {
+      success: true,
+      lastReadMessageId: readCursorId,
+      unreadCount: nextUnreadCount,
+    };
   }
 
   /**
@@ -792,6 +859,7 @@ export function createConversationService(fastify) {
     runBeforeSendHooks,
     getUserPreference,
     updateUserPreference,
+    syncPreferenceFromUser,
     getDirectConversation,
     getOrCreateDirectConversation,
     getConversationById,

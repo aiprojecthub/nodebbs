@@ -87,6 +87,11 @@ async function eventBusPlugin(fastify, options) {
       fastify.log.debug(`[事件总线] 触发事件: ${event}`);
       emitter.emit(event, ...args);
     },
+    emitAsync: async (event, ...args) => {
+      fastify.log.debug(`[事件总线] 异步等待触发事件: ${event}`);
+      const handlers = emitter.listeners(event);
+      await Promise.all(handlers.map((fn) => fn(...args)));
+    },
     /**
      * @param {string} event
      * @param {Function} listener

@@ -15,6 +15,23 @@ const REGISTER_METHOD_LABELS = {
   phone: '手机验证码',
 };
 
+const MODERATION_MODE_LABELS = {
+  gate: '先审后发',
+  stage: '变更暂存',
+};
+
+const MODERATION_OPERATION_LABELS = {
+  create: '新建',
+  edit: '修改',
+  resubmit: '重新提交',
+};
+
+const MODERATION_TRIGGER_LABELS = {
+  manual: '全量先审',
+  auto_screener: '风控预审触发',
+  resubmit: '用户重新提交',
+};
+
 function formatRegisterMethod(method) {
   if (!method) return '未知';
   if (REGISTER_METHOD_LABELS[method]) return REGISTER_METHOD_LABELS[method];
@@ -179,6 +196,66 @@ const CORE_WEBHOOK_EVENTS = [
       };
     },
   },
+  {
+    event: EVENTS.MODERATION_ITEM_CREATED,
+    label: '待审核项入队',
+    description: '有新的内容或资料变更进入人工审核队列时触发，适合接入审核告警机器人',
+    group: 'moderation',
+    source: 'core',
+    formatMessage(data, { buildSiteLink }) {
+      const modeText = MODERATION_MODE_LABELS[data.mode] || String(data.mode || '-');
+      const opText = MODERATION_OPERATION_LABELS[data.operation] || String(data.operation || '-');
+      const triggerText =
+        MODERATION_TRIGGER_LABELS[data.triggerSource] || String(data.triggerSource || '-');
+      return {
+        title: `新待审核项入队 (#${data.id ?? '-'})`,
+        summary: `有新的 ${data.targetType || '内容'}（${opText} / ${modeText}）等待审核。`,
+        fields: [
+          { label: '审核项 ID', value: String(data.id ?? '-') },
+          { label: '目标类型', value: String(data.targetType || '-') },
+          { label: '目标 ID', value: String(data.targetId ?? '-') },
+          { label: '操作类型', value: opText },
+          { label: '审核模式', value: modeText },
+          { label: '触发来源', value: triggerText },
+          { label: '提交者 ID', value: String(data.submittedBy ?? '-') },
+          ...(data.scopeKey ? [{ label: '审核范围', value: String(data.scopeKey) }] : []),
+        ],
+        url: buildSiteLink('/dashboard/moderation'),
+        level: 'warning',
+      };
+    },
+  },
+  {
+    event: EVENTS.MODERATION_ITEM_REVIEWED,
+    label: '审核项审批完成',
+    description: '审核员通过或驳回待审核项时触发，可用于外部内容治理审计归档',
+    group: 'moderation',
+    source: 'core',
+    formatMessage(data, { buildSiteLink }) {
+      const approved = data.action === 'approve' || data.status === 'approved';
+      const verdictText = approved ? '审核通过' : '审核驳回';
+      const actionLabels = Array.isArray(data.resolutionActions)
+        ? data.resolutionActions.map((a) => a.label || a.key).filter(Boolean).join('、')
+        : '';
+      const summaryParts = [`处理结果：${verdictText}`];
+      if (actionLabels) summaryParts.push(`联动处置：${actionLabels}`);
+      if (data.reason) summaryParts.push(`原因：${String(data.reason).slice(0, 200)}`);
+      return {
+        title: `审核项已处理 (#${data.id ?? '-'} · ${verdictText})`,
+        summary: summaryParts.join('；'),
+        fields: [
+          { label: '审核项 ID', value: String(data.id ?? '-') },
+          { label: '目标类型', value: String(data.targetType || '-') },
+          { label: '目标 ID', value: String(data.targetId ?? '-') },
+          { label: '处理结果', value: verdictText },
+          { label: '提交者 ID', value: String(data.submittedBy ?? '-') },
+          { label: '审核员 ID', value: String(data.reviewedBy ?? '-') },
+        ],
+        url: buildSiteLink('/dashboard/moderation'),
+        level: approved ? 'success' : 'warning',
+      };
+    },
+  },
 ];
 
 /**
@@ -227,9 +304,14 @@ async function webhookListenerPlugin(fastify) {
 
   function enqueueDelivery(job) {
     if (isClosing) return;
-    if (pendingQueue.length >= MAX_QUEUE_SIZE) {
+    if (pendingQueue.length + activeTimers.size >= MAX_QUEUE_SIZE) {
       fastify.log.warn(
-        { event: job.event, deliveryId: job.envelope.deliveryId, queueSize: pendingQueue.length },
+        {
+          event: job.event,
+          deliveryId: job.envelope.deliveryId,
+          queueSize: pendingQueue.length,
+          scheduledRetries: activeTimers.size,
+        },
         '[Webhook] 投递队列已满，丢弃本次事件投递'
       );
       recordWebhookDelivery(fastify, {
@@ -335,6 +417,21 @@ async function webhookListenerPlugin(fastify) {
     );
 
     if (!isClosing && result.retryable && job.attempt < maxAttempts) {
+      if (pendingQueue.length + activeTimers.size >= MAX_QUEUE_SIZE) {
+        fastify.log.warn(
+          {
+            channel: config.channel,
+            event: job.event,
+            deliveryId: result.deliveryId,
+            attempt: job.attempt,
+            maxAttempts,
+            queueSize: pendingQueue.length,
+            scheduledRetries: activeTimers.size,
+          },
+          '[Webhook] 投递队列与待重试任务已达上限，放弃后续重试'
+        );
+        return;
+      }
       const delayMs = computeBackoffDelayMs(job.attempt, result.retryAfterMs);
       const timer = setTimeout(() => {
         activeTimers.delete(timer);

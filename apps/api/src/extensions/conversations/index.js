@@ -1,4 +1,5 @@
 import fp from 'fastify-plugin';
+import { EVENTS } from '../../constants/events.js';
 import { registerUserAnonymizeHook } from '../../services/user/index.js';
 import { createConversationService } from './services/conversationService.js';
 import { createGovernanceService } from './services/governanceService.js';
@@ -24,7 +25,11 @@ async function conversationsPlugin(fastify) {
     conversationService,
     governanceService
   );
-  const realtimeService = createRealtimeService(fastify, conversationService);
+  const realtimeService = createRealtimeService(
+    fastify,
+    conversationService,
+    governanceService
+  );
 
   const conversationsFacade = {
     ...conversationService,
@@ -32,12 +37,24 @@ async function conversationsPlugin(fastify) {
     getConfig: governanceService.getConfig,
     updateConfig: governanceService.updateConfig,
     hasPrivacyBypass: governanceService.hasPrivacyBypass,
+    checkPreSendPolicy: governanceService.checkPreSendPolicy,
     attachStream: realtimeService.attachStream,
     publishToUsers: realtimeService.publishToUsers,
     getRealtimeStats: realtimeService.getRealtimeStats,
   };
 
   fastify.decorate('conversations', conversationsFacade);
+
+  // 订阅底座用户偏好变更事件，同步站内信私信权限偏好（保持底座 → 扩展零反向依赖）
+  fastify.eventBus.on(
+    EVENTS.USER_PREFERENCE_UPDATED,
+    async ({ userId, messagePermission } = {}) => {
+      if (userId && messagePermission !== undefined) {
+        await conversationService.syncPreferenceFromUser(userId, messagePermission);
+      }
+    },
+    'conversations-preference-sync'
+  );
 
   // 注册站内信举报目标（附带上下文取证快照）
   registerConversationReportTargets(fastify);

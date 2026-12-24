@@ -1,27 +1,32 @@
-import { and, count, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, ne, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import db from '#core/db/index.js';
 import { users } from '#core/db/schema.js';
 import { userEnricher, registerUserAnonymizeHook } from '#core/services/user/index.js';
+import { truncateText } from '#core/utils/normalization.js';
 import {
   DEFAULT_CONTENT_REASONS,
   MAX_SNAPSHOT_CONTENT_LENGTH,
   MAX_SNAPSHOT_EXCERPT_LENGTH,
   REPORT_SEVERITY,
-  truncateText,
 } from '#core/services/reports/constants.js';
 import {
   categories,
   topics,
-  topicTags,
-  tags,
   posts,
   bookmarks,
   subscriptions,
   likes,
 } from '#modules/forum/db/schema.js';
 import { createTopicAdapter, createPostAdapter } from './moderationAdapters.js';
-import { loadCategoryHierarchy } from './visibilityService.js';
+import { checkCategoryAccess, loadCategoryHierarchy } from './visibilityService.js';
+import {
+  batchGetPostLiveStatus,
+  batchGetTopicLiveStatus,
+  cancelTopicAndChildPostsModeration,
+  softDeletePostInTx,
+  softDeleteTopicInTx,
+} from './forumMutationHelpers.js';
 import { getPostHref } from '../utils/postHelpers.js';
 import { registerForumSitemapProviders } from '../routes/sitemap/index.js';
 import { registerForumNotifications } from './notificationRegistrations.js';
@@ -57,21 +62,35 @@ export function registerForumIntegrations(fastify) {
       badgeVariant: 'default',
       reasons: FORUM_CONTENT_REASONS,
 
-      async resolveTarget(targetId) {
+      async resolveTarget(targetId, { reporterId } = {}) {
         const [topic] = await db
           .select({
             id: topics.id,
             title: topics.title,
             userId: topics.userId,
+            categoryId: topics.categoryId,
             isDeleted: topics.isDeleted,
+            approvalStatus: topics.approvalStatus,
           })
           .from(topics)
           .where(eq(topics.id, targetId))
           .limit(1);
 
-        if (!topic || topic.isDeleted) {
+        if (!topic || topic.isDeleted || topic.approvalStatus !== 'approved') {
           return { exists: false, rejectReason: '话题不存在或已被删除' };
         }
+
+        if (fastify.permission) {
+          const access = await checkCategoryAccess({
+            categoryId: topic.categoryId,
+            user: reporterId ? { id: reporterId } : null,
+            permission: fastify.permission,
+          });
+          if (!access.allowed) {
+            return { exists: false, rejectReason: '话题不存在或已被删除' };
+          }
+        }
+
         return {
           exists: true,
           targetUserId: topic.userId,
@@ -133,40 +152,18 @@ export function registerForumIntegrations(fastify) {
       },
 
       async getPermissionContext(caseRow) {
-        const cached = caseRow?.targetSnapshot?.extra?.categoryId;
-        if (cached != null) return { categoryId: cached };
+        // 优先查询实时 categoryId，防止话题迁移分类后仍按历史快照鉴权；硬删时回退快照
         const [topic] = await db
           .select({ categoryId: topics.categoryId })
           .from(topics)
           .where(eq(topics.id, caseRow.targetId))
           .limit(1);
-        return topic?.categoryId != null ? { categoryId: topic.categoryId } : {};
+        if (topic?.categoryId != null) return { categoryId: topic.categoryId };
+        const cached = caseRow?.targetSnapshot?.extra?.categoryId;
+        return cached != null ? { categoryId: cached } : {};
       },
 
-      async batchGetLiveStatus(targetIds) {
-        const map = new Map();
-        if (!targetIds || targetIds.length === 0) return map;
-
-        const rows = await db
-          .select({
-            id: topics.id,
-            isDeleted: topics.isDeleted,
-            isClosed: topics.isClosed,
-          })
-          .from(topics)
-          .where(inArray(topics.id, targetIds));
-
-        for (const row of rows) {
-          map.set(row.id, {
-            exists: !row.isDeleted,
-            isDeleted: Boolean(row.isDeleted),
-            isClosed: Boolean(row.isClosed),
-            statusLabel: row.isDeleted ? '已删除' : row.isClosed ? '已锁定' : null,
-            href: row.isDeleted ? null : `/topic/${row.id}`,
-          });
-        }
-        return map;
-      },
+      batchGetLiveStatus: batchGetTopicLiveStatus,
 
       actions: [
         {
@@ -177,35 +174,21 @@ export function registerForumIntegrations(fastify) {
           permission: 'dashboard.topics',
           notifiesTargetUser: true,
           targetUserMessage: '您发布的话题因违反社区规范已被管理员删除',
+          isAvailable: (liveStatus) => !liveStatus?.isDeleted && liveStatus?.exists !== false,
           async execute({ targetId, tx }) {
-            let deleted = false;
-            const run = async (executor) => {
-              const updated = await executor
-                .update(topics)
-                .set({ isDeleted: true })
-                .where(and(eq(topics.id, targetId), eq(topics.isDeleted, false)))
-                .returning({ id: topics.id });
-
-              if (updated.length > 0) {
-                deleted = true;
-                const relatedTags = await executor
-                  .select({ tagId: topicTags.tagId })
-                  .from(topicTags)
-                  .where(eq(topicTags.topicId, targetId));
-                for (const t of relatedTags) {
-                  await executor
-                    .update(tags)
-                    .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
-                    .where(eq(tags.id, t.tagId));
-                }
-              }
-            };
-            if (tx) {
-              await run(tx);
-            } else {
-              await db.transaction(run);
+            const run = (executor) => softDeleteTopicInTx(executor, targetId);
+            const { deleted } = tx ? await run(tx) : await db.transaction(run);
+            if (!deleted) {
+              return { summary: '话题此前已被删除', skipped: true };
             }
-            return { summary: deleted ? '已删除话题' : '话题此前已被删除' };
+            return {
+              summary: '已删除话题',
+              afterCommit: () =>
+                cancelTopicAndChildPostsModeration(fastify, [targetId], {
+                  topicReason: '话题因举报处理被删除',
+                  postReason: '所属话题因举报处理被删除',
+                }),
+            };
           },
         },
         {
@@ -216,14 +199,25 @@ export function registerForumIntegrations(fastify) {
           permission: 'dashboard.topics',
           notifiesTargetUser: true,
           targetUserMessage: '您发布的话题因违规讨论已被管理员锁定',
+          isAvailable: (liveStatus) =>
+            !liveStatus?.isDeleted && !liveStatus?.isClosed && liveStatus?.exists !== false,
           async execute({ targetId, tx }) {
             const executor = tx || db;
             const updated = await executor
               .update(topics)
               .set({ isClosed: true })
-              .where(and(eq(topics.id, targetId), eq(topics.isDeleted, false)))
+              .where(
+                and(
+                  eq(topics.id, targetId),
+                  eq(topics.isDeleted, false),
+                  eq(topics.isClosed, false)
+                )
+              )
               .returning({ id: topics.id });
-            return { summary: updated.length > 0 ? '已锁定话题' : '话题不存在或已删除' };
+            if (updated.length === 0) {
+              return { summary: '话题此前已锁定或已删除', skipped: true };
+            }
+            return { summary: '已锁定话题' };
           },
         },
       ],
@@ -249,23 +243,44 @@ export function registerForumIntegrations(fastify) {
       badgeVariant: 'secondary',
       reasons: FORUM_CONTENT_REASONS,
 
-      async resolveTarget(targetId) {
+      async resolveTarget(targetId, { reporterId } = {}) {
         const [post] = await db
           .select({
             id: posts.id,
             userId: posts.userId,
             postNumber: posts.postNumber,
             isDeleted: posts.isDeleted,
+            approvalStatus: posts.approvalStatus,
+            categoryId: topics.categoryId,
+            topicIsDeleted: topics.isDeleted,
+            topicApprovalStatus: topics.approvalStatus,
           })
           .from(posts)
+          .innerJoin(topics, eq(posts.topicId, topics.id))
           .where(eq(posts.id, targetId))
           .limit(1);
 
-        if (!post || post.isDeleted) {
+        if (
+          !post ||
+          post.isDeleted ||
+          post.approvalStatus !== 'approved' ||
+          post.topicIsDeleted ||
+          post.topicApprovalStatus !== 'approved'
+        ) {
           return { exists: false, rejectReason: '回复不存在或已被删除' };
         }
         if (post.postNumber === 1) {
           return { exists: false, rejectReason: '主题首帖请直接举报对应话题' };
+        }
+        if (fastify.permission) {
+          const access = await checkCategoryAccess({
+            categoryId: post.categoryId,
+            user: reporterId ? { id: reporterId } : null,
+            permission: fastify.permission,
+          });
+          if (!access.allowed) {
+            return { exists: false, rejectReason: '回复不存在或已被删除' };
+          }
         }
         return {
           exists: true,
@@ -330,41 +345,19 @@ export function registerForumIntegrations(fastify) {
       },
 
       async getPermissionContext(caseRow) {
-        const cached = caseRow?.targetSnapshot?.extra?.categoryId;
-        if (cached != null) return { categoryId: cached };
+        // 优先查询实时所属话题 categoryId，硬删时回退历史快照
         const [row] = await db
           .select({ categoryId: topics.categoryId })
           .from(posts)
           .innerJoin(topics, eq(posts.topicId, topics.id))
           .where(eq(posts.id, caseRow.targetId))
           .limit(1);
-        return row?.categoryId != null ? { categoryId: row.categoryId } : {};
+        if (row?.categoryId != null) return { categoryId: row.categoryId };
+        const cached = caseRow?.targetSnapshot?.extra?.categoryId;
+        return cached != null ? { categoryId: cached } : {};
       },
 
-      async batchGetLiveStatus(targetIds) {
-        const map = new Map();
-        if (!targetIds || targetIds.length === 0) return map;
-
-        const rows = await db
-          .select({
-            id: posts.id,
-            topicId: posts.topicId,
-            postNumber: posts.postNumber,
-            isDeleted: posts.isDeleted,
-          })
-          .from(posts)
-          .where(inArray(posts.id, targetIds));
-
-        for (const row of rows) {
-          map.set(row.id, {
-            exists: !row.isDeleted,
-            isDeleted: Boolean(row.isDeleted),
-            statusLabel: row.isDeleted ? '已删除' : null,
-            href: row.isDeleted ? null : getPostHref(row.topicId, row.postNumber),
-          });
-        }
-        return map;
-      },
+      batchGetLiveStatus: batchGetPostLiveStatus,
 
       actions: [
         {
@@ -375,69 +368,25 @@ export function registerForumIntegrations(fastify) {
           permission: 'dashboard.posts',
           notifiesTargetUser: true,
           targetUserMessage: '您发表的回复因违反社区规范已被管理员删除',
+          isAvailable: (liveStatus) => !liveStatus?.isDeleted && liveStatus?.exists !== false,
           async execute({ targetId, moderator, tx }) {
-            let deleted = false;
-            const run = async (executor) => {
-              const [post] = await executor
-                .select({
-                  id: posts.id,
-                  topicId: posts.topicId,
-                  postNumber: posts.postNumber,
-                  isDeleted: posts.isDeleted,
-                })
-                .from(posts)
-                .where(eq(posts.id, targetId))
-                .limit(1);
-
-              if (!post || post.isDeleted) return;
-              if (post.postNumber === 1) {
-                const err = new Error('不能通过删除回复来删除主题首帖，请直接处置对应话题');
-                err.statusCode = 400;
-                throw err;
-              }
-
-              await executor
-                .update(posts)
-                .set({
-                  isDeleted: true,
-                  deletedAt: new Date(),
-                  deletedBy: moderator.id,
-                })
-                .where(eq(posts.id, targetId));
-
-              deleted = true;
-
-              // 清空若为已采纳答案的引用
-              await executor
-                .update(topics)
-                .set({ acceptedPostId: null, solvedAt: null })
-                .where(eq(topics.acceptedPostId, targetId));
-
-              const [latestPost] = await executor
-                .select({ createdAt: posts.createdAt, userId: posts.userId })
-                .from(posts)
-                .where(and(eq(posts.topicId, post.topicId), eq(posts.isDeleted, false)))
-                .orderBy(desc(posts.postNumber))
-                .limit(1);
-
-              await executor
-                .update(topics)
-                .set({
-                  postCount: sql`GREATEST(${topics.postCount} - 1, 0)`,
-                  ...(latestPost
-                    ? { lastPostAt: latestPost.createdAt, lastPostUserId: latestPost.userId }
-                    : {}),
-                })
-                .where(eq(topics.id, post.topicId));
-            };
-
-            if (tx) {
-              await run(tx);
-            } else {
-              await db.transaction(run);
+            const run = (executor) =>
+              softDeletePostInTx(executor, { postId: targetId, deletedBy: moderator.id });
+            const { deleted } = tx ? await run(tx) : await db.transaction(run);
+            if (!deleted) {
+              return { summary: '回复此前已被删除', skipped: true };
             }
-
-            return { summary: deleted ? '已删除回复' : '回复此前已被删除' };
+            return {
+              summary: '已删除回复',
+              afterCommit: () =>
+                fastify.moderation
+                  ?.cancelPending({
+                    targetType: 'post',
+                    targetId,
+                    reason: '回复因举报处理被删除',
+                  })
+                  .catch(() => {}),
+            };
           },
         },
       ],
@@ -669,6 +618,26 @@ export function registerForumIntegrations(fastify) {
               { label: '作者 ID', value: String(data.userId ?? '-') },
             ],
             url: data.topicId ? buildSiteLink(getPostHref(data.topicId, data.postNumber)) : null,
+            level: 'info',
+          };
+        },
+      },
+      {
+        event: EVENTS.POST_LIKED,
+        label: '帖子获赞',
+        description: '用户点赞话题或回复时触发',
+        group: 'content',
+        source: 'forum',
+        formatMessage(data) {
+          return {
+            title: `帖子获赞：帖子 #${data.postId ?? '-'}`,
+            summary: '社区内有帖子收到新的点赞。',
+            fields: [
+              { label: '帖子 ID', value: String(data.postId ?? '-') },
+              { label: '帖子作者 ID', value: String(data.postAuthorId ?? '-') },
+              { label: '点赞用户 ID', value: String(data.userId ?? '-') },
+            ],
+            url: null,
             level: 'info',
           };
         },

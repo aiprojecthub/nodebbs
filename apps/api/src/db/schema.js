@@ -173,8 +173,8 @@ export const reportCases = pgTable(
       .where(sql`${table.status} = 'pending'`),
     index('report_cases_status_priority_idx').on(
       table.status,
-      table.priority,
-      table.latestReportedAt
+      table.priority.desc(),
+      table.latestReportedAt.desc()
     ),
     index('report_cases_target_idx').on(table.reportType, table.targetId),
     index('report_cases_target_user_idx').on(table.targetUserId),

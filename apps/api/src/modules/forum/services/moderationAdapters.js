@@ -1,13 +1,13 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import db from '#core/db/index.js';
 import { generateSlug } from '#core/utils/slug.js';
+import { truncateText } from '#core/utils/normalization.js';
 import {
   MAX_SNAPSHOT_CONTENT_LENGTH,
   MAX_SNAPSHOT_EXCERPT_LENGTH,
   MODERATION_ITEM_MODES,
   MODERATION_MODES,
   normalizeSnapshot,
-  truncateText,
 } from '#core/services/moderation/constants.js';
 import { topics, posts } from '#modules/forum/db/schema.js';
 import { getPostHref } from '../utils/postHelpers.js';
@@ -22,6 +22,10 @@ import {
   publishApprovedTopicEffects,
   refundPendingReplyCredit,
 } from './publishEffects.js';
+import {
+  batchGetPostLiveStatus,
+  batchGetTopicLiveStatus,
+} from './forumMutationHelpers.js';
 
 /**
  * 论坛内容审核适配器（话题 / 回复）
@@ -195,44 +199,7 @@ export function createTopicAdapter(fastify) {
       await publishApprovedTopicEffects(fastify, item.targetId);
     },
 
-    async batchGetLiveStatus(targetIds) {
-      const map = new Map();
-      if (!targetIds || targetIds.length === 0) return map;
-
-      const rows = await db
-        .select({
-          id: topics.id,
-          isDeleted: topics.isDeleted,
-          isClosed: topics.isClosed,
-          approvalStatus: topics.approvalStatus,
-        })
-        .from(topics)
-        .where(inArray(topics.id, targetIds));
-
-      for (const row of rows) {
-        if (row.isDeleted) {
-          map.set(row.id, { exists: false, isDeleted: true, label: '话题已删除', variant: 'destructive' });
-        } else if (row.isClosed) {
-          map.set(row.id, { exists: true, isDeleted: false, isClosed: true, label: '已关闭', variant: 'warning' });
-        } else {
-          map.set(row.id, {
-            exists: true,
-            isDeleted: false,
-            isClosed: false,
-            approvalStatus: row.approvalStatus,
-            label: '正常',
-            variant: 'default',
-          });
-        }
-      }
-
-      for (const id of targetIds) {
-        if (!map.has(id)) {
-          map.set(id, { exists: false, isDeleted: true, label: '话题不存在', variant: 'destructive' });
-        }
-      }
-      return map;
-    },
+    batchGetLiveStatus: batchGetTopicLiveStatus,
 
     describe(item) {
       const s = item.snapshot || {};
@@ -393,40 +360,7 @@ export function createPostAdapter(fastify) {
       await refundPendingReplyCredit(fastify, item, '待审回复已取消自动退还积分');
     },
 
-    async batchGetLiveStatus(targetIds) {
-      const map = new Map();
-      if (!targetIds || targetIds.length === 0) return map;
-
-      const rows = await db
-        .select({
-          id: posts.id,
-          isDeleted: posts.isDeleted,
-          approvalStatus: posts.approvalStatus,
-        })
-        .from(posts)
-        .where(inArray(posts.id, targetIds));
-
-      for (const row of rows) {
-        if (row.isDeleted) {
-          map.set(row.id, { exists: false, isDeleted: true, label: '回复已删除', variant: 'destructive' });
-        } else {
-          map.set(row.id, {
-            exists: true,
-            isDeleted: false,
-            approvalStatus: row.approvalStatus,
-            label: '正常',
-            variant: 'default',
-          });
-        }
-      }
-
-      for (const id of targetIds) {
-        if (!map.has(id)) {
-          map.set(id, { exists: false, isDeleted: true, label: '回复不存在', variant: 'destructive' });
-        }
-      }
-      return map;
-    },
+    batchGetLiveStatus: batchGetPostLiveStatus,
 
     describe(item) {
       const s = item.snapshot || {};

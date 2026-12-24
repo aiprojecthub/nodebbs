@@ -28,8 +28,11 @@ export {
   adminGrantMembership,
   adminRevokeUserMembership,
   adminRevokeGrantOrder,
+} from './membershipOrderService.js';
+
+export {
   listUserMemberships,
   listMembershipOrders,
-} from './membershipOrderService.js';
+} from './membershipOrderQueryService.js';
 
 export { processMembershipLifecycle } from './membershipLifecycleService.js';

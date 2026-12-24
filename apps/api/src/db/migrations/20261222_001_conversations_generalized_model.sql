@@ -91,7 +91,7 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM information_schema.columns
-    WHERE table_schema = 'public'
+    WHERE table_schema = current_schema()
       AND table_name = 'messages'
       AND column_name = 'read_at'
       AND data_type = 'timestamp without time zone'
@@ -100,6 +100,36 @@ BEGIN
       ALTER COLUMN read_at TYPE timestamptz
       USING read_at AT TIME ZONE 'UTC';
   END IF;
+END $$;
+
+-- 历史 messages.sender_id 外键平滑升级：从 ON DELETE CASCADE 改为 ON DELETE SET NULL
+DO $$
+DECLARE
+  fk_rec record;
+BEGIN
+  FOR fk_rec IN
+    SELECT tc.constraint_name
+      FROM information_schema.table_constraints tc
+      JOIN information_schema.key_column_usage kcu
+        ON tc.constraint_name = kcu.constraint_name
+       AND tc.table_schema = kcu.table_schema
+       AND tc.table_name = kcu.table_name
+     WHERE tc.table_schema = current_schema()
+       AND tc.table_name = 'messages'
+       AND tc.constraint_type = 'FOREIGN KEY'
+       AND kcu.column_name = 'sender_id'
+  LOOP
+    EXECUTE format('ALTER TABLE messages DROP CONSTRAINT IF EXISTS %I', fk_rec.constraint_name);
+  END LOOP;
+
+  ALTER TABLE messages
+    DROP CONSTRAINT IF EXISTS messages_sender_id_users_id_fk;
+
+  ALTER TABLE messages
+    ADD CONSTRAINT messages_sender_id_users_id_fk
+    FOREIGN KEY (sender_id)
+    REFERENCES users(id)
+    ON DELETE SET NULL;
 END $$;
 
 CREATE INDEX IF NOT EXISTS messages_conversation_idx ON messages (conversation_id);
@@ -252,6 +282,7 @@ SELECT
   u.id,
   CASE
     WHEN u.message_permission IN ('everyone', 'existing_only', 'disabled') THEN u.message_permission
+    WHEN u.message_permission = 'followers' THEN 'existing_only'
     WHEN u.message_permission IS NULL THEN 'everyone'
     ELSE 'disabled'
   END,

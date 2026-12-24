@@ -4,8 +4,8 @@ import React, { useState, useEffect } from 'react';
 import { Medal } from 'lucide-react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import BadgesList from '@/extensions/badges/components/BadgesList';
+import { BadgeUnlockDialog } from '@/extensions/badges/components/BadgeUnlockDialog';
 import { useAuth } from '@/contexts/AuthContext';
-import { BadgeUnlockDialog } from '@/extensions/shop/components/user/BadgeUnlockDialog';
 
 export default function UserBadgesPage() {
   const { user } = useAuth();

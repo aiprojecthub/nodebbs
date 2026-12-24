@@ -14,6 +14,7 @@ import {
 } from '../../utils/webhookChannels.js';
 import {
   buildWebhookAuditSummary,
+  isSameEffectiveWebhookUrl,
   normalizeWebhookConfig,
   resolveWebhookSecret,
   sanitizeWebhookConfigForResponse,
@@ -526,7 +527,7 @@ export default async function settingsRoutes(fastify) {
       const {
         channel,
         channelConfig,
-        url = '',
+        url,
         secret,
         useSavedSecret = true,
         timeout,
@@ -542,12 +543,30 @@ export default async function settingsRoutes(fastify) {
       }
       const channelMeta = getWebhookChannelAdapter(effectiveChannel);
 
+      const rawUrl =
+        url === undefined && effectiveChannel === savedConfig.channel
+          ? savedConfig.url
+          : (url ?? '');
+      const effectiveUrl =
+        (typeof rawUrl === 'string' && rawUrl.trim()) || channelMeta.defaultUrl || '';
+      const isSameEffectiveUrl =
+        effectiveChannel === savedConfig.channel &&
+        Boolean(effectiveUrl) &&
+        isSameEffectiveWebhookUrl(rawUrl, savedConfig.url, channelMeta);
+
       let effectiveSecret = '';
       if (channelMeta.secretMode !== 'none') {
         if (typeof secret === 'string' && secret.trim() !== '') {
           effectiveSecret = secret.trim();
         } else if (useSavedSecret && effectiveChannel === savedConfig.channel) {
-          effectiveSecret = resolveWebhookSecret(savedConfig, fastify.log);
+          if (savedConfig.secret) {
+            if (!isSameEffectiveUrl) {
+              return reply.code(400).send({
+                error: '修改推送地址后请重新填写密钥，不可直接复用已保存密钥',
+              });
+            }
+            effectiveSecret = resolveWebhookSecret(savedConfig, fastify.log);
+          }
         }
       }
 
@@ -558,7 +577,6 @@ export default async function settingsRoutes(fastify) {
             ? savedConfig.channelConfig
             : {};
 
-      const effectiveUrl = (typeof url === 'string' && url.trim()) || channelMeta.defaultUrl || '';
       const effectiveTimeout = timeout ?? savedConfig.timeout ?? DEFAULT_TIMEOUT_MS;
       const [siteName, siteUrl] = await Promise.all([
         fastify.settings.get('site_name', 'NodeBBS'),

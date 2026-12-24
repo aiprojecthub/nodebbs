@@ -171,7 +171,7 @@ function createSafeLookup() {
       .lookup(cleanHost, { all: true, verbatim: true })
       .then((addresses) => {
         if (!Array.isArray(addresses) || addresses.length === 0) {
-          return cb(makeSecurityError(`Webhook 目标域名未解析到有效地址: ${cleanHost}`));
+          return cb(new Error(`Webhook 目标域名未解析到有效地址: ${cleanHost}`));
         }
         for (const record of addresses) {
           if (!record?.address || !isAllowedWebhookHost(record.address)) {
@@ -183,8 +183,13 @@ function createSafeLookup() {
         }
         return cb(null, addresses[0].address, addresses[0].family);
       })
-      .catch(() => {
-        cb(makeSecurityError(`无法解析 Webhook 目标域名: ${cleanHost}`));
+      .catch((err) => {
+        const reason = err?.code || err?.message || 'DNS 解析失败';
+        const dnsErr = new Error(`无法解析 Webhook 目标域名: ${cleanHost} (${reason})`);
+        if (err?.code) {
+          dnsErr.code = err.code;
+        }
+        cb(dnsErr);
       });
   };
 }
@@ -223,17 +228,6 @@ function postWithPinnedSafeLookup(targetUrl, headers, bodyString, timeoutMs) {
         const chunks = [];
         let totalBytes = 0;
 
-        res.on('data', (chunk) => {
-          if (totalBytes < MAX_RESPONSE_BYTES) {
-            const remaining = MAX_RESPONSE_BYTES - totalBytes;
-            chunks.push(chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk);
-            totalBytes += Math.min(chunk.byteLength, remaining);
-          }
-          if (totalBytes >= MAX_RESPONSE_BYTES) {
-            res.destroy();
-          }
-        });
-
         const finalizeResponse = () => {
           const rawBody = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : '';
           finish(null, {
@@ -242,6 +236,19 @@ function postWithPinnedSafeLookup(targetUrl, headers, bodyString, timeoutMs) {
             rawBody,
           });
         };
+
+        res.on('data', (chunk) => {
+          if (totalBytes < MAX_RESPONSE_BYTES) {
+            const remaining = MAX_RESPONSE_BYTES - totalBytes;
+            chunks.push(chunk.byteLength > remaining ? chunk.subarray(0, remaining) : chunk);
+            totalBytes += Math.min(chunk.byteLength, remaining);
+          }
+          if (totalBytes >= MAX_RESPONSE_BYTES) {
+            // 先锁定并交付已收到的完整响应，再销毁流，防止 socket reset 覆盖已完成的 HTTP 200
+            finalizeResponse();
+            res.destroy();
+          }
+        });
 
         res.on('end', finalizeResponse);
         res.on('close', finalizeResponse);

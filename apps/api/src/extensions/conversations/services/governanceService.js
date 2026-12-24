@@ -1,18 +1,11 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import db from '../../../db/index.js';
-import {
-  systemSettings,
-  users,
-  permissions,
-  rolePermissions,
-} from '../../../db/schema.js';
-import { EVENTS } from '../../../constants/events.js';
+import { systemSettings, users } from '../../../db/schema.js';
 import { createConversationError } from './conversationService.js';
 
 const CONFIG_SETTING_KEY = 'conversations_config';
 const CONFIG_CACHE_KEY = 'conversations:config';
 const CONFIG_CACHE_TTL_SECONDS = 60;
-const RBAC_PERM_CACHE_TTL_SECONDS = 120;
 
 const PERIOD_SECONDS = {
   minute: 60,
@@ -25,6 +18,74 @@ const PERIOD_LABELS = {
   hour: '小时',
   day: '天',
 };
+
+function rateLimitPerDayScore(rl) {
+  if (!rl || !Number(rl.count) || !PERIOD_SECONDS[rl.period]) return 0;
+  return (Number(rl.count) * 86400) / PERIOD_SECONDS[rl.period];
+}
+
+function isWithinTimeRange(timeRange, currentMinutes) {
+  if (!timeRange?.start || !timeRange?.end) return true;
+  const toMinutes = (str) => {
+    const [h, m] = String(str).split(':').map(Number);
+    return (h || 0) * 60 + (m || 0);
+  };
+  const start = toMinutes(timeRange.start);
+  const end = toMinutes(timeRange.end);
+  return start <= end
+    ? currentMinutes >= start && currentMinutes <= end
+    : currentMinutes >= start || currentMinutes <= end;
+}
+
+/**
+ * 合并多角色的原始条件列表（显式覆写优先于 null 全局默认值）：
+ * - accountAge：任一角色显式配置了数值时取最小值（更低门槛），否则回退全局默认值
+ * - rateLimit：任一角色显式配置了频控时按单位时间速率取最宽松，否则回退全局默认值
+ * - timeRange：仅当所有授权角色均配置了时段限制时取区间并集，任一角色不限时段则不限制
+ */
+function mergeGovernanceRoleConditions(roleConditions) {
+  const merged = {};
+  let minAccountAge;
+  let bestRateLimit = null;
+  let bestRateScore = -1;
+  let allHaveTimeRange = roleConditions.length > 0;
+  const timeRanges = [];
+
+  for (const cond of roleConditions) {
+    if (cond && typeof cond.accountAge === 'number' && Number.isFinite(cond.accountAge)) {
+      minAccountAge =
+        minAccountAge === undefined ? cond.accountAge : Math.min(minAccountAge, cond.accountAge);
+    }
+
+    if (cond?.rateLimit && Number(cond.rateLimit.count) > 0 && PERIOD_SECONDS[cond.rateLimit.period]) {
+      const score = rateLimitPerDayScore(cond.rateLimit);
+      if (score > bestRateScore) {
+        bestRateScore = score;
+        bestRateLimit = cond.rateLimit;
+      }
+    }
+
+    if (cond?.timeRange?.start && cond?.timeRange?.end) {
+      timeRanges.push(cond.timeRange);
+    } else {
+      allHaveTimeRange = false;
+    }
+  }
+
+  if (minAccountAge !== undefined) merged.accountAge = minAccountAge;
+  if (bestRateLimit) merged.rateLimit = bestRateLimit;
+  if (allHaveTimeRange && timeRanges.length > 0) merged.timeRanges = timeRanges;
+  return merged;
+}
+
+// 原子频控脚本：单次 EVAL 完成 INCR + 首次/无 TTL 补设 EXPIRE，避免进程崩溃导致永久限流 key
+const ATOMIC_RATE_LIMIT_LUA = `
+local current = redis.call('INCR', KEYS[1])
+if current == 1 or redis.call('TTL', KEYS[1]) == -1 then
+  redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+end
+return current
+`;
 
 /**
  * 站内信风控与治理默认配置
@@ -112,78 +173,13 @@ export function normalizeConversationsConfig(raw) {
   };
 }
 
-function parseConditionsJson(raw) {
-  if (!raw) return null;
-  if (typeof raw === 'object') return raw;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function rateLimitPerDayScore(rl) {
-  if (!rl || !rl.count || !rl.period) return 0;
-  const secs = PERIOD_SECONDS[rl.period] || 60;
-  return (Number(rl.count) * 86400) / secs;
-}
-
-function isWithinSingleTimeRange(timeRange, currentMinutes) {
-  if (!timeRange?.start || !timeRange?.end) return true;
-  const toMinutes = (str) => {
-    const [h, m] = String(str).split(':').map(Number);
-    return (h || 0) * 60 + (m || 0);
-  };
-  const start = toMinutes(timeRange.start);
-  const end = toMinutes(timeRange.end);
-  return start <= end
-    ? currentMinutes >= start && currentMinutes <= end
-    : currentMinutes >= start || currentMinutes <= end;
-}
-
 /**
- * 校验当前时间是否落在允许的时间段集合中（精确支持跨午夜与多角色分段区间并集）
- * @param {Array<{ start: string, end: string }>|undefined} timeRanges
- */
-function checkTimeRanges(timeRanges) {
-  if (!Array.isArray(timeRanges) || timeRanges.length === 0) {
-    return { allowed: true };
-  }
-  const now = new Date();
-  const current = now.getHours() * 60 + now.getMinutes();
-
-  if (timeRanges.some((tr) => isWithinSingleTimeRange(tr, current))) {
-    return { allowed: true };
-  }
-
-  const label = timeRanges.map((tr) => `${tr.start}-${tr.end}`).join(' / ');
-  return {
-    allowed: false,
-    statusCode: 403,
-    reason: `当前时段不允许发送站内信，开放时段：${label}`,
-  };
-}
-
-/**
- * 创建站内信风控与治理服务（全局默认值 + RBAC 角色条件按需覆写）
+ * 创建站内信风控与治理服务（全局默认值 + 委托 fastify.permission 评估 RBAC 条件覆写）
  * @param {import('fastify').FastifyInstance} fastify
  */
 export function createGovernanceService(fastify) {
   /** @type {Map<string, { count: number, resetAt: number }>} */
   const memoryBuckets = new Map();
-  let rbacEpoch = 1;
-
-  // 角色权限变更时递增 epoch，立即让按角色集合缓存的权限条件失效
-  if (fastify.eventBus) {
-    fastify.eventBus.on(
-      EVENTS.RBAC_ROLE_PERMISSIONS_CHANGED,
-      () => {
-        rbacEpoch += 1;
-      },
-      { source: 'conversations-governance' }
-    );
-  }
 
   async function loadConfigFromDb() {
     const [row] = await db
@@ -280,11 +276,14 @@ export function createGovernanceService(fastify) {
     if (!userId) return false;
     if (fastify.permission?.hasPermission) {
       try {
-        const granted = await fastify.permission.hasPermission(
-          userId,
-          'conversation.bypass_privacy'
-        );
-        if (granted) return true;
+        if (
+          await fastify.permission.hasPermission(
+            userId,
+            'conversation.bypass_privacy'
+          )
+        ) {
+          return true;
+        }
       } catch {
         // 回退至基础角色判定
       }
@@ -295,92 +294,6 @@ export function createGovernanceService(fastify) {
       .where(eq(users.id, userId))
       .limit(1);
     return u?.role === 'admin';
-  }
-
-  /**
-   * 解析指定角色集合在站内信 RBAC 权限点上的授权状态与「显式覆写条件」（按角色集合缓存，避免逐请求裸查）
-   *
-   * 合并原则：
-   * - 角色未配某条件（null）代表「继承全局默认」，不会覆盖另一高阶角色（如 VIP）的显式提额；
-   * - 多角色同时显式配置同一条件时取更宽松值（rateLimit 取更高配额、accountAge 取更低天数）；
-   * - timeRanges：仅当全部授予角色均配置了 timeRange 时生效，保留完整区间列表做精确并集判断。
-   */
-  async function resolveRolePermission(userId, permissionSlug) {
-    if (!userId) return { granted: false, conditions: {} };
-    if (!fastify.permission) return { granted: true, conditions: {} };
-
-    if (await fastify.permission.hasRole(userId, 'admin')) {
-      return { granted: true, conditions: {} };
-    }
-
-    const userRoles = await fastify.permission.getUserRoles(userId);
-    const roleIds = userRoles
-      .map((r) => r.id)
-      .filter(Boolean)
-      .sort((a, b) => a - b);
-    if (roleIds.length === 0) {
-      return { granted: false, conditions: {} };
-    }
-
-    const fetcher = async () => {
-      const rows = await db
-        .select({
-          roleId: rolePermissions.roleId,
-          conditions: rolePermissions.conditions,
-        })
-        .from(rolePermissions)
-        .innerJoin(permissions, eq(rolePermissions.permissionId, permissions.id))
-        .where(
-          and(
-            inArray(rolePermissions.roleId, roleIds),
-            eq(permissions.slug, permissionSlug)
-          )
-        );
-
-      if (rows.length === 0) {
-        return { granted: false, conditions: {} };
-      }
-
-      const parsedList = rows.map((r) => parseConditionsJson(r.conditions) || {});
-      const effective = {};
-
-      const explicitRateLimits = parsedList
-        .map((c) => c.rateLimit)
-        .filter((rl) => rl && Number(rl.count) > 0 && PERIOD_SECONDS[rl.period]);
-      if (explicitRateLimits.length > 0) {
-        effective.rateLimit = explicitRateLimits.reduce((best, curr) =>
-          rateLimitPerDayScore(curr) > rateLimitPerDayScore(best) ? curr : best
-        );
-      }
-
-      const explicitAges = parsedList
-        .map((c) => c.accountAge)
-        .filter((v) => v !== undefined && v !== null && Number.isFinite(Number(v)));
-      if (explicitAges.length > 0) {
-        effective.accountAge = Math.min(
-          ...explicitAges.map((v) => Math.max(0, Number(v)))
-        );
-      }
-
-      const allHaveTimeRange = parsedList.every(
-        (c) => c.timeRange?.start && c.timeRange?.end
-      );
-      if (allHaveTimeRange) {
-        effective.timeRanges = parsedList.map((c) => ({
-          start: c.timeRange.start,
-          end: c.timeRange.end,
-        }));
-      }
-
-      return { granted: true, conditions: effective };
-    };
-
-    if (fastify.cache) {
-      const cacheKey = `conversations:rbac:v${rbacEpoch}:${roleIds.join(',')}:${permissionSlug}`;
-      return fastify.cache.remember(cacheKey, RBAC_PERM_CACHE_TTL_SECONDS, fetcher);
-    }
-
-    return fetcher();
   }
 
   function checkSensitiveWords(content, config) {
@@ -403,24 +316,8 @@ export function createGovernanceService(fastify) {
     return { allowed: true };
   }
 
-  function checkAccountAgeWithOverride(createdAt, rbacAccountAgeDays, config) {
+  function checkDefaultAccountAge(createdAt, config) {
     if (!createdAt) return { allowed: true };
-
-    if (rbacAccountAgeDays !== undefined) {
-      if (rbacAccountAgeDays <= 0) return { allowed: true };
-      const ageDays = Math.floor(
-        (Date.now() - new Date(createdAt).getTime()) / (1000 * 60 * 60 * 24)
-      );
-      if (ageDays < rbacAccountAgeDays) {
-        return {
-          allowed: false,
-          statusCode: 403,
-          reason: `账号注册需满 ${rbacAccountAgeDays} 天才能执行此操作（当前 ${ageDays} 天）`,
-        };
-      }
-      return { allowed: true };
-    }
-
     const minHours = Number(config?.minAccountAgeHours || 0);
     if (minHours <= 0) return { allowed: true };
 
@@ -436,17 +333,93 @@ export function createGovernanceService(fastify) {
   }
 
   /**
-   * 通用原子频控计数器（Redis 优先，异常降级内存桶）
+   * 校验单个权限点与非频控条件（accountAge / timeRange）：
+   * 读取多角色原始条件列表（避免底座 mergePermissionConditions 将 default user 的 null 条件吞并 VIP 覆写），
+   * 未配置 accountAge 时回退至 conversations_config.minAccountAgeHours 默认值。
    */
-  async function consumeWindowQuota(redisKey, maxCount, windowSeconds, errorMessage) {
+  async function inspectPermissionWithFallback(
+    userId,
+    permissionSlug,
+    senderCreatedAt,
+    config,
+    denyMessage
+  ) {
+    if (!fastify.permission) {
+      const ageCheck = checkDefaultAccountAge(senderCreatedAt, config);
+      return ageCheck.allowed ? { allowed: true, conditions: {} } : ageCheck;
+    }
+
+    const raw = await fastify.permission.getRawPermissionConditions(
+      userId,
+      permissionSlug
+    );
+    if (raw.isAdmin) {
+      return { allowed: true, conditions: {} };
+    }
+    if (!raw.granted) {
+      return {
+        allowed: false,
+        statusCode: 403,
+        reason: denyMessage,
+      };
+    }
+
+    const conditions = mergeGovernanceRoleConditions(raw.roleConditions);
+
+    if (Array.isArray(conditions.timeRanges) && conditions.timeRanges.length > 0) {
+      const now = new Date();
+      const currentMinutes = now.getHours() * 60 + now.getMinutes();
+      if (!conditions.timeRanges.some((tr) => isWithinTimeRange(tr, currentMinutes))) {
+        const label = conditions.timeRanges.map((tr) => `${tr.start}-${tr.end}`).join(' / ');
+        return {
+          allowed: false,
+          statusCode: 403,
+          reason: `当前时段不允许发送站内信，开放时段：${label}`,
+        };
+      }
+    }
+
+    if (conditions.accountAge !== undefined) {
+      const minDays = Number(conditions.accountAge);
+      if (minDays > 0 && senderCreatedAt) {
+        const ageDays = (Date.now() - new Date(senderCreatedAt).getTime()) / 86400000;
+        if (ageDays < minDays) {
+          return {
+            allowed: false,
+            statusCode: 403,
+            reason: `账号需注册满 ${minDays} 天后才能执行此操作`,
+          };
+        }
+      }
+    } else {
+      const ageCheck = checkDefaultAccountAge(senderCreatedAt, config);
+      if (!ageCheck.allowed) return ageCheck;
+    }
+
+    return { allowed: true, conditions };
+  }
+
+  /**
+   * 通用原子频控计数器（Redis EVAL Lua 原子递增与 TTL 保护，异常降级内存桶）
+   */
+  async function consumeWindowQuota(
+    redisKey,
+    maxCount,
+    windowSeconds,
+    errorMessage
+  ) {
     if (!maxCount || maxCount <= 0) return { allowed: true };
 
     if (fastify.redis) {
       try {
-        const current = await fastify.redis.incr(redisKey);
-        if (current === 1) {
-          await fastify.redis.expire(redisKey, windowSeconds);
-        }
+        const current = Number(
+          await fastify.redis.eval(
+            ATOMIC_RATE_LIMIT_LUA,
+            1,
+            redisKey,
+            windowSeconds
+          )
+        );
         if (current > maxCount) {
           return {
             allowed: false,
@@ -516,24 +489,14 @@ export function createGovernanceService(fastify) {
       };
     }
 
-    const sendPerm = await resolveRolePermission(senderId, 'conversation.send');
-    if (!sendPerm.granted) {
-      return {
-        allowed: false,
-        statusCode: 403,
-        reason: '你当前的角色暂不支持发送站内信',
-      };
-    }
-
-    const sendTimeCheck = checkTimeRanges(sendPerm.conditions.timeRanges);
-    if (!sendTimeCheck.allowed) return sendTimeCheck;
-
-    const sendAgeCheck = checkAccountAgeWithOverride(
+    const sendCheck = await inspectPermissionWithFallback(
+      senderId,
+      'conversation.send',
       senderCreatedAt,
-      sendPerm.conditions.accountAge,
-      config
+      config,
+      '你当前的角色暂不支持发送站内信'
     );
-    if (!sendAgeCheck.allowed) return sendAgeCheck;
+    if (!sendCheck.allowed) return sendCheck;
 
     const isInitiation =
       !conversation ||
@@ -541,36 +504,22 @@ export function createGovernanceService(fastify) {
 
     let initiateConditions = {};
     if (isInitiation) {
-      const initPerm = await resolveRolePermission(
+      const initCheck = await inspectPermissionWithFallback(
         senderId,
-        'conversation.initiate'
-      );
-      if (!initPerm.granted) {
-        return {
-          allowed: false,
-          statusCode: 403,
-          reason: '你当前的角色暂不支持向陌生人发起新站内信',
-        };
-      }
-
-      const initTimeCheck = checkTimeRanges(initPerm.conditions.timeRanges);
-      if (!initTimeCheck.allowed) return initTimeCheck;
-
-      const initAgeCheck = checkAccountAgeWithOverride(
+        'conversation.initiate',
         senderCreatedAt,
-        initPerm.conditions.accountAge,
-        config
+        config,
+        '你当前的角色暂不支持向陌生人发起新站内信'
       );
-      if (!initAgeCheck.allowed) return initAgeCheck;
-
-      initiateConditions = initPerm.conditions;
+      if (!initCheck.allowed) return initCheck;
+      initiateConditions = initCheck.conditions;
     }
 
     return {
       allowed: true,
       config,
       isInitiation,
-      sendConditions: sendPerm.conditions,
+      sendConditions: sendCheck.conditions,
       initiateConditions,
     };
   }
@@ -611,8 +560,12 @@ export function createGovernanceService(fastify) {
     // 2. 新建陌生人会话配额（RBAC conversation.initiate.rateLimit 覆写 > 全局 dailyNewDirectLimit）
     if (pre.isInitiation) {
       const initRl = pre.initiateConditions?.rateLimit;
-      const limitCount = initRl ? Number(initRl.count) : Number(config.dailyNewDirectLimit || 0);
-      const period = initRl ? initRl.period : 'day';
+      const hasCustomInitRl =
+        initRl && Number(initRl.count) > 0 && PERIOD_SECONDS[initRl.period];
+      const limitCount = hasCustomInitRl
+        ? Number(initRl.count)
+        : Number(config.dailyNewDirectLimit || 0);
+      const period = hasCustomInitRl ? initRl.period : 'day';
       if (limitCount > 0) {
         const secs = PERIOD_SECONDS[period] || 86400;
         const label = PERIOD_LABELS[period] || period;
@@ -630,8 +583,12 @@ export function createGovernanceService(fastify) {
 
     // 3. 发送频率控制（RBAC conversation.send.rateLimit 覆写 > 全局 rateLimitPerMinute）
     const sendRl = pre.sendConditions?.rateLimit;
-    const sendCount = sendRl ? Number(sendRl.count) : Number(config.rateLimitPerMinute || 0);
-    const sendPeriod = sendRl ? sendRl.period : 'minute';
+    const hasCustomSendRl =
+      sendRl && Number(sendRl.count) > 0 && PERIOD_SECONDS[sendRl.period];
+    const sendCount = hasCustomSendRl
+      ? Number(sendRl.count)
+      : Number(config.rateLimitPerMinute || 0);
+    const sendPeriod = hasCustomSendRl ? sendRl.period : 'minute';
     if (sendCount > 0) {
       const secs = PERIOD_SECONDS[sendPeriod] || 60;
       const label = PERIOD_LABELS[sendPeriod] || sendPeriod;
@@ -653,7 +610,6 @@ export function createGovernanceService(fastify) {
     getConfig,
     updateConfig,
     hasPrivacyBypass,
-    resolveRolePermission,
     checkSensitiveWords,
     checkPreSendPolicy,
     enforceOnSend,

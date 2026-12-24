@@ -6,10 +6,9 @@ import {
   userMemberships,
   membershipOrders,
 } from '../schema.js';
-import { eq, and, or, ilike, lt, desc, sql, count, inArray } from 'drizzle-orm';
+import { eq, and, lt, sql } from 'drizzle-orm';
 import { notificationService } from '../../../services/notificationService.js';
 import { normalizeDurationDays } from '../../../utils/duration.js';
-import { loadLedgerCurrencyMetaMap } from '../../../utils/commerce.js';
 import {
   memberErr,
   generateMembershipOrderNo,
@@ -291,6 +290,34 @@ export async function createPendingMembershipOrder(
 }
 
 /**
+ * 事务内按统一锁序锁定会员订单：先无锁获取 userId 并取用户级 advisory lock，
+ * 再行锁 membership_orders，防止履约/退款/撤回并发触发 AB-BA 死锁。
+ */
+async function lockMembershipOrderWithUserGuard(tx, orderNo) {
+  const [target] = await tx
+    .select({ userId: membershipOrders.userId })
+    .from(membershipOrders)
+    .where(eq(membershipOrders.orderNo, orderNo))
+    .limit(1);
+
+  if (!target) throw memberErr(`会员订单 ${orderNo} 不存在`, 404, 'ORDER_NOT_FOUND');
+
+  if (target.userId) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${target.userId}`}))`);
+  }
+
+  const [order] = await tx
+    .select()
+    .from(membershipOrders)
+    .where(eq(membershipOrders.orderNo, orderNo))
+    .for('update')
+    .limit(1);
+
+  if (!order) throw memberErr(`会员订单 ${orderNo} 不存在`, 404, 'ORDER_NOT_FOUND');
+  return order;
+}
+
+/**
  * 支付成功后履约待支付会员订单（幂等，支持复用外部支付事务）
  */
 export async function fulfillMembershipOrder(
@@ -306,20 +333,11 @@ export async function fulfillMembershipOrder(
 
   const run = async (tx) => {
     const now = new Date();
-    const [order] = await tx
-      .select()
-      .from(membershipOrders)
-      .where(eq(membershipOrders.orderNo, orderNo))
-      .for('update')
-      .limit(1);
-
-    if (!order) throw memberErr(`会员订单 ${orderNo} 不存在`, 404, 'ORDER_NOT_FOUND');
+    const order = await lockMembershipOrderWithUserGuard(tx, orderNo);
     if (order.status === 'fulfilled') return { order, alreadyFulfilled: true };
     if (order.status !== 'pending') {
       throw memberErr(`会员订单状态为 ${order.status}，无法履约`, 409, 'INVALID_ORDER_STATUS');
     }
-
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${order.userId}`}))`);
 
     const [plan] = await tx
       .select()
@@ -339,6 +357,7 @@ export async function fulfillMembershipOrder(
       orderNo: order.orderNo,
       now,
       onAfterCommit: registerHook,
+      allowExistingLifetime: true,
     });
 
     const [updatedOrder] = await tx
@@ -349,7 +368,11 @@ export async function fulfillMembershipOrder(
         paymentOrderNo: paymentOrderNo || order.paymentOrderNo,
         userMembershipId: granted.record.id,
         fulfilledAt: now,
-        metadata: { ...(order.metadata || {}), durationDays },
+        metadata: {
+          ...(order.metadata || {}),
+          durationDays,
+          ...(granted.alreadyLifetime ? { alreadyLifetimeAtFulfill: true } : {}),
+        },
       })
       .where(eq(membershipOrders.id, order.id))
       .returning();
@@ -464,14 +487,7 @@ export async function refundMembershipOrder(
 
   const run = async (tx) => {
     const now = new Date();
-    const [order] = await tx
-      .select()
-      .from(membershipOrders)
-      .where(eq(membershipOrders.orderNo, orderNo))
-      .for('update')
-      .limit(1);
-
-    if (!order) throw memberErr(`会员订单 ${orderNo} 不存在`, 404, 'ORDER_NOT_FOUND');
+    const order = await lockMembershipOrderWithUserGuard(tx, orderNo);
     if (order.status === 'refunded') return { order, alreadyRefunded: true };
 
     if (order.paymentChannel === 'admin_grant') {
@@ -496,10 +512,6 @@ export async function refundMembershipOrder(
 
     if (order.status !== 'fulfilled' && !force) {
       throw memberErr(`订单当前状态为 ${order.status}，无法退款`, 409, 'INVALID_ORDER_STATUS');
-    }
-
-    if (order.userId) {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${order.userId}`}))`);
     }
 
     const [updatedOrder] = await tx
@@ -752,22 +764,13 @@ export async function adminRevokeGrantOrder(
 
   const result = await db.transaction(async (tx) => {
     const now = new Date();
-    const [order] = await tx
-      .select()
-      .from(membershipOrders)
-      .where(eq(membershipOrders.orderNo, orderNo))
-      .for('update')
-      .limit(1);
-
-    if (!order) throw memberErr(`会员订单 ${orderNo} 不存在`, 404, 'ORDER_NOT_FOUND');
+    const order = await lockMembershipOrderWithUserGuard(tx, orderNo);
     if (order.paymentChannel === 'admin_grant' && order.status === 'revoked') {
       return { order, alreadyRevoked: true };
     }
     if (!order.userId) {
       throw memberErr('关联用户已不存在，无法撤回该授予记录', 400, 'USER_NOT_FOUND');
     }
-
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${order.userId}`}))`);
 
     const [[membership], [plan], latestRevoke] = await Promise.all([
       tx
@@ -855,206 +858,5 @@ export async function adminRevokeGrantOrder(
   return {
     message: result.stillActive ? '已撤回该笔授予并重算有效期' : '已撤回该笔授予并回收会员权限',
     ...result,
-  };
-}
-
-/**
- * 分页查询用户会员列表（管理端）
- */
-export async function listUserMemberships({
-  page = 1,
-  limit = 20,
-  userId = null,
-  planId = null,
-  status = null,
-} = {}) {
-  const offset = (page - 1) * limit;
-  const conditions = [];
-  if (userId) conditions.push(eq(userMemberships.userId, userId));
-  if (planId) conditions.push(eq(userMemberships.planId, planId));
-  if (status) conditions.push(eq(userMemberships.status, status));
-  const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
-
-  const [rows, [{ total }]] = await Promise.all([
-    db
-      .select({
-        record: userMemberships,
-        planName: membershipPlans.name,
-        planSlug: membershipPlans.slug,
-        planColor: membershipPlans.color,
-        tierLevel: membershipPlans.tierLevel,
-        username: users.username,
-        userName: users.name,
-        userAvatar: users.avatar,
-      })
-      .from(userMemberships)
-      .innerJoin(membershipPlans, eq(userMemberships.planId, membershipPlans.id))
-      .innerJoin(users, eq(userMemberships.userId, users.id))
-      .where(whereClause)
-      .orderBy(desc(userMemberships.updatedAt), desc(userMemberships.id))
-      .limit(limit)
-      .offset(offset),
-    db.select({ total: count() }).from(userMemberships).where(whereClause),
-  ]);
-
-  return {
-    items: rows.map((r) => ({
-      ...r.record,
-      planName: r.planName,
-      planSlug: r.planSlug,
-      planColor: r.planColor,
-      tierLevel: r.tierLevel,
-      user: {
-        id: r.record.userId,
-        username: r.username,
-        name: r.userName,
-        avatar: r.userAvatar,
-      },
-    })),
-    page,
-    limit,
-    total: Number(total || 0),
-  };
-}
-
-/**
- * 分页查询会员订单列表（用户端 & 管理端共用）
- */
-export async function listMembershipOrders({
-  userId = null,
-  status = null,
-  paymentChannel = null,
-  keyword = null,
-  page = 1,
-  limit = 20,
-  includeCanRevoke = false,
-  fastify = null,
-} = {}) {
-  const offset = (page - 1) * limit;
-  const conditions = [];
-  if (userId) conditions.push(eq(membershipOrders.userId, userId));
-  if (status) conditions.push(eq(membershipOrders.status, status));
-  if (paymentChannel) conditions.push(eq(membershipOrders.paymentChannel, paymentChannel));
-  if (keyword && String(keyword).trim()) {
-    const pattern = `%${String(keyword).trim()}%`;
-    conditions.push(
-      or(
-        ilike(membershipOrders.orderNo, pattern),
-        ilike(membershipOrders.paymentOrderNo, pattern)
-      )
-    );
-  }
-  const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
-
-  const [rows, [{ total }]] = await Promise.all([
-    db
-      .select({
-        order: membershipOrders,
-        username: users.username,
-        userName: users.name,
-        userAvatar: users.avatar,
-      })
-      .from(membershipOrders)
-      .leftJoin(users, eq(membershipOrders.userId, users.id))
-      .where(whereClause)
-      .orderBy(desc(membershipOrders.createdAt), desc(membershipOrders.id))
-      .limit(limit)
-      .offset(offset),
-    db.select({ total: count() }).from(membershipOrders).where(whereClause),
-  ]);
-
-  const ledgerCodes = rows
-    .filter((r) => r.order.paymentChannel === 'ledger' && r.order.settledCurrency)
-    .map((r) => r.order.settledCurrency);
-  const currencyMap = await loadLedgerCurrencyMetaMap(fastify?.ledger, ledgerCodes);
-
-  // 管理端批量计算后台授予单是否处于可撤回状态
-  const membershipMap = new Map();
-  const latestRevokeMap = new Map();
-  const now = new Date();
-  if (includeCanRevoke) {
-    const grantCandidates = rows.filter(
-      (r) => r.order.paymentChannel === 'admin_grant' && r.order.status === 'fulfilled' && r.order.userId
-    );
-    if (grantCandidates.length > 0) {
-      const candidateUserIds = [...new Set(grantCandidates.map((r) => r.order.userId))];
-      const candidatePlanIds = [...new Set(grantCandidates.map((r) => r.order.planId))];
-      const [membershipRows, revokeRows] = await Promise.all([
-        db
-          .select()
-          .from(userMemberships)
-          .where(
-            and(
-              inArray(userMemberships.userId, candidateUserIds),
-              inArray(userMemberships.planId, candidatePlanIds)
-            )
-          ),
-        db
-          .select({
-            id: membershipOrders.id,
-            userId: membershipOrders.userId,
-            planId: membershipOrders.planId,
-            fulfilledAt: membershipOrders.fulfilledAt,
-            createdAt: membershipOrders.createdAt,
-          })
-          .from(membershipOrders)
-          .where(
-            and(
-              inArray(membershipOrders.userId, candidateUserIds),
-              inArray(membershipOrders.planId, candidatePlanIds),
-              eq(membershipOrders.actionType, 'admin_revoke')
-            )
-          )
-          .orderBy(
-            desc(sql`COALESCE(${membershipOrders.fulfilledAt}, ${membershipOrders.createdAt})`),
-            desc(membershipOrders.id)
-          ),
-      ]);
-
-      for (const m of membershipRows) {
-        membershipMap.set(`${m.userId}:${m.planId}`, m);
-      }
-      for (const rev of revokeRows) {
-        const key = `${rev.userId}:${rev.planId}`;
-        if (!latestRevokeMap.has(key)) {
-          latestRevokeMap.set(key, rev);
-        }
-      }
-    }
-  }
-
-  return {
-    items: rows.map((r) => {
-      const curr =
-        r.order.paymentChannel === 'ledger' ? currencyMap.get(r.order.settledCurrency) : null;
-      const pairKey = r.order.userId ? `${r.order.userId}:${r.order.planId}` : null;
-      const canRevoke =
-        includeCanRevoke && pairKey
-          ? checkGrantOrderRevokeEligibility(
-              r.order,
-              membershipMap.get(pairKey) || null,
-              latestRevokeMap.get(pairKey) || null,
-              now
-            ).eligible
-          : false;
-      return {
-        ...r.order,
-        ...(includeCanRevoke ? { canRevoke } : {}),
-        currencyName: curr?.name || r.order.settledCurrency,
-        currencySymbol: curr?.symbol || '',
-        currencyPrecision: curr?.precision ?? 0,
-        user: r.order.userId
-          ? {
-              id: r.order.userId,
-              username: r.username,
-              name: r.userName,
-              avatar: r.userAvatar,
-            }
-          : null,
-      };
-    }),
-    page,
-    limit,
-    total: Number(total || 0),
   };
 }

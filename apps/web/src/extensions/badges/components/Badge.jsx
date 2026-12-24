@@ -11,7 +11,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import Time from '@/components/common/Time';
-import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
+import { useOptionalDefaultCurrencyName } from '@/extensions/client';
 
 /**
  * 通用勋章组件
@@ -29,7 +29,7 @@ export default function Badge({
   showTooltip = true,
   className = ''
 }) {
-  const currencyName = useDefaultCurrencyName();
+  const currencyName = useOptionalDefaultCurrencyName();
 
   // 处理传入的数据结构差异
   // 情况 1: 传入的是 userBadge 对象 (包含 badge 属性)

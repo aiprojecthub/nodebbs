@@ -9,12 +9,14 @@ import db from '../../db/index.js';
 import { moderationItems, users } from '../../db/schema.js';
 import { EVENTS } from '../../constants/events.js';
 import {
-  applyUserBanDb,
+  applyUserBanGuardedInTx,
   checkCanManageUser,
   finalizeUserBanEffects,
+  formatBanDurationLabel,
   getManageUserError,
+  validateBanDuration,
 } from '../user/index.js';
-import { BAN_DURATION_OPTIONS } from '../reports/constants.js';
+import { createServiceError } from '../../utils/http-helpers.js';
 import {
   DEFAULT_REJECT_REASONS,
   MAX_BATCH_REVIEW_COUNT,
@@ -36,24 +38,7 @@ import {
   resolveModeratorVisibility,
 } from './queryService.js';
 
-function createServiceError(statusCode, message, code, extra = null) {
-  const err = new Error(message);
-  err.statusCode = statusCode;
-  if (code) err.code = code;
-  if (extra && typeof extra === 'object') Object.assign(err, extra);
-  return err;
-}
-
 const SCREENER_DECISION_RANK = { pass: 0, review: 1, reject: 2 };
-
-function formatBanDurationLabel(durationMinutes) {
-  if (!durationMinutes || durationMinutes <= 0) return '永久封禁';
-  const matched = BAN_DURATION_OPTIONS.find((item) => item.value === durationMinutes);
-  if (matched) return matched.label;
-  if (durationMinutes % 1440 === 0) return `封禁 ${durationMinutes / 1440} 天`;
-  if (durationMinutes % 60 === 0) return `封禁 ${durationMinutes / 60} 小时`;
-  return `封禁 ${durationMinutes} 分钟`;
-}
 
 export class ModerationService {
   constructor(fastify) {
@@ -280,31 +265,39 @@ export class ModerationService {
     }
 
     // 3. 全量先审模式：校验 RBAC system.bypass_moderation（支持 accountAge / categories / timeRange）
+    //    注意：若角色配置的 system.bypass_moderation 带有 categories 条件，则不得泄漏至全局非分类审核类型（!adapter.supportsCategoryScope）
     let bypassed = false;
     if (this.fastify.permission && (request?.user || effectiveUserId)) {
       try {
-        if (request?.user) {
-          bypassed = await this.fastify.permission.can(
-            request,
-            'system.bypass_moderation',
-            context
-          );
-        } else if (effectiveUserId) {
-          // 无 request 时补查 userCreatedAt，避免 accountAge 条件被跳过
-          let permCtx = context;
-          if (!context?.userCreatedAt) {
+        if (request?.user?.isAdmin) {
+          bypassed = true;
+        } else {
+          const permCtx = { ...context };
+          if (request?.user?.createdAt !== undefined && permCtx.userCreatedAt === undefined) {
+            permCtx.userCreatedAt = request.user.createdAt;
+          } else if (permCtx.userCreatedAt === undefined && effectiveUserId) {
             const [u] = await db
               .select({ createdAt: users.createdAt })
               .from(users)
               .where(eq(users.id, effectiveUserId))
               .limit(1);
-            if (u?.createdAt) permCtx = { ...context, userCreatedAt: u.createdAt };
+            if (u?.createdAt) permCtx.userCreatedAt = u.createdAt;
           }
-          bypassed = await this.fastify.permission.hasPermission(
+
+          const inspectResult = await this.fastify.permission.inspect(
             effectiveUserId,
             'system.bypass_moderation',
             permCtx
           );
+
+          if (inspectResult.granted) {
+            const hasCategoryRestriction = Array.isArray(inspectResult.conditions?.categories);
+            if (hasCategoryRestriction && (!adapter.supportsCategoryScope || permCtx.categoryId === undefined)) {
+              bypassed = false;
+            } else {
+              bypassed = true;
+            }
+          }
         }
       } catch (err) {
         this.fastify.log.warn(err, '[内容审核] 评估 system.bypass_moderation 失败，按需审核降级');
@@ -359,7 +352,7 @@ export class ModerationService {
     let supersededItem = null;
     let savedRow = null;
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       const [existing] = await dbx
         .select()
         .from(moderationItems)
@@ -373,7 +366,6 @@ export class ModerationService {
         .limit(1);
 
       if (existing) {
-        supersededItem = existing;
         const [updated] = await dbx
           .update(moderationItems)
           .set({
@@ -389,10 +381,19 @@ export class ModerationService {
             meta: meta !== undefined ? meta : existing.meta,
             reason: null,
           })
-          .where(eq(moderationItems.id, existing.id))
+          .where(
+            and(
+              eq(moderationItems.id, existing.id),
+              eq(moderationItems.status, MODERATION_STATUSES.PENDING)
+            )
+          )
           .returning();
-        savedRow = updated;
-        break;
+        if (updated) {
+          supersededItem = existing;
+          savedRow = updated;
+          break;
+        }
+        // 若更新行数为 0，说明旧待审项刚刚被并发审批终结，继续向下插入新的 pending 记录
       }
 
       try {
@@ -419,7 +420,7 @@ export class ModerationService {
       } catch (err) {
         const pgCode = err?.code || err?.cause?.code;
         const constraint = err?.constraint || err?.cause?.constraint;
-        if (pgCode === '23505' && constraint === 'moderation_items_active_pending_uidx' && attempt === 0) {
+        if (pgCode === '23505' && constraint === 'moderation_items_active_pending_uidx' && attempt < 2) {
           continue;
         }
         throw err;
@@ -551,15 +552,115 @@ export class ModerationService {
     return saved;
   }
 
-  // ============ 生命周期撤回 / 取消 ============
+  // ============ 生命周期撤回 / 取消 / 范围同步 ============
 
-  async cancelPending({ targetType, targetId, reason = '源内容已删除或变更', tx = null }) {
-    return this.cancelPendingBatch({ targetType, targetIds: [targetId], reason, tx });
+  /**
+   * 同步更新待审项的 scopeKey 与可选 snapshot 字段（如话题迁移分类或合并回复时保持审核分权作用域一致）
+   */
+  async updatePendingItem({
+    targetType,
+    targetId,
+    scopeKey = undefined,
+    snapshotPatch = null,
+    tx = null,
+  }) {
+    const dbx = tx || db;
+    const [existing] = await dbx
+      .select({ id: moderationItems.id, snapshot: moderationItems.snapshot })
+      .from(moderationItems)
+      .where(
+        and(
+          eq(moderationItems.targetType, targetType),
+          eq(moderationItems.targetId, targetId),
+          eq(moderationItems.status, MODERATION_STATUSES.PENDING)
+        )
+      )
+      .limit(1);
+
+    if (!existing) return null;
+
+    const patch = {};
+    if (scopeKey !== undefined) patch.scopeKey = scopeKey;
+    if (snapshotPatch && typeof snapshotPatch === 'object') {
+      const currentSnapshot =
+        existing.snapshot && typeof existing.snapshot === 'object' ? existing.snapshot : {};
+      patch.snapshot = { ...currentSnapshot, ...snapshotPatch };
+    }
+    if (Object.keys(patch).length === 0) return existing;
+
+    const [updated] = await dbx
+      .update(moderationItems)
+      .set(patch)
+      .where(
+        and(
+          eq(moderationItems.id, existing.id),
+          eq(moderationItems.status, MODERATION_STATUSES.PENDING)
+        )
+      )
+      .returning();
+    return updated || null;
   }
 
-  async cancelPendingBatch({ targetType, targetIds, reason = '源内容已删除或变更', tx = null }) {
+  /**
+   * 批量查询给定 targetIds 中当前存在 pending 待审记录的 targetId 集合（单条 SELECT，消除循环内 N+1 探测）
+   * @returns {Promise<Set<number>>}
+   */
+  async getPendingTargetIds({ targetType, targetIds, tx = null }) {
+    const ids = [...new Set((targetIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (ids.length === 0) return new Set();
+
+    const dbx = tx || db;
+    const rows = await dbx
+      .select({ targetId: moderationItems.targetId })
+      .from(moderationItems)
+      .where(
+        and(
+          eq(moderationItems.targetType, targetType),
+          inArray(moderationItems.targetId, ids),
+          eq(moderationItems.status, MODERATION_STATUSES.PENDING)
+        )
+      );
+    return new Set(rows.map((r) => r.targetId));
+  }
+
+  /**
+   * 批量同步待审项的 scopeKey（单条 UPDATE，避免话题换版块时对子帖逐条 N+1 查询）
+   */
+  async updatePendingScopeBatch({ targetType, targetIds, scopeKey, tx = null }) {
+    const ids = [...new Set((targetIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (ids.length === 0 || scopeKey === undefined) return 0;
+
+    const dbx = tx || db;
+    const updated = await dbx
+      .update(moderationItems)
+      .set({ scopeKey })
+      .where(
+        and(
+          eq(moderationItems.targetType, targetType),
+          inArray(moderationItems.targetId, ids),
+          eq(moderationItems.status, MODERATION_STATUSES.PENDING)
+        )
+      )
+      .returning({ id: moderationItems.id });
+    return updated.length;
+  }
+
+  async cancelPending({ targetType, targetId, mode = null, reason = '源内容已删除或变更', tx = null }) {
+    return this.cancelPendingBatch({ targetType, targetIds: [targetId], mode, reason, tx });
+  }
+
+  async cancelPendingBatch({ targetType, targetIds, mode = null, reason = '源内容已删除或变更', tx = null }) {
     const ids = [...new Set((targetIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
     if (ids.length === 0) return [];
+
+    const conds = [
+      eq(moderationItems.targetType, targetType),
+      inArray(moderationItems.targetId, ids),
+      eq(moderationItems.status, MODERATION_STATUSES.PENDING),
+    ];
+    if (mode) {
+      conds.push(eq(moderationItems.mode, mode));
+    }
 
     const dbx = tx || db;
     const cancelled = await dbx
@@ -569,13 +670,7 @@ export class ModerationService {
         reason,
         reviewedAt: new Date(),
       })
-      .where(
-        and(
-          eq(moderationItems.targetType, targetType),
-          inArray(moderationItems.targetId, ids),
-          eq(moderationItems.status, MODERATION_STATUSES.PENDING)
-        )
-      )
+      .where(and(...conds))
       .returning();
 
     if (cancelled.length > 0 && !tx) {
@@ -742,6 +837,7 @@ export class ModerationService {
     }
 
     let banTargetUser = null;
+    let validatedBanDuration = null;
     if (action === 'reject' && userAction === 'ban') {
       if (!preItem.submittedBy) {
         throw createServiceError(400, '该审核项没有关联提交者，无法执行封禁');
@@ -762,6 +858,7 @@ export class ModerationService {
       if (!manageCheck.allowed) {
         throw createServiceError(403, getManageUserError('ban', manageCheck.code));
       }
+      validatedBanDuration = validateBanDuration(banDuration);
       banTargetUser = u;
     }
 
@@ -799,11 +896,12 @@ export class ModerationService {
       }
 
       if (banTargetUser) {
-        banResult = await applyUserBanDb(tx, {
+        banResult = await applyUserBanGuardedInTx(tx, {
           userId: banTargetUser.id,
           moderatorId: reviewerId,
-          duration: banDuration ?? null,
+          duration: validatedBanDuration,
           publicReason: finalReason || '提交违规内容被审核封禁',
+          now,
         });
         resolutionActions.push({
           scope: 'user',

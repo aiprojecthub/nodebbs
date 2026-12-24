@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
 import {
   RotateCcw,
   Gift,
@@ -35,12 +34,10 @@ import {
   formatOrderAmountParts,
 } from '@/extensions/shop/utils/orderHelpers';
 import { useAuth } from '@/contexts/AuthContext';
-import {
-  ShopOrderCodesDialog,
-  ShopOrderDetailDialog,
-  ShopOrderShipDialog,
-  ShopOrderRefundDialog,
-} from '@/extensions/shop/components/shared/ShopOrderDialogs';
+import { ShopOrderCodesDialog } from '@/extensions/shop/components/shared/ShopOrderCodesDialog';
+import { ShopOrderDetailDialog } from '@/extensions/shop/components/shared/ShopOrderDetailDialog';
+import { ShopOrderShipDialog } from '@/extensions/shop/components/shared/ShopOrderShipDialog';
+import { ShopOrderRefundDialog } from '@/extensions/shop/components/shared/ShopOrderRefundDialog';
 
 const SHOP_STATUS_OPTIONS = [
   { value: 'all', label: '全部状态' },
@@ -69,7 +66,6 @@ export function ShopOrdersTable({
   initialKeyword = '',
   initialPaymentChannel = 'all',
 }) {
-  const router = useRouter();
   const paymentEnabled = isExtensionEnabled('payment');
   const ledgerEnabled = isExtensionEnabled('ledger');
   const { user } = useAuth();
@@ -86,20 +82,11 @@ export function ShopOrdersTable({
 
   const [detailOrder, setDetailOrder] = useState(null);
   const [codesOrder, setCodesOrder] = useState(null);
-
   const [shipTarget, setShipTarget] = useState(null);
-  const [shipCarrier, setShipCarrier] = useState('');
-  const [shipTrackingNo, setShipTrackingNo] = useState('');
-  const [shipRemark, setShipRemark] = useState('');
-  const [shipping, setShipping] = useState(false);
+  const [refundTarget, setRefundTarget] = useState(null);
 
   const [cancellingOrderNo, setCancellingOrderNo] = useState(null);
   const paymentService = clientExtensionRegistry.getService('payment');
-
-  const [refundTarget, setRefundTarget] = useState(null);
-  const [refundReason, setRefundReason] = useState('');
-  const [refundRestock, setRefundRestock] = useState(false);
-  const [refunding, setRefunding] = useState(false);
 
   const limit = 20;
 
@@ -146,74 +133,9 @@ export function ShopOrdersTable({
     fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
   }, [page, statusFilter, paymentChannelFilter, keyword, fetchOrders]);
 
-  const openShipDialog = (row) => {
-    setShipTarget(row);
-    setShipCarrier(row.shippingInfo?.carrier || '');
-    setShipTrackingNo(row.shippingInfo?.trackingNo || '');
-    setShipRemark(row.shippingInfo?.remark || '');
-  };
-
-  const handleConfirmShip = async () => {
-    if (!shipTarget) return;
-    if (!shipCarrier.trim() && !shipTrackingNo.trim() && !shipRemark.trim()) {
-      toast.error('请至少填写快递公司、物流单号或发奖备注之一');
-      return;
-    }
-    setShipping(true);
-    try {
-      const res = await shopApi.admin.shipOrder(shipTarget.orderNo, {
-        carrier: shipCarrier.trim(),
-        trackingNo: shipTrackingNo.trim(),
-        remark: shipRemark.trim(),
-      });
-      toast.success(res.message || '发货成功');
-      setShipTarget(null);
-      fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
-    } catch (error) {
-      toast.error(error.message || '发货失败');
-    } finally {
-      setShipping(false);
-    }
-  };
-
-  const handleConfirmRefund = async () => {
-    if (!refundTarget) return;
-    setRefunding(true);
-    try {
-      const res = await shopApi.admin.refundOrder(refundTarget.orderNo, {
-        reason: refundReason.trim() || '管理员商城退款',
-        restock: refundRestock,
-      });
-      if (res?.alreadyRefunded) {
-        toast.info('该订单已完成退款');
-      } else if (res?.asyncPending) {
-        toast.success(
-          '已向支付渠道提交原路退款申请，渠道完成后将自动回收商品权益',
-          paymentEnabled && res?.paymentOrderNo
-            ? {
-                action: {
-                  label: '查看支付单',
-                  onClick: () =>
-                    router.push(buildAdminPaymentOrderHref({ keyword: res.paymentOrderNo })),
-                },
-              }
-            : undefined
-        );
-      } else if (refundTarget.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT) {
-        toast.success('原路退款成功，已自动处理权益回收');
-      } else {
-        toast.success('退款成功，已冲正资金流水并处理权益回收');
-      }
-      setRefundTarget(null);
-      setRefundReason('');
-      setRefundRestock(false);
-      fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
-    } catch (error) {
-      toast.error(error.message || '退款失败');
-    } finally {
-      setRefunding(false);
-    }
-  };
+  const refreshCurrentOrders = useCallback(() => {
+    fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
+  }, [fetchOrders, page, statusFilter, paymentChannelFilter, keyword]);
 
   const columns = [
     {
@@ -456,7 +378,7 @@ export function ShopOrdersTable({
                 variant={row.status === ORDER_STATUSES.AWAITING_FULFILLMENT ? 'default' : 'outline'}
                 size="sm"
                 className="h-7 px-2.5 text-xs gap-1"
-                onClick={() => openShipDialog(row)}
+                onClick={() => setShipTarget(row)}
               >
                 <Truck className="h-3.5 w-3.5" />
                 {row.status === ORDER_STATUSES.AWAITING_FULFILLMENT ? '发货' : '改物流'}
@@ -468,11 +390,7 @@ export function ShopOrdersTable({
                 variant="outline"
                 size="sm"
                 className="h-7 px-2 text-xs gap-1"
-                onClick={() => {
-                  setRefundTarget(row);
-                  setRefundReason('');
-                  setRefundRestock(false);
-                }}
+                onClick={() => setRefundTarget(row)}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 退款
@@ -513,7 +431,7 @@ export function ShopOrdersTable({
           setPage(1);
         }}
         searchPlaceholder="搜索商城单号 / 支付单号"
-        onRefresh={() => fetchOrders(page, statusFilter, paymentChannelFilter, keyword)}
+        onRefresh={refreshCurrentOrders}
       />
 
       <DataTable
@@ -537,14 +455,7 @@ export function ShopOrdersTable({
         <ShopOrderShipDialog
           target={shipTarget}
           onClose={() => setShipTarget(null)}
-          carrier={shipCarrier}
-          onCarrierChange={setShipCarrier}
-          trackingNo={shipTrackingNo}
-          onTrackingNoChange={setShipTrackingNo}
-          remark={shipRemark}
-          onRemarkChange={setShipRemark}
-          loading={shipping}
-          onSubmit={handleConfirmShip}
+          onSuccess={refreshCurrentOrders}
         />
       )}
 
@@ -552,12 +463,7 @@ export function ShopOrdersTable({
         <ShopOrderRefundDialog
           target={refundTarget}
           onClose={() => setRefundTarget(null)}
-          reason={refundReason}
-          onReasonChange={setRefundReason}
-          restock={refundRestock}
-          onRestockChange={setRefundRestock}
-          loading={refunding}
-          onSubmit={handleConfirmRefund}
+          onSuccess={refreshCurrentOrders}
         />
       )}
     </div>

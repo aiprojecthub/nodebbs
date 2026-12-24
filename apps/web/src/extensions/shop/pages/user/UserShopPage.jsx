@@ -15,7 +15,6 @@ import { useShopItems } from '@/extensions/shop/hooks/useShopItems';
 import { ItemTypeSelector } from '@/extensions/shop/components/shared/ItemTypeSelector';
 import { PurchaseDialog } from '@/extensions/shop/components/user/PurchaseDialog';
 import { ItemPurchaseSuccessDialog } from '@/extensions/shop/components/user/ItemPurchaseSuccessDialog';
-import { BadgeUnlockDialog } from '@/extensions/shop/components/user/BadgeUnlockDialog';
 import { ITEM_TYPES, FULFILLMENT_MODES, isSingleOwnItemType } from '@/extensions/shop/utils/itemTypes';
 import { ShopItemGrid } from '@/extensions/shop/components/user/ShopItemGrid';
 
@@ -51,6 +50,7 @@ export default function UserShopPage() {
   
   const paymentService = clientExtensionRegistry.getService('payment');
   const PaymentCheckoutDialog = paymentService?.CheckoutDialog;
+  const BadgeUnlockDialog = clientExtensionRegistry.getService('badges')?.UnlockDialog;
 
   const fetchAccounts = async () => {
     try {
@@ -103,7 +103,7 @@ export default function UserShopPage() {
         const res = await shopApi.createExternalOrder({
           itemId: selectedItem.id,
           quantity,
-          ...(isGift ? { receiverId, giftMessage: message } : {}),
+          ...(isGift ? { recipientId: receiverId, giftMessage: message } : {}),
           ...(buyerFormData ? { buyerFormData } : {}),
           provider: paymentProvider,
           scene,
@@ -132,8 +132,8 @@ export default function UserShopPage() {
           buyerFormData,
         });
 
-        // 显示成功反馈
-        if (selectedItem.type === 'badge') {
+        // 显示成功反馈（若 badges 扩展已禁用则回退至通用购买成功弹窗）
+        if (selectedItem.type === 'badge' && BadgeUnlockDialog) {
           setUnlockedBadge(selectedItem);
           setShowUnlockDialog(true);
         } else {
@@ -268,7 +268,7 @@ export default function UserShopPage() {
             if (ctx) {
               if (ctx.isGift) {
                 toast.success('赠送成功！');
-              } else if (ctx.item?.type === 'badge') {
+              } else if (ctx.item?.type === 'badge' && BadgeUnlockDialog) {
                 setUnlockedBadge(ctx.item);
                 setShowUnlockDialog(true);
               } else if (ctx.item) {
@@ -339,16 +339,18 @@ export default function UserShopPage() {
         onStay={() => setShowViewItemsDialog(false)}
       />
 
-      {/* 勋章解锁对话框 */}
-      <BadgeUnlockDialog
-        open={showUnlockDialog}
-        onOpenChange={setShowUnlockDialog}
-        badgeItem={unlockedBadge}
-        onViewBadges={() => {
-          setShowUnlockDialog(false);
-          router.push('/profile/badges');
-        }}
-      />
+      {/* 勋章解锁对话框（按需由 badges 扩展注入） */}
+      {BadgeUnlockDialog && (
+        <BadgeUnlockDialog
+          open={showUnlockDialog}
+          onOpenChange={setShowUnlockDialog}
+          badgeItem={unlockedBadge}
+          onViewBadges={() => {
+            setShowUnlockDialog(false);
+            router.push('/profile/badges');
+          }}
+        />
+      )}
     </div>
   );
 }

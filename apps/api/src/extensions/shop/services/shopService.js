@@ -26,7 +26,6 @@ export {
 export {
   buyItem,
   giftItem,
-  getShopOrders,
   createPendingOrder,
   fulfillOrder,
   cancelOrder,
@@ -35,3 +34,5 @@ export {
   shipOrder,
   adminGrantShopItem,
 } from './shopOrderService.js';
+
+export { getShopOrders } from './shopOrderQueryService.js';

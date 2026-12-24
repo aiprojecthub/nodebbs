@@ -401,7 +401,7 @@ export class PaymentService {
     } catch (error) {
       await db
         .update(paymentOrders)
-        .set({ status: PAYMENT_ORDER_STATUS.FAILED, closedAt: new Date() })
+        .set({ status: PAYMENT_ORDER_STATUS.FAILED, idempotencyKey: null, closedAt: new Date() })
         .where(eq(paymentOrders.id, order.id));
 
       if (typeof onChannelError === 'function') {
@@ -517,7 +517,7 @@ export class PaymentService {
         bizOrderNo: paid.bizOrderNo,
         userId: paid.userId,
         amount: paid.amount,
-        currency: paid.currency,
+        currency: paid.fiatCurrency,
         provider: paid.provider,
         paidAt: paid.paidAt,
       });
@@ -872,6 +872,13 @@ export class PaymentService {
           .where(eq(paymentOrders.id, refund.paymentOrderId))
           .limit(1);
         return { refund, order, deduplicated: true };
+      }
+      if (refund.status !== PAYMENT_REFUND_STATUS.PENDING) {
+        throw payErr(
+          `退款单 ${refundNo} 当前状态为 ${refund.status}，无法确认退款成功`,
+          409,
+          'INVALID_REFUND_STATUS'
+        );
       }
 
       const [order] = await tx

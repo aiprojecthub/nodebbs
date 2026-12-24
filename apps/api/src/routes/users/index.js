@@ -491,7 +491,7 @@ export default async function userRoutes(fastify, options) {
           name: { type: 'string', maxLength: 255 },
           bio: { type: 'string' },
           avatar: { type: 'string', maxLength: 500 },
-          messagePermission: { type: 'string', enum: ['everyone', 'disabled'] },
+          messagePermission: { type: 'string', enum: ['everyone', 'existing_only', 'disabled'] },
           contentVisibility: { type: 'string', enum: ['everyone', 'authenticated', 'private'] }
         }
       },
@@ -552,6 +552,11 @@ export default async function userRoutes(fastify, options) {
         if (evalResult.decision === 'approve') {
           const adapter = fastify.moderation.getAdapter(targetType);
           await adapter.apply(db, userId, { value });
+          await fastify.moderation.cancelPending({
+            targetType,
+            targetId: userId,
+            reason: '用户已提交新版本直接生效',
+          });
         } else {
           await fastify.moderation.stageChange({
             targetType,
@@ -591,6 +596,14 @@ export default async function userRoutes(fastify, options) {
     if (request.body.contentVisibility !== undefined) updates.contentVisibility = request.body.contentVisibility;
     if (Object.keys(updates).length > 0) {
       await db.update(users).set(updates).where(eq(users.id, userId));
+    }
+
+    if (request.body.messagePermission !== undefined || request.body.contentVisibility !== undefined) {
+      await fastify.eventBus?.emitAsync(EVENTS.USER_PREFERENCE_UPDATED, {
+        userId,
+        messagePermission: request.body.messagePermission,
+        contentVisibility: request.body.contentVisibility,
+      });
     }
 
     // 清除用户缓存

@@ -8,11 +8,21 @@ import {
 } from '../schema.js';
 import { eq, ne, and, or, asc, gt, isNull, count, inArray } from 'drizzle-orm';
 import { loadLedgerCurrencyMetaMap } from '../../../utils/commerce.js';
+import { normalizeDurationDays } from '../../../utils/duration.js';
 import {
   memberErr,
   normalizeFeatures,
   clearUserPermissionCaches,
 } from './membershipStateService.js';
+
+function parseOptionalPositiveInt(raw, fieldLabel, code = 'INVALID_PARAMETER') {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw memberErr(`${fieldLabel}必须为正整数`, 400, code);
+  }
+  return n;
+}
 
 const PUBLIC_PLANS_CACHE_KEY = 'membership:public_plans';
 const PUBLIC_PLANS_CACHE_TTL = 300;
@@ -175,7 +185,7 @@ export async function createPlan(fastify, data) {
 
     await assertUniqueTierLevel(tx, tierLevel);
 
-    let roleId = data.roleId ? Number(data.roleId) : null;
+    let roleId = parseOptionalPositiveInt(data.roleId, '绑定角色 ID', 'INVALID_ROLE_ID');
     if (roleId) {
       await assertValidMembershipRole(tx, roleId);
     }
@@ -264,7 +274,7 @@ export async function updatePlan(fastify, planId, data) {
       patch.tierLevel = nextTier;
     }
     if (data.roleId !== undefined) {
-      patch.roleId = data.roleId === null || data.roleId === '' ? null : Number(data.roleId);
+      patch.roleId = parseOptionalPositiveInt(data.roleId, '绑定角色 ID', 'INVALID_ROLE_ID');
       if (patch.roleId && patch.roleId !== existing.roleId) {
         await assertValidMembershipRole(tx, patch.roleId, planId);
       }
@@ -387,14 +397,11 @@ async function sanitizeSkuData(data, existing = null, fastify = null) {
       ? data.billingCycle
       : 'monthly';
   }
-  if (data.durationDays !== undefined) {
-    payload.durationDays =
-      data.durationDays === null || data.durationDays === ''
-        ? null
-        : Math.max(1, Math.floor(Number(data.durationDays)));
-  }
-  if (payload.billingCycle === 'lifetime') {
+  const effectiveBillingCycle = payload.billingCycle ?? existing?.billingCycle ?? 'monthly';
+  if (effectiveBillingCycle === 'lifetime') {
     payload.durationDays = null;
+  } else if (data.durationDays !== undefined) {
+    payload.durationDays = normalizeDurationDays(data.durationDays);
   }
   if (data.allowLedgerPay !== undefined) payload.allowLedgerPay = Boolean(data.allowLedgerPay);
   if (data.price !== undefined) payload.price = Math.max(0, Math.floor(Number(data.price) || 0));

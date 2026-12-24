@@ -21,6 +21,7 @@ const MESSAGE_SELECT_FIELDS = {
   type: messages.type,
   content: messages.content,
   metadata: messages.metadata,
+  replyToMessageId: messages.replyToMessageId,
   isRecalled: messages.isRecalled,
   recalledAt: messages.recalledAt,
   isRead: messages.isRead,
@@ -321,6 +322,7 @@ export function createMessageService(fastify, conversationService, governanceSer
       type: row.type || 'text',
       content: row.isRecalled ? '' : row.content,
       metadata: row.isRecalled ? null : row.metadata || null,
+      replyToMessageId: row.replyToMessageId || null,
       isRecalled: Boolean(row.isRecalled),
       recalledAt: row.recalledAt || null,
       isRead: Boolean(row.isRead),
@@ -526,6 +528,7 @@ export function createMessageService(fastify, conversationService, governanceSer
             type,
             content: trimmedContent,
             metadata,
+            replyToMessageId: replyToMessageId ?? null,
             clientMessageId: normalizedClientMsgId,
           })
           .returning();
@@ -684,7 +687,9 @@ export function createMessageService(fastify, conversationService, governanceSer
         userId: conversationParticipants.userId,
       })
       .from(conversationParticipants)
-      .where(and(...unreadConds));
+      .where(and(...unreadConds))
+      .orderBy(conversationParticipants.id)
+      .for('update');
 
     const affectedUserIds = [];
     for (const p of unreadParticipants) {
@@ -785,49 +790,61 @@ export function createMessageService(fastify, conversationService, governanceSer
    * @param {number} currentUserId
    */
   async function deleteMessageForUser(conversationId, messageId, currentUserId) {
-    const [msg] = await db
-      .select()
-      .from(messages)
-      .where(
-        and(
-          eq(messages.id, messageId),
-          eq(messages.conversationId, conversationId)
-        )
-      )
-      .limit(1);
-
-    if (!msg) {
-      throw createConversationError(404, '消息不存在');
-    }
-
-    const participant = await conversationService.getParticipant(
-      msg.conversationId,
-      currentUserId
-    );
-    if (!participant) {
-      throw createConversationError(403, '你没有权限删除该消息');
-    }
-
     let unreadDecremented = false;
 
     await db.transaction(async (tx) => {
+      // 按 messages -> conversationParticipants 固定加锁顺序申请 FOR SHARE 锁，
+      // 与 executeRecallInTx 的 UPDATE messages 严格串行化且无死锁风险，避免并发撤回+删除双扣未读数
+      const [lockedMsg] = await tx
+        .select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.id, messageId),
+            eq(messages.conversationId, conversationId)
+          )
+        )
+        .for('share')
+        .limit(1);
+
+      if (!lockedMsg) {
+        throw createConversationError(404, '消息不存在');
+      }
+
+      const [participant] = await tx
+        .select()
+        .from(conversationParticipants)
+        .where(
+          and(
+            eq(conversationParticipants.conversationId, lockedMsg.conversationId),
+            eq(conversationParticipants.userId, currentUserId),
+            isNull(conversationParticipants.leftAt)
+          )
+        )
+        .for('update')
+        .limit(1);
+
+      if (!participant) {
+        throw createConversationError(403, '你没有权限删除该消息');
+      }
+
       const inserted = await tx
         .insert(messageDeletions)
         .values({ messageId, userId: currentUserId })
         .onConflictDoNothing()
         .returning();
 
-      // 仅首次删除、未撤回、未清空且确属未读的消息才扣减未读数
+      // 仅首次删除、事务内确认未撤回、未清空且确属未读的消息才扣减未读数
       const isNotCleared =
         !participant.clearedBeforeMessageId ||
-        msg.id > participant.clearedBeforeMessageId;
+        lockedMsg.id > participant.clearedBeforeMessageId;
       const isUnreadByMe =
         inserted.length > 0 &&
-        !msg.isRecalled &&
+        !lockedMsg.isRecalled &&
         isNotCleared &&
-        msg.senderId !== currentUserId &&
+        lockedMsg.senderId !== currentUserId &&
         participant.unreadCount > 0 &&
-        (!participant.lastReadMessageId || msg.id > participant.lastReadMessageId);
+        (!participant.lastReadMessageId || lockedMsg.id > participant.lastReadMessageId);
 
       if (isUnreadByMe) {
         unreadDecremented = true;

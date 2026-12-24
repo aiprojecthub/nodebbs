@@ -1,16 +1,13 @@
 import db from '../../db/index.js';
 import { systemSettings } from '../../db/schema.js';
 import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '../../constants/oplog.js';
+import { MAX_BAN_DURATION_MINUTES } from '../../services/user/index.js';
+import { sendServiceError } from '../../utils/http-helpers.js';
 import {
   MAX_BATCH_REVIEW_COUNT,
   MODERATION_MODES,
   normalizeTypeMode,
 } from '../../services/moderation/constants.js';
-
-function handleServiceError(reply, err) {
-  const code = err?.statusCode && Number.isInteger(err.statusCode) ? err.statusCode : 400;
-  return reply.code(code).send({ error: err?.message || '审核操作失败' });
-}
 
 /**
  * 通用内容审核队列与策略配置路由（挂载在 /api/moderation 下）
@@ -31,9 +28,9 @@ export default async function queueModerationRoutes(fastify) {
           operation: { type: 'string', enum: ['create', 'edit', 'resubmit', 'all'] },
           triggerSource: { type: 'string', enum: ['manual', 'auto_screener', 'resubmit', 'all'] },
           search: { type: 'string' },
-          submittedBy: { type: 'number' },
-          page: { type: 'number', default: 1, minimum: 1 },
-          limit: { type: 'number', default: 20, minimum: 1, maximum: 100 },
+          submittedBy: { type: 'integer', minimum: 1 },
+          page: { type: 'integer', default: 1, minimum: 1 },
+          limit: { type: 'integer', default: 20, minimum: 1, maximum: 100 },
         },
       },
     },
@@ -83,14 +80,17 @@ export default async function queueModerationRoutes(fastify) {
       params: {
         type: 'object',
         required: ['id'],
-        properties: { id: { type: 'number' } },
+        properties: { id: { type: 'integer', minimum: 1 } },
       },
     },
   }, async (request, reply) => {
     try {
       return await fastify.moderation.getItemDetail(request, request.params.id);
     } catch (err) {
-      return handleServiceError(reply, err);
+      return sendServiceError(reply, err, '获取审核项详情失败', {
+        log: fastify.log,
+        logMessage: '[内容审核] 获取审核项详情失败',
+      });
     }
   });
 
@@ -107,7 +107,7 @@ export default async function queueModerationRoutes(fastify) {
         properties: {
           itemIds: {
             type: 'array',
-            items: { type: 'number' },
+            items: { type: 'integer', minimum: 1 },
             minItems: 1,
             maxItems: MAX_BATCH_REVIEW_COUNT,
           },
@@ -139,7 +139,10 @@ export default async function queueModerationRoutes(fastify) {
         ...result,
       };
     } catch (err) {
-      return handleServiceError(reply, err);
+      return sendServiceError(reply, err, '批量审核操作失败', {
+        log: fastify.log,
+        logMessage: '[内容审核] 批量审核失败',
+      });
     }
   });
 
@@ -153,7 +156,7 @@ export default async function queueModerationRoutes(fastify) {
       params: {
         type: 'object',
         required: ['id'],
-        properties: { id: { type: 'number' } },
+        properties: { id: { type: 'integer', minimum: 1 } },
       },
     },
   }, async (request, reply) => {
@@ -167,7 +170,10 @@ export default async function queueModerationRoutes(fastify) {
       });
       return { message: '已通过', item };
     } catch (err) {
-      return handleServiceError(reply, err);
+      return sendServiceError(reply, err, '审核通过失败', {
+        log: fastify.log,
+        logMessage: '[内容审核] 审核通过失败',
+      });
     }
   });
 
@@ -181,7 +187,7 @@ export default async function queueModerationRoutes(fastify) {
       params: {
         type: 'object',
         required: ['id'],
-        properties: { id: { type: 'number' } },
+        properties: { id: { type: 'integer', minimum: 1 } },
       },
       body: {
         type: 'object',
@@ -190,7 +196,11 @@ export default async function queueModerationRoutes(fastify) {
           reason: { type: 'string', maxLength: 500 },
           targetAction: { type: 'string', maxLength: 50 },
           userAction: { type: 'string', enum: ['none', 'ban'] },
-          banDuration: { type: ['number', 'null'] },
+          banDuration: {
+            type: ['integer', 'null'],
+            minimum: 1,
+            maximum: MAX_BAN_DURATION_MINUTES,
+          },
         },
       },
     },
@@ -211,7 +221,10 @@ export default async function queueModerationRoutes(fastify) {
       });
       return { message: '已驳回', item };
     } catch (err) {
-      return handleServiceError(reply, err);
+      return sendServiceError(reply, err, '审核驳回失败', {
+        log: fastify.log,
+        logMessage: '[内容审核] 审核驳回失败',
+      });
     }
   });
 

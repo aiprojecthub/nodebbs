@@ -33,7 +33,7 @@ import {
 } from '../services/shopPaymentService.js';
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 /** 共享商品创建/编辑字段 Schema */
 const SHOP_ITEM_BODY_PROPERTIES = {
@@ -123,12 +123,16 @@ export default async function shopRoutes(fastify) {
       else if (includeInactive === true || includeInactive === 'true') isActiveFilter = null;
     }
 
+    const isAdminManagementQuery =
+      canManageShop &&
+      (Boolean(status) || includeInactive === true || includeInactive === 'true');
+
     return await getShopItems({
       page,
       limit,
       type,
       isActive: isActiveFilter,
-      includeStats: canManageShop && isActiveFilter !== true,
+      includeStats: isAdminManagementQuery,
       userId: request.user?.id || null,
       shop: fastify.shop,
     });
@@ -189,9 +193,9 @@ export default async function shopRoutes(fastify) {
       params: ITEM_ID_PARAMS,
       body: {
         type: 'object',
-        required: ['recipientId'],
         properties: {
-          recipientId: { type: 'integer' },
+          recipientId: { type: 'integer', minimum: 1 },
+          receiverId: { type: 'integer', minimum: 1 },
           message: { type: 'string', maxLength: 200 },
           quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
           idempotencyKey: { type: 'string', maxLength: 128 },
@@ -199,11 +203,15 @@ export default async function shopRoutes(fastify) {
         },
       },
     },
-  }, async (request) => {
-    const { recipientId, message, quantity = 1, buyerFormData = null } = request.body;
+  }, async (request, reply) => {
+    const { recipientId, receiverId, message, quantity = 1, buyerFormData = null } = request.body || {};
+    const targetRecipientId = recipientId ?? receiverId;
+    if (!targetRecipientId) {
+      return reply.code(400).send({ error: '请指定获赠用户' });
+    }
     const idempotencyKey =
       request.body?.idempotencyKey || request.headers['idempotency-key'] || null;
-    return await giftItem(request.user.id, recipientId, request.params.itemId, message, quantity, {
+    return await giftItem(request.user.id, targetRecipientId, request.params.itemId, message, quantity, {
       ledger: fastify.ledger,
       shop: fastify.shop,
       idempotencyKey,
@@ -240,7 +248,9 @@ export default async function shopRoutes(fastify) {
       params: USER_ITEM_ID_PARAMS,
     },
   }, async (request) => {
-    return await equipItem(request.user.id, request.params.userItemId);
+    const result = await equipItem(request.user.id, request.params.userItemId);
+    const avatarFrame = await getEquippedAvatarFrame(request.user.id);
+    return { ...result, avatarFrame };
   });
 
   fastify.post('/my-items/:userItemId/unequip', {
@@ -252,7 +262,9 @@ export default async function shopRoutes(fastify) {
       params: USER_ITEM_ID_PARAMS,
     },
   }, async (request) => {
-    return await unequipItem(request.user.id, request.params.userItemId);
+    const result = await unequipItem(request.user.id, request.params.userItemId);
+    const avatarFrame = await getEquippedAvatarFrame(request.user.id);
+    return { ...result, avatarFrame };
   });
 
   fastify.get('/users/:userId/avatar-frame', {
@@ -327,7 +339,8 @@ export default async function shopRoutes(fastify) {
         properties: {
           itemId: { type: 'integer' },
           quantity: { type: 'integer', minimum: 1, maximum: 99, default: 1 },
-          recipientId: { type: 'integer' },
+          recipientId: { type: 'integer', minimum: 1 },
+          receiverId: { type: 'integer', minimum: 1 },
           giftMessage: { type: 'string', maxLength: 200 },
           buyerFormData: { type: ['object', 'null'] },
           provider: { type: 'string', minLength: 1, maxLength: 30 },
@@ -343,6 +356,7 @@ export default async function shopRoutes(fastify) {
       itemId,
       quantity = 1,
       recipientId = null,
+      receiverId = null,
       giftMessage = null,
       buyerFormData = null,
       provider,
@@ -350,22 +364,23 @@ export default async function shopRoutes(fastify) {
       returnUrl,
       openid,
     } = request.body;
+    const targetRecipientId = recipientId ?? receiverId ?? null;
 
-    if (recipientId && recipientId === request.user.id) {
+    if (targetRecipientId && targetRecipientId === request.user.id) {
       return reply.code(400).send({ error: '不能赠送给自己，请直接购买' });
     }
-    if (recipientId) {
+    if (targetRecipientId) {
       const [receiver] = await db
         .select({ id: users.id })
         .from(users)
-        .where(eq(users.id, recipientId))
+        .where(and(eq(users.id, targetRecipientId), eq(users.isDeleted, false)))
         .limit(1);
       if (!receiver) return reply.code(404).send({ error: '接收用户不存在' });
     }
 
     return await createShopExternalPaymentOrder(fastify, {
       userId: request.user.id,
-      recipientUserId: recipientId || request.user.id,
+      recipientUserId: targetRecipientId || request.user.id,
       itemId,
       quantity,
       giftMessage,

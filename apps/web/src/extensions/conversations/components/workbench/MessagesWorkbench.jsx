@@ -40,11 +40,16 @@ export function MessagesWorkbench({ activeConversationId = null }) {
   const router = useRouter();
   const { user } = useAuth();
   const { hasPermission } = usePermission();
+  const {
+    enabled: conversationsEnabled,
+    subscribe,
+    notifyConversationRead,
+    refreshUnreadCount,
+  } = useConversations();
+  const hasBypass = hasPermission('conversation.bypass_privacy');
   const canInitiate =
-    hasPermission('conversation.initiate') ||
-    hasPermission('conversation.bypass_privacy');
-  const { subscribe, notifyConversationRead, refreshUnreadCount } =
-    useConversations();
+    hasBypass ||
+    (conversationsEnabled !== false && hasPermission('conversation.initiate'));
 
   const [conversations, setConversations] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -123,6 +128,9 @@ export function MessagesWorkbench({ activeConversationId = null }) {
     },
     [user?.id, filter, debouncedQuery]
   );
+
+  const fetchListRef = useRef(fetchList);
+  fetchListRef.current = fetchList;
 
   useEffect(() => {
     fetchList(1, false);
@@ -238,15 +246,23 @@ export function MessagesWorkbench({ activeConversationId = null }) {
   );
 
   const handleConversationUpdated = useCallback((convId, patch) => {
-    setConversations((prev) => {
-      const exists = prev.some((c) => Number(c.id) === Number(convId));
-      if (!exists) return prev;
-      return sortConversations(
+    const exists = conversationsRef.current.some(
+      (c) => Number(c.id) === Number(convId)
+    );
+    if (!exists) {
+      // 断线或重连期间向新建会话发送了首条消息：主动拉取首页以显示在左侧列表
+      if (patch?.latestMessage) {
+        fetchListRef.current?.(1, false);
+      }
+      return;
+    }
+    setConversations((prev) =>
+      sortConversations(
         prev.map((c) =>
           Number(c.id) === Number(convId) ? { ...c, ...patch } : c
         )
-      );
-    });
+      )
+    );
   }, []);
 
   const handleTogglePin = async (conv) => {

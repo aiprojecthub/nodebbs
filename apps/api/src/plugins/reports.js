@@ -25,6 +25,17 @@ async function reportsPlugin(fastify) {
     });
   }
 
+  if (fastify.userLifecycle) {
+    fastify.userLifecycle.registerBeforeDelete('reports-reporter-cleanup', async (userId, context = {}) => {
+      context.affectedReportCaseIds = await service.findCaseIdsByReporter(userId);
+    });
+    fastify.userLifecycle.registerAfterDelete('reports-reporter-cleanup', async (_userId, context = {}) => {
+      if (Array.isArray(context.affectedReportCaseIds) && context.affectedReportCaseIds.length > 0) {
+        await service.recalculateCasesAfterReporterDelete(context.affectedReportCaseIds);
+      }
+    });
+  }
+
   fastify.log.info(`[举报管理] 服务已注册（内置目标: ${service.listTargetTypes().join(', ')}）`);
 }
 

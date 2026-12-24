@@ -2,10 +2,10 @@ import { eq, inArray } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { users } from '../../db/schema.js';
 import { isUserEffectivelyBanned } from '../user/index.js';
+import { truncateText } from '../../utils/normalization.js';
 import {
   USER_REPORT_REASONS,
   MAX_SNAPSHOT_EXCERPT_LENGTH,
-  truncateText,
 } from './constants.js';
 
 /**
@@ -122,6 +122,18 @@ export function createUserReportTarget() {
           statusLabel: row.isDeleted ? '已注销' : banned ? '已封禁' : null,
           href: row.isDeleted ? null : `/users/${row.username}`,
         });
+      }
+
+      for (const id of targetIds) {
+        if (!map.has(id)) {
+          map.set(id, {
+            exists: false,
+            isDeleted: true,
+            isBanned: false,
+            statusLabel: '已注销',
+            href: null,
+          });
+        }
       }
       return map;
     },

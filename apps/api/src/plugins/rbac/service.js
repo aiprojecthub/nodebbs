@@ -67,15 +67,17 @@ function mergePermissionConditions(cond1, cond2) {
         break;
         
       case 'rateLimit':
-        // rateLimit: 取较大的 count（更多次数 = 更宽松）
+        // rateLimit: 按单位时间频率比较（更大速率 = 更宽松）
         if (val1.period === val2.period) {
           merged.rateLimit = {
             count: Math.max(val1.count, val2.count),
             period: val1.period,
           };
         } else {
-          // 周期不同时，转换为统一周期再比较（简化处理：取 count 较大的）
-          merged.rateLimit = val1.count >= val2.count ? val1 : val2;
+          const periodSecs = { minute: 60, hour: 3600, day: 86400 };
+          const rate1 = (Number(val1.count) || 0) / (periodSecs[val1.period] || 60);
+          const rate2 = (Number(val2.count) || 0) / (periodSecs[val2.period] || 60);
+          merged.rateLimit = rate1 >= rate2 ? val1 : val2;
         }
         break;
         
@@ -302,6 +304,45 @@ class PermissionService {
     }
 
     return Array.from(permMap.values());
+  }
+
+  /**
+   * 获取用户在指定权限点上，来自各个有效角色的原始条件列表（未做 null 吞并）
+   * 适用于「conditions = null 代表继承全局默认值，显式配置代表角色覆写」的治理场景。
+   * @param {number|null} userId
+   * @param {string} permissionSlug
+   * @returns {Promise<{ granted: boolean, isAdmin: boolean, roleConditions: Array<Object|null> }>}
+   */
+  async getRawPermissionConditions(userId, permissionSlug) {
+    if (!userId) {
+      return { granted: false, isAdmin: false, roleConditions: [] };
+    }
+    if (await this.hasRole(userId, 'admin')) {
+      return { granted: true, isAdmin: true, roleConditions: [null] };
+    }
+
+    const userRolesList = await this.getUserRoles(userId);
+    if (!userRolesList.length) {
+      return { granted: false, isAdmin: false, roleConditions: [] };
+    }
+
+    const allRolePerms = await Promise.all(
+      userRolesList.map((r) => this._getRolePermissionsCached(r.id, r.slug))
+    );
+
+    const roleConditions = [];
+    for (const rolePerms of allRolePerms) {
+      const matched = rolePerms.find((p) => p.slug === permissionSlug);
+      if (matched) {
+        roleConditions.push(matched.conditions || null);
+      }
+    }
+
+    return {
+      granted: roleConditions.length > 0,
+      isAdmin: false,
+      roleConditions,
+    };
   }
 
   /**

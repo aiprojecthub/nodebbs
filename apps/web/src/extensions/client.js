@@ -21,6 +21,7 @@ import { EmojiProvider } from '@/components/common/Emoji/EmojiProvider';
 import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
 import { paymentApi } from '@/extensions/payment/api';
 import { badgesApi } from '@/extensions/badges/api';
+import { BadgeUnlockDialog } from '@/extensions/badges/components/BadgeUnlockDialog';
 import { AvatarFrameSettingsLink } from '@/extensions/shop/components/user/AvatarFrameSettingsLink';
 import {
   HeaderMembershipSubtitle,
@@ -115,6 +116,7 @@ const CLIENT_BINDINGS = {
   badges: {
     service: {
       api: badgesApi,
+      UnlockDialog: BadgeUnlockDialog,
     },
   },
   conversations: {
@@ -287,4 +289,9 @@ export function useOptionalPayment() {
 
 export function useOptionalLedger() {
   return useLedger();
+}
+
+export function useOptionalDefaultCurrencyName(fallback = '积分') {
+  const { defaultCurrency } = useLedger();
+  return defaultCurrency?.name || fallback;
 }

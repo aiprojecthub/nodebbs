@@ -255,10 +255,30 @@ export async function assertCanAcquirePlan(tx, userId, plan, now = new Date()) {
 export async function grantPlanDurationInTx(
   tx,
   fastify,
-  { userId, plan, durationDays = null, source = 'purchase', orderNo = null, now = new Date(), onAfterCommit = null }
+  {
+    userId,
+    plan,
+    durationDays = null,
+    source = 'purchase',
+    orderNo = null,
+    now = new Date(),
+    onAfterCommit = null,
+    allowExistingLifetime = false,
+  }
 ) {
-  const existing = await assertCanAcquirePlan(tx, userId, plan, now);
+  let existing = null;
+  if (allowExistingLifetime) {
+    const [found] = await tx
+      .select()
+      .from(userMemberships)
+      .where(and(eq(userMemberships.userId, userId), eq(userMemberships.planId, plan.id)))
+      .limit(1);
+    existing = found || null;
+  } else {
+    existing = await assertCanAcquirePlan(tx, userId, plan, now);
+  }
   const currentlyActive = isMembershipRecordActive(existing, now);
+  const alreadyLifetime = Boolean(currentlyActive && existing.expiresAt === null);
 
   const { expiresAt } = computeStackedExpiry(
     currentlyActive ? existing.expiresAt : null,
@@ -291,7 +311,7 @@ export async function grantPlanDurationInTx(
         status: 'active',
         startsAt: nextStartsAt,
         expiresAt,
-        source,
+        source: alreadyLifetime ? existing.source : source,
         lastOrderNo: orderNo,
         expiringNotifiedAt: null,
         revokedReason: null,
@@ -312,6 +332,7 @@ export async function grantPlanDurationInTx(
     record: saved,
     actionType,
     expiresAt,
+    alreadyLifetime,
   };
 }
 

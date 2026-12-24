@@ -13,6 +13,7 @@ import {
   DEFAULT_WEBHOOK_CHANNEL,
   getWebhookChannelAdapter,
   isValidWebhookChannel,
+  normalizeUrlForCompare,
   validateChannelInputs,
 } from './webhookChannels.js';
 
@@ -165,6 +166,17 @@ export function buildWebhookAuditSummary(prevRaw, nextRaw) {
 }
 
 /**
+ * 判断两个 Webhook 地址在给定渠道默认地址规则下是否指向同一有效目标地址
+ */
+export function isSameEffectiveWebhookUrl(urlA, urlB, adapter) {
+  const effA = (typeof urlA === 'string' && urlA.trim()) || adapter?.defaultUrl || '';
+  const effB = (typeof urlB === 'string' && urlB.trim()) || adapter?.defaultUrl || '';
+  if (!effA && !effB) return true;
+  if (!effA || !effB) return false;
+  return normalizeUrlForCompare(effA) === normalizeUrlForCompare(effB);
+}
+
+/**
  * 校验并规范化 PATCH /api/settings/webhook_config 的提交值
  */
 export function validateWebhookConfig(value, context = {}) {
@@ -187,6 +199,7 @@ export function validateWebhookConfig(value, context = {}) {
 
   // 先解析密钥更新语义，以便与公共渠道校验复用
   let storedSecret = '';
+  const url = typeof value.url === 'string' ? value.url.trim() : '';
   const isSameChannel = channel === existing.channel;
   if (adapter.secretMode === 'none' || value.clearSecret === true) {
     storedSecret = '';
@@ -198,15 +211,26 @@ export function validateWebhookConfig(value, context = {}) {
         error: `${adapter.secretLabel || '密钥'}长度不能超过 ${MAX_SECRET_LENGTH} 个字符`,
       };
     }
+    if (typeof adapter.validateSecret === 'function') {
+      const secretErr = adapter.validateSecret(newSecret);
+      if (secretErr) {
+        return { valid: false, error: secretErr };
+      }
+    }
     storedSecret = encryptSecret(newSecret);
   } else if (isSameChannel && existing.secret) {
+    if (!isSameEffectiveWebhookUrl(url, existing.url, adapter)) {
+      return {
+        valid: false,
+        error: '修改推送地址后请重新填写密钥，或点击「清除」清空已保存密钥',
+      };
+    }
     storedSecret = isEncryptedSecret(existing.secret)
       ? existing.secret
       : encryptSecret(existing.secret);
   }
 
   // 复用公共渠道前置校验（URL 静态 SSRF + 渠道专属 URL 规则 + extraFields + 必填凭据）
-  const url = typeof value.url === 'string' ? value.url.trim() : '';
   const channelCheck = validateChannelInputs({
     channel,
     url,

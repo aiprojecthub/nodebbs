@@ -33,6 +33,7 @@ import {
   publishApprovedPostEffects,
   publishApprovedTopicEffects,
 } from '../../services/publishEffects.js';
+import { recalcTopicPostCountersAfterDeleteInTx } from '../../services/forumMutationHelpers.js';
 import { getPostHref } from '../../utils/postHelpers.js';
 
 const DEFAULT_CURRENCY_CODE = 'credits';
@@ -1071,6 +1072,10 @@ export default async function postRoutes(fastify, options) {
       return reply.code(404).send({ error: '帖子不存在' });
     }
 
+    if (post.postNumber === 1) {
+      return reply.code(400).send({ error: '请通过编辑话题接口修改主帖' });
+    }
+
     // 获取话题以检查分类权限与标题快照
     const [topic] = await db.select({ categoryId: topics.categoryId, title: topics.title })
       .from(topics).where(eq(topics.id, post.topicId)).limit(1);
@@ -1173,9 +1178,12 @@ export default async function postRoutes(fastify, options) {
         };
       }
 
-      if (evalResult.decision === 'review' && (previousStatus === 'rejected' || previousStatus === 'pending')) {
+      if (
+        previousStatus === 'pending' ||
+        (previousStatus === 'rejected' && evalResult.decision === 'review')
+      ) {
         nextApprovalStatus = 'pending';
-      } else if (evalResult.decision === 'approve' && previousStatus === 'rejected') {
+      } else if (previousStatus === 'rejected' && evalResult.decision === 'approve') {
         nextApprovalStatus = 'approved';
       }
     }
@@ -1189,34 +1197,95 @@ export default async function postRoutes(fastify, options) {
       ...(nextApprovalStatus ? { approvalStatus: nextApprovalStatus } : {}),
     };
 
+    // 事务行锁保护审核状态跃迁（pending/rejected）与计数同步，防止并发审批/重提双计或覆盖
+    const txResult = await db.transaction(async (tx) => {
+      const [lockedPost] = await tx
+        .select()
+        .from(posts)
+        .where(eq(posts.id, id))
+        .for('update')
+        .limit(1);
+
+      if (!lockedPost || lockedPost.isDeleted) {
+        return { notFound: true };
+      }
+
+      if (nextApprovalStatus && lockedPost.approvalStatus !== previousStatus) {
+        return { conflict: true };
+      }
+
+      const updateWhere =
+        nextApprovalStatus === 'approved'
+          ? and(eq(posts.id, id), eq(posts.approvalStatus, 'rejected'))
+          : eq(posts.id, id);
+
+      const [updatedPost] = await tx
+        .update(posts)
+        .set(updates)
+        .where(updateWhere)
+        .returning();
+
+      if (!updatedPost) {
+        return { conflict: true };
+      }
+
+      // 若被拒回复直接放行，在同一事务内补齐公开计数（防双增）
+      if (nextApprovalStatus === 'approved') {
+        await applyApprovedPostCountersInTx(tx, updatedPost);
+      }
+
+      return {
+        updatedPost,
+        previousContent: lockedPost.content,
+        didTransitionToApproved: nextApprovalStatus === 'approved',
+      };
+    });
+
+    if (txResult.notFound) {
+      return reply.code(404).send({ error: '帖子不存在' });
+    }
+    if (txResult.conflict) {
+      return reply.code(409).send({ error: '回复审核状态已变更，请刷新后重试' });
+    }
+
+    const { updatedPost, previousContent, didTransitionToApproved } = txResult;
+
     // 记录编辑历史快照（用于 Diff 与回滚）
     await recordPostRevision({
       postId: id,
       topicId: post.topicId,
       editorId: request.user.id,
-      previousContent: post.content,
+      previousContent,
       newContent: content,
       reason: editReason || null,
     }).catch((revErr) => fastify.log.error(revErr, '记录回复编辑历史失败'));
 
-    const [updatedPost] = await db
-      .update(posts)
-      .set(updates)
-      .where(eq(posts.id, id))
-      .returning();
-
-    // 管理者直接编辑回复时，自动取消冲突的待审暂存修订
+    // 管理者直接编辑回复时：
+    // - 仅取消冲突的 stage 修订草稿（绝不取消首次待审的 gate 队列项，防止孤儿待审与误退积分）
+    // - 若回复自身仍处于 pending（gate 待审），同步刷新队列快照以反映最新正文
     if (hasDashboardAccess && fastify.moderation) {
-      await fastify.moderation.cancelPending({
-        targetType: 'post',
-        targetId: id,
-        reason: '管理员已直接编辑该回复',
-      }).catch((err) => fastify.log.warn(err, '[内容审核] 取消冲突的回复待审项失败'));
+      await fastify.moderation
+        .cancelPending({
+          targetType: 'post',
+          targetId: id,
+          mode: 'stage',
+          reason: '管理员已直接编辑该回复',
+        })
+        .catch((err) => fastify.log.warn(err, '[内容审核] 取消冲突的回复待审修订失败'));
+
+      if (updatedPost.approvalStatus === 'pending') {
+        await fastify.moderation
+          .updatePendingItem({
+            targetType: 'post',
+            targetId: id,
+            snapshotPatch: { excerpt: content, content },
+          })
+          .catch((err) => fastify.log.warn(err, '[内容审核] 刷新待审回复快照失败'));
+      }
     }
 
-    // 若被拒回复直接放行，补齐公开计数与通知/SSE
-    if (nextApprovalStatus === 'approved') {
-      await db.transaction((tx) => applyApprovedPostCountersInTx(tx, updatedPost));
+    // 仅当本次事务原子完成 rejected -> approved 跃迁时补发通知/SSE
+    if (didTransitionToApproved) {
       await publishApprovedPostEffects(fastify, updatedPost.id);
     }
 
@@ -1373,32 +1442,12 @@ export default async function postRoutes(fastify, options) {
         }).where(eq(posts.id, id));
       }
 
-      if (!lockedPost.isDeleted && lockedPost.approvalStatus === 'approved') {
-        // 仅当被删回复本身已过审计入公开统计时，扣减 postCount 并按已过审回复重算 lastPostAt
-        const [latestPost] = await tx
-          .select({ createdAt: posts.createdAt, userId: posts.userId })
-          .from(posts)
-          .where(
-            and(
-              eq(posts.topicId, lockedPost.topicId),
-              eq(posts.isDeleted, false),
-              eq(posts.approvalStatus, 'approved')
-            )
-          )
-          .orderBy(desc(posts.postNumber))
-          .limit(1);
-
-        await tx.update(topics).set({
-          postCount: sql`GREATEST(${topics.postCount} - 1, 1)`,
-          ...(latestPost && {
-            lastPostAt: latestPost.createdAt,
-            lastPostUserId: latestPost.userId,
-          }),
-          // 若被删除的回复曾是最佳答案，自动清除最佳答案引用
-          acceptedPostId: sql`CASE WHEN ${topics.acceptedPostId} = ${id} THEN NULL ELSE ${topics.acceptedPostId} END`,
-          solvedAt: sql`CASE WHEN ${topics.acceptedPostId} = ${id} THEN NULL ELSE ${topics.solvedAt} END`,
-          updatedAt: sql`${topics.updatedAt}`,
-        }).where(eq(topics.id, lockedPost.topicId));
+      if (!lockedPost.isDeleted) {
+        await recalcTopicPostCountersAfterDeleteInTx(tx, {
+          topicId: lockedPost.topicId,
+          decrementCount: lockedPost.approvalStatus === 'approved' ? 1 : 0,
+          clearedAcceptedPostIds: [id],
+        });
       }
     });
 
@@ -1602,6 +1651,7 @@ export default async function postRoutes(fastify, options) {
         topicId: posts.topicId,
         postNumber: posts.postNumber,
         isDeleted: posts.isDeleted,
+        approvalStatus: posts.approvalStatus,
         categoryId: topics.categoryId,
       })
       .from(posts)
@@ -1622,62 +1672,73 @@ export default async function postRoutes(fastify, options) {
     }
 
     const targetIds = deletable.map((p) => p.id);
-    const affectedTopicIds = [...new Set(deletable.map((p) => p.topicId))];
+    const affectedTopicIds = [...new Set(deletable.map((p) => p.topicId))].sort((a, b) => a - b);
 
     await db.transaction(async (tx) => {
-      const activeByTopic = new Map();
-      for (const p of deletable) {
-        if (!p.isDeleted) {
-          activeByTopic.set(p.topicId, (activeByTopic.get(p.topicId) || 0) + 1);
-        }
-      }
+      const activeApprovedByTopic = new Map();
 
       if (permanent) {
+        const lockedPosts = await tx
+          .select({
+            id: posts.id,
+            topicId: posts.topicId,
+            isDeleted: posts.isDeleted,
+            approvalStatus: posts.approvalStatus,
+          })
+          .from(posts)
+          .where(inArray(posts.id, targetIds))
+          .for('update');
+
+        for (const p of lockedPosts) {
+          if (!p.isDeleted && p.approvalStatus === 'approved') {
+            activeApprovedByTopic.set(p.topicId, (activeApprovedByTopic.get(p.topicId) || 0) + 1);
+          }
+        }
+
         await tx.delete(likes).where(inArray(likes.postId, targetIds));
         await tx.update(posts).set({ replyToPostId: null }).where(inArray(posts.replyToPostId, targetIds));
         await tx.delete(posts).where(inArray(posts.id, targetIds));
       } else {
-        const activeIds = deletable.filter((p) => !p.isDeleted).map((p) => p.id);
-        if (activeIds.length > 0) {
-          await tx
-            .update(posts)
-            .set({
-              isDeleted: true,
-              deletedAt: new Date(),
-              deletedBy: request.user.id,
-            })
-            .where(inArray(posts.id, activeIds));
+        const newlyDeleted = await tx
+          .update(posts)
+          .set({
+            isDeleted: true,
+            deletedAt: new Date(),
+            deletedBy: request.user.id,
+          })
+          .where(and(inArray(posts.id, targetIds), eq(posts.isDeleted, false)))
+          .returning({
+            id: posts.id,
+            topicId: posts.topicId,
+            approvalStatus: posts.approvalStatus,
+          });
+
+        for (const p of newlyDeleted) {
+          if (p.approvalStatus === 'approved') {
+            activeApprovedByTopic.set(p.topicId, (activeApprovedByTopic.get(p.topicId) || 0) + 1);
+          }
         }
       }
 
-      // 若批量删除的帖子中包含某些话题的已采纳最佳答案，同步清空 acceptedPostId / solvedAt
-      await tx
-        .update(topics)
-        .set({ acceptedPostId: null, solvedAt: null })
-        .where(inArray(topics.acceptedPostId, targetIds));
-
       for (const tId of affectedTopicIds) {
-        const dec = activeByTopic.get(tId) || 0;
-        const [latestPost] = await tx
-          .select({ createdAt: posts.createdAt, userId: posts.userId })
-          .from(posts)
-          .where(and(eq(posts.topicId, tId), eq(posts.isDeleted, false)))
-          .orderBy(desc(posts.postNumber))
-          .limit(1);
-
-        await tx
-          .update(topics)
-          .set({
-            ...(dec > 0 && { postCount: sql`GREATEST(${topics.postCount} - ${dec}, 1)` }),
-            ...(latestPost && {
-              lastPostAt: latestPost.createdAt,
-              lastPostUserId: latestPost.userId,
-            }),
-            updatedAt: sql`${topics.updatedAt}`,
-          })
-          .where(eq(topics.id, tId));
+        await recalcTopicPostCountersAfterDeleteInTx(tx, {
+          topicId: tId,
+          decrementCount: activeApprovedByTopic.get(tId) || 0,
+          clearedAcceptedPostIds: targetIds,
+        });
       }
     });
+
+    // 取消被批量删除回复的待审队列项（自动触发待审回复预扣积分退还）
+    if (fastify.moderation && targetIds.length > 0) {
+      await fastify.moderation
+        .cancelPendingBatch({
+          targetType: 'post',
+          targetIds,
+          reason: permanent ? '回复已批量彻底删除' : '回复已批量删除',
+        })
+        .catch(() => {});
+    }
 
     return {
       message: permanent ? '回复已批量彻底删除' : '回复已批量删除',
@@ -1732,13 +1793,22 @@ export default async function postRoutes(fastify, options) {
         .update(posts)
         .set({ isDeleted: false, deletedAt: null, deletedBy: null })
         .where(and(eq(posts.id, id), eq(posts.isDeleted, true)))
-        .returning({ id: posts.id });
+        .returning({ id: posts.id, approvalStatus: posts.approvalStatus });
 
-      if (restored.length > 0 && post.postNumber > 1) {
+      // 仅对已过审的回复补回 postCount 与 lastPostAt（未过审回复软删时未扣减，恢复时不递增）
+      if (restored.length > 0 && post.postNumber > 1 && restored[0].approvalStatus === 'approved') {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(7001, ${post.topicId}::int)`);
+
         const [latestPost] = await tx
           .select({ createdAt: posts.createdAt, userId: posts.userId })
           .from(posts)
-          .where(and(eq(posts.topicId, post.topicId), eq(posts.isDeleted, false)))
+          .where(
+            and(
+              eq(posts.topicId, post.topicId),
+              eq(posts.isDeleted, false),
+              eq(posts.approvalStatus, 'approved')
+            )
+          )
           .orderBy(desc(posts.postNumber))
           .limit(1);
 

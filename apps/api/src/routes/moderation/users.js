@@ -2,11 +2,13 @@ import db from '../../db/index.js';
 import { users } from '../../db/schema.js';
 import { eq } from 'drizzle-orm';
 import {
+  MAX_BAN_DURATION_MINUTES,
   getManageUserError,
   applyUserBanDb,
   finalizeUserBanEffects,
   checkCanManageUser,
 } from '../../services/user/index.js';
+import { sendServiceError } from '../../utils/http-helpers.js';
 import { EVENTS } from '../../constants/events.js';
 
 /**
@@ -28,13 +30,18 @@ export default async function userModerationRoutes(fastify) {
         type: 'object',
         required: ['id'],
         properties: {
-          id: { type: 'number' },
+          id: { type: 'integer', minimum: 1 },
         },
       },
       body: {
         type: 'object',
         properties: {
-          duration: { type: 'number', description: '封禁时长（分钟），不填则永久封禁' },
+          duration: {
+            type: ['integer', 'null'],
+            minimum: 1,
+            maximum: MAX_BAN_DURATION_MINUTES,
+            description: '封禁时长（分钟），不填或 null 则永久封禁',
+          },
           reason: { type: 'string', maxLength: 500 },
         },
       },
@@ -56,12 +63,21 @@ export default async function userModerationRoutes(fastify) {
       return reply.code(403).send({ error: getManageUserError('ban', manageCheck.code) });
     }
 
-    const { user: updated, duration: parsedDuration, bannedUntil } = await applyUserBanDb(db, {
-      userId: id,
-      moderatorId: request.user.id,
-      duration,
-      publicReason: reason || null,
-    });
+    let banRes;
+    try {
+      banRes = await applyUserBanDb(db, {
+        userId: id,
+        moderatorId: request.user.id,
+        duration,
+        publicReason: reason || null,
+      });
+    } catch (err) {
+      return sendServiceError(reply, err, '封禁用户失败', {
+        log: fastify.log,
+        logMessage: '[封禁] 写入用户封禁状态失败',
+      });
+    }
+    const { user: updated, duration: parsedDuration, bannedUntil } = banRes;
 
     await finalizeUserBanEffects(fastify, {
       user: updated,
@@ -94,7 +110,7 @@ export default async function userModerationRoutes(fastify) {
         type: 'object',
         required: ['id'],
         properties: {
-          id: { type: 'number' },
+          id: { type: 'integer', minimum: 1 },
         },
       },
     },
@@ -158,7 +174,7 @@ export default async function userModerationRoutes(fastify) {
         type: 'object',
         required: ['id'],
         properties: {
-          id: { type: 'number' },
+          id: { type: 'integer', minimum: 1 },
         },
       },
     },
@@ -221,7 +237,7 @@ export default async function userModerationRoutes(fastify) {
         type: 'object',
         required: ['id'],
         properties: {
-          id: { type: 'number' },
+          id: { type: 'integer', minimum: 1 },
         },
       },
       body: {

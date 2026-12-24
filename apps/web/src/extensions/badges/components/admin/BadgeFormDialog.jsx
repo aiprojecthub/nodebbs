@@ -15,7 +15,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { FormDialog } from '@/components/common/FormDialog';
 import { ImageUpload } from '@/components/common/ImageUpload';
-import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
+import { useOptionalDefaultCurrencyName } from '@/extensions/client';
 import { badgesApi } from '@/extensions/badges/api';
 
 const DEFAULT_METRICS = [
@@ -25,7 +25,7 @@ const DEFAULT_METRICS = [
 ];
 
 export function BadgeFormDialog({ open, onOpenChange, mode, initialData, onSubmit }) {
-  const currencyName = useDefaultCurrencyName();
+  const currencyName = useOptionalDefaultCurrencyName();
   const [metrics, setMetrics] = useState(DEFAULT_METRICS);
 
   useEffect(() => {

@@ -1,11 +1,11 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
 import db from '../../../db/index.js';
 import { users } from '../../../db/schema.js';
+import { truncateText } from '../../../utils/normalization.js';
 import {
   MAX_SNAPSHOT_CONTENT_LENGTH,
   MAX_SNAPSHOT_EXCERPT_LENGTH,
   REPORT_SEVERITY,
-  truncateText,
 } from '../../../services/reports/constants.js';
 import {
   conversations,
@@ -217,6 +217,7 @@ async function captureConversationContext(conversationId, reporterId) {
     .from(conversationParticipants)
     .innerJoin(users, eq(users.id, conversationParticipants.userId))
     .where(otherWhere)
+    .orderBy(asc(conversationParticipants.id))
     .limit(1);
 
   const ordered = recentRows.reverse();
@@ -245,7 +246,7 @@ export function registerConversationReportTargets(fastify) {
   fastify.reports.registerTarget('message', {
     label: '站内信消息',
     badgeVariant: 'destructive',
-    viewPermission: null,
+    viewPermission: 'dashboard.users',
     reasons: CONVERSATION_REPORT_REASONS,
 
     async resolveTarget(targetId, ctx = {}) {
@@ -348,13 +349,26 @@ export function registerConversationReportTargets(fastify) {
         .from(messages)
         .where(inArray(messages.id, targetIds));
 
+      const foundIds = new Set();
       for (const row of rows) {
+        foundIds.add(row.id);
         map.set(row.id, {
           exists: true,
+          isDeleted: false,
           isRecalled: Boolean(row.isRecalled),
           statusLabel: row.isRecalled ? '已撤回' : null,
           href: null,
         });
+      }
+      for (const id of targetIds) {
+        if (!foundIds.has(id)) {
+          map.set(id, {
+            exists: false,
+            isDeleted: true,
+            statusLabel: '已删除',
+            href: null,
+          });
+        }
       }
       return map;
     },
@@ -365,16 +379,21 @@ export function registerConversationReportTargets(fastify) {
         label: '强制撤回消息',
         description: '管理员强制撤回该站内信违规消息并同步通知会话成员',
         variant: 'destructive',
-        permission: 'dashboard.reports',
+        permission: 'dashboard.users',
         notifiesTargetUser: true,
         targetUserMessage: '您发送的一条站内信消息因违反社区规范已被管理员强制撤回',
+        isAvailable: (liveStatus) =>
+          !liveStatus?.isDeleted && !liveStatus?.isRecalled && liveStatus?.exists !== false,
         async execute({ targetId, moderator, fastify: app, tx }) {
           const res = await app.conversations.forceRecallMessage(targetId, moderator.id, { tx });
           if (res.notFound) {
-            return { summary: '消息不存在' };
+            return { skipped: true, summary: '消息不存在' };
+          }
+          if (res.alreadyRecalled) {
+            return { skipped: true, summary: '消息此前已被撤回' };
           }
           return {
-            summary: res.alreadyRecalled ? '消息此前已被撤回' : '已强制撤回站内信消息',
+            summary: '已强制撤回站内信消息',
             afterCommit: res.afterCommit,
           };
         },
@@ -385,7 +404,7 @@ export function registerConversationReportTargets(fastify) {
   fastify.reports.registerTarget('conversation', {
     label: '站内信会话',
     badgeVariant: 'destructive',
-    viewPermission: null,
+    viewPermission: 'dashboard.users',
     reasons: CONVERSATION_REPORT_REASONS,
 
     async resolveTarget(targetId, ctx = {}) {
@@ -417,6 +436,7 @@ export function registerConversationReportTargets(fastify) {
               )
             : eq(conversationParticipants.conversationId, conv.id)
         )
+        .orderBy(asc(conversationParticipants.id))
         .limit(1);
 
       return {
@@ -458,12 +478,25 @@ export function registerConversationReportTargets(fastify) {
         .from(conversations)
         .where(inArray(conversations.id, targetIds));
 
+      const foundIds = new Set();
       for (const row of rows) {
+        foundIds.add(row.id);
         map.set(row.id, {
           exists: true,
+          isDeleted: false,
           statusLabel: null,
           href: null,
         });
+      }
+      for (const id of targetIds) {
+        if (!foundIds.has(id)) {
+          map.set(id, {
+            exists: false,
+            isDeleted: true,
+            statusLabel: '已删除',
+            href: null,
+          });
+        }
       }
       return map;
     },

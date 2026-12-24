@@ -8,7 +8,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useDefaultCurrencyName } from '@/extensions/ledger/contexts/LedgerContext';
+import { useOptionalDefaultCurrencyName } from '@/extensions/client';
 
 
 /**
@@ -28,7 +28,7 @@ export default function BadgeCard({
   onToggleDisplay,
   isUpdating = false,
 }) {
-  const currencyName = useDefaultCurrencyName();
+  const currencyName = useOptionalDefaultCurrencyName();
 
   // 解析解锁条件
   const condition = badge.unlockCondition ? JSON.parse(badge.unlockCondition) : {};

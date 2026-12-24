@@ -11,6 +11,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Loading } from '@/components/common/Loading';
 import { conversationApi } from '@/lib/api';
+import { useConversations } from '@/extensions/conversations/contexts/ConversationsContext';
 
 const DEFAULT_FORM = {
   enabled: true,
@@ -26,6 +27,7 @@ const DEFAULT_FORM = {
  * 站内信（会话系统）管理后台风控与治理配置面板（通过 settingsTabs 注入 /dashboard/settings）
  */
 export function ConversationsSettingsPanel() {
+  const { refreshUnreadCount } = useConversations();
   const [form, setForm] = useState(DEFAULT_FORM);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -85,6 +87,7 @@ export function ConversationsSettingsPanel() {
           ? updated.blockedWords.join('\n')
           : '',
       });
+      refreshUnreadCount({ force: true });
       toast.success('站内信治理配置已保存');
     } catch (err) {
       console.error('保存站内信配置失败:', err);

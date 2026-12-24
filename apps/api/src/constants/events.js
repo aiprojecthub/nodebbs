@@ -14,6 +14,7 @@
  *   USER_CHECKIN  → { userId, streak }
  *   USER_DELETION_REQUESTED → { userId, username }
  *   USER_DELETED  → { userId, username }
+ *   USER_PREFERENCE_UPDATED → { userId, messagePermission, contentVisibility }
  *   REPORT_CREATED → { id, caseId, reportType, targetId, targetUserId, reporterId, reasonCategory, severity, reportCount, reason, createdAt }
  *   REPORT_CASE_RESOLVED → { caseId, reportType, targetId, targetUserId, verdict, resolvedBy, resolutionActions, resolvedAt }
  *   MODERATION_ITEM_CREATED → { id, targetType, targetId, mode, operation, triggerSource, submittedBy, scopeKey, createdAt }
@@ -38,6 +39,7 @@ export const EVENTS = {
   USER_CHECKIN: 'user.checkin',
   USER_DELETION_REQUESTED: 'user.deletion_requested',
   USER_DELETED: 'user.deleted',
+  USER_PREFERENCE_UPDATED: 'user.preference_updated',
   REPORT_CREATED: 'report.created',
   REPORT_CASE_RESOLVED: 'report.case_resolved',
   MODERATION_ITEM_CREATED: 'moderation.item_created',

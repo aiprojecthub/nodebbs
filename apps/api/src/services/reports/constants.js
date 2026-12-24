@@ -1,7 +1,6 @@
 /**
  * 举报管理底座常量与默认预设
  */
-
 export const REPORT_SEVERITY = {
   LOW: 'low',
   MEDIUM: 'medium',
@@ -115,24 +114,6 @@ export const USER_REPORT_REASONS = [
     requireDetail: true,
   },
 ];
-
-/**
- * 通用封禁时长选项（单位：分钟；null 表示永久封禁）
- */
-export const BAN_DURATION_OPTIONS = [
-  { value: 1440, label: '封禁 1 天' },
-  { value: 4320, label: '封禁 3 天' },
-  { value: 10080, label: '封禁 7 天' },
-  { value: 43200, label: '封禁 30 天' },
-  { value: null, label: '永久封禁' },
-];
-
-export function truncateText(value, maxLength) {
-  if (value == null) return '';
-  const text = String(value).trim();
-  if (text.length <= maxLength) return text;
-  return `${text.slice(0, maxLength)}…`;
-}
 
 export function pickHigherSeverity(a, b) {
   const rankA = SEVERITY_ORDER[a] || 1;

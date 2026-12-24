@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin';
 import { eq } from 'drizzle-orm';
 import db from '../../db/index.js';
+import { EVENTS } from '../../constants/events.js';
 import { userCheckIns } from './schema.js';
 import rewardsRoutes from './routes/index.js';
 import checkInRoutes from './routes/checkin.js';
@@ -72,6 +73,30 @@ async function rewardsPlugin(fastify) {
     });
   }
 
+  // 注册签到 Webhook 事件元数据
+  if (fastify.webhookEvents) {
+    fastify.webhookEvents.register({
+      event: EVENTS.USER_CHECKIN,
+      label: '用户签到',
+      description: '用户完成每日签到并获得积分奖励时触发',
+      group: 'user',
+      source: 'rewards',
+      formatMessage(data, { buildSiteLink }) {
+        const streak = Number.isFinite(Number(data.streak)) ? Number(data.streak) : 1;
+        return {
+          title: `用户完成每日签到（连签 ${streak} 天）`,
+          summary: `用户 #${data.userId ?? '-'} 已完成今日签到，当前连续签到 ${streak} 天。`,
+          fields: [
+            { label: '用户 ID', value: String(data.userId ?? '-') },
+            { label: '连续签到天数', value: `${streak} 天` },
+          ],
+          url: buildSiteLink('/dashboard/users'),
+          level: 'info',
+        };
+      },
+    });
+  }
+
   // 注册路由
   fastify.register(rewardsRoutes, { prefix: '/api/rewards' });
   fastify.register(checkInRoutes, { prefix: '/api' });
@@ -86,5 +111,5 @@ async function rewardsPlugin(fastify) {
 
 export default fp(rewardsPlugin, {
   name: 'rewards',
-  dependencies: ['event-bus', 'ledger', 'moderation', 'notification'],
+  dependencies: ['event-bus', 'ledger', 'moderation', 'notification', 'registries'],
 });

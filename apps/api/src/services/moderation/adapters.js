@@ -6,6 +6,7 @@ import { and, eq, inArray, ne } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { files, moderationItems, users } from '../../db/schema.js';
 import { isUserEffectivelyBanned } from '../user/index.js';
+import { truncateText } from '../../utils/normalization.js';
 import {
   MAX_SNAPSHOT_CONTENT_LENGTH,
   MAX_SNAPSHOT_EXCERPT_LENGTH,
@@ -13,7 +14,6 @@ import {
   MODERATION_MODES,
   MODERATION_STATUSES,
   normalizeSnapshot,
-  truncateText,
 } from './constants.js';
 
 /**

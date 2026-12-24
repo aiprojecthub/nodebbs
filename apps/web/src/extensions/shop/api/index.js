@@ -18,13 +18,13 @@ export const shopApi = {
     });
   },
 
-  async giftItem(itemId, receiverId, message, quantity = 1, optionsOrKey) {
+  async giftItem(itemId, recipientId, message, quantity = 1, optionsOrKey) {
     const opts =
       typeof optionsOrKey === 'string'
         ? { idempotencyKey: optionsOrKey }
         : (optionsOrKey || {});
     return apiClient.post(`/shop/items/${itemId}/gift`, {
-      receiverId,
+      recipientId,
       message,
       quantity,
       ...(opts.buyerFormData ? { buyerFormData: opts.buyerFormData } : {}),

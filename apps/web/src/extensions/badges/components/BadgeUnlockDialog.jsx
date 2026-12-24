@@ -1,22 +1,19 @@
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
-import { motion, AnimatePresence } from 'framer-motion';
-import confetti from 'canvas-confetti';
+'use client';
+
 import { useEffect } from 'react';
+import { motion } from 'framer-motion';
+import confetti from 'canvas-confetti';
 import { ArrowRight } from 'lucide-react';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
 
 /**
  * 徽章解锁动画对话框
  * @param {Object} props
  * @param {boolean} props.open
  * @param {Function} props.onOpenChange
- * @param {Object} props.badgeItem - 徽章商品对象
- * @param {Function} [props.onViewBadges] - 点击「查看我的勋章」的回调
+ * @param {Object} props.badgeItem - 徽章展示对象
+ * @param {Function} [props.onViewBadges] - 点击「去查看我的勋章」的回调
  */
 export function BadgeUnlockDialog({ open, onOpenChange, badgeItem, onViewBadges }) {
   useEffect(() => {
@@ -32,7 +29,7 @@ export function BadgeUnlockDialog({ open, onOpenChange, badgeItem, onViewBadges 
     const count = 200;
     const defaults = {
       origin: { y: 0.7 },
-      zIndex: 9999, // 确保在对话框之上
+      zIndex: 9999,
     };
 
     function fire(particleRatio, opts) {
@@ -73,25 +70,21 @@ export function BadgeUnlockDialog({ open, onOpenChange, badgeItem, onViewBadges 
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md border-0 bg-transparent shadow-none" showCloseButton={false}>
         <div className="relative flex flex-col items-center justify-center p-6 bg-linear-to-br from-yellow-500/10 to-amber-500/10 backdrop-blur-xl border border-yellow-500/20 rounded-xl overflow-hidden">
-          
-          {/* 光效 */}
           <div className="absolute inset-0 bg-linear-to-tr from-transparent via-yellow-500/5 to-transparent animate-pulse pointer-events-none" />
 
-          {/* 徽章动画 */}
           <motion.div
             initial={{ scale: 0, rotate: -180 }}
             animate={{ scale: 1, rotate: 0 }}
             transition={{
-              type: "spring",
+              type: 'spring',
               stiffness: 260,
               damping: 20,
-              duration: 0.5
+              duration: 0.5,
             }}
             className="relative w-40 h-40 mb-6"
           >
-            {/* 徽章背后的发光 */}
             <div className="absolute inset-0 bg-yellow-500/30 blur-3xl rounded-full" />
-            
+
             <img
               src={badgeItem.imageUrl}
               alt={badgeItem.name}
@@ -112,11 +105,10 @@ export function BadgeUnlockDialog({ open, onOpenChange, badgeItem, onViewBadges 
               {badgeItem.name}
             </h3>
             <p className="text-sm text-yellow-200/80 max-w-62.5 mx-auto">
-              {badgeItem.description || "恭喜！你获得了新的勋章！"}
+              {badgeItem.description || '恭喜！你获得了新的勋章！'}
             </p>
           </motion.div>
 
-          {/* 操作按钮 */}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -149,7 +141,6 @@ export function BadgeUnlockDialog({ open, onOpenChange, badgeItem, onViewBadges 
               </Button>
             )}
           </motion.div>
-        
         </div>
       </DialogContent>
     </Dialog>

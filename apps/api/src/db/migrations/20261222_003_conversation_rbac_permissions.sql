@@ -39,11 +39,11 @@ WHERE r.slug = 'admin'
   AND p.slug IN ('conversation.send', 'conversation.initiate', 'conversation.bypass_privacy')
 ON CONFLICT (role_id, permission_id) DO NOTHING;
 
--- 内置 user 角色默认拥有发送与发起新站内信权限（确保存量站点升级零破坏，管理员可在角色管理中按需收紧或差异化配额）
+-- 内置 admin / user 角色以及自定义默认角色默认拥有发送与发起新站内信权限（确保存量站点升级零破坏，管理员可在角色管理中按需收紧或差异化配额）
 INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id
 FROM roles r
 CROSS JOIN permissions p
-WHERE r.slug = 'user'
+WHERE (r.slug IN ('admin', 'user') OR r.is_default = true)
   AND p.slug IN ('conversation.send', 'conversation.initiate')
 ON CONFLICT (role_id, permission_id) DO NOTHING;

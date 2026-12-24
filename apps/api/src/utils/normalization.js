@@ -74,3 +74,16 @@ export function normalizeIdentifier(identifier) {
 
   return trimmed;
 }
+
+/**
+ * 安全截断文本（超出最大长度时附加省略号）
+ * @param {any} value
+ * @param {number} maxLength
+ * @returns {string}
+ */
+export function truncateText(value, maxLength) {
+  if (value == null) return '';
+  const text = String(value).trim();
+  if (text.length <= maxLength) return text;
+  return `${text.slice(0, maxLength)}…`;
+}

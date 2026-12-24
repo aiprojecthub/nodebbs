@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import Link from '@/components/common/Link';
 import Time from '@/components/common/Time';
+import { ActionOptionCard } from '@/components/common/ActionOptionCard';
 import { cn } from '@/lib/utils';
 import {
   ModerationStatusBadge,
@@ -38,32 +39,7 @@ import {
   ModerationLiveStatusBadge,
   ModerationSnapshotPreview,
   RejectReasonFields,
-} from './ModerationBadges';
-
-function ActionOptionCard({ label, description, selected, destructive, disabled, onClick }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={cn(
-        'text-left rounded-md border p-2.5 transition-colors cursor-pointer disabled:pointer-events-none disabled:opacity-50',
-        selected
-          ? destructive
-            ? 'border-destructive bg-destructive/10'
-            : 'border-primary bg-primary/5'
-          : 'border-border bg-background hover:bg-accent/50'
-      )}
-    >
-      <div className={cn('text-xs font-medium', destructive && 'text-destructive')}>
-        {label}
-      </div>
-      {description && (
-        <div className="text-[11px] text-muted-foreground mt-0.5">{description}</div>
-      )}
-    </button>
-  );
-}
+} from '@/app/dashboard/moderation/components/ModerationBadges';
 
 /**
  * 审核项一站式详情与处置弹窗（零业务硬编码，支持通过/驳回原因预设/内容联动删帖/提交者封禁）
@@ -219,15 +195,17 @@ export function ModerationDetailDialog({
                     <span>审核处理记录</span>
                   </div>
                   <div className="text-muted-foreground space-y-1">
-                    <div>
-                      最终状态：<span className="text-foreground font-medium">{detail.status}</span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center gap-1.5">
+                        最终状态：<ModerationStatusBadge status={detail.status} />
+                      </span>
                       {detail.reviewer && (
-                        <span className="ml-3">
+                        <span>
                           审核人：{detail.reviewer.name || detail.reviewer.username}
                         </span>
                       )}
                       {detail.reviewedAt && (
-                        <span className="ml-3">
+                        <span>
                           时间：<Time date={detail.reviewedAt} />
                         </span>
                       )}
@@ -252,6 +230,11 @@ export function ModerationDetailDialog({
                 <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                   <span>这是你自己提交的内容，普通审核员不能审批自己的提交，请交由其他审核员处理。</span>
+                </div>
+              ) : !capabilities.canReview ? (
+                <div className="rounded-lg border border-border bg-muted/30 p-3.5 flex items-center gap-2 text-xs text-muted-foreground">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>你当前仅具备查看权限，无权审批该审核项。</span>
                 </div>
               ) : (
                 <div className="space-y-4">
