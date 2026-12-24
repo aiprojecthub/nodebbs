@@ -133,22 +133,22 @@ export function useTopicDetail({
   };
 
   /**
-   * 设置 4 级关注状态（watching | tracking | normal | muted）
+   * 设置 3 级关注状态（watching | normal | muted）
    */
   const setSubscriptionLevel = async (level) => {
     if (!isAuthenticated) return openLoginDialog();
     if (actionLoadingRef.current.subscribe) return;
 
-    const prevLevel = topic.subscriptionLevel || (topic.isSubscribed ? 'watching' : 'normal');
+    const rawPrevLevel = topic.subscriptionLevel || (topic.isSubscribed ? 'watching' : 'normal');
+    const prevLevel = rawPrevLevel === 'tracking' ? 'normal' : rawPrevLevel;
     const prevSubscribed = topic.isSubscribed;
-    const nextSubscribed = level === 'watching' || level === 'tracking';
+    const nextSubscribed = level === 'watching';
 
     updateTopic({ subscriptionLevel: level, isSubscribed: nextSubscribed });
     setLoading('subscribe', true);
 
     const labels = {
       watching: '已设为「关注」：所有新回复都会通知你',
-      tracking: '已设为「追踪」：仅展示未读计数，不发推送',
       normal: '已设为「普通」：仅 @提及 或回复你时通知',
       muted: '已设为「免打扰」：静音本话题的全部通知',
     };

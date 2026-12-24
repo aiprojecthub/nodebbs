@@ -18,8 +18,9 @@ function sendServiceError(reply, err, fallbackMessage = '操作失败') {
     Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
       ? err.statusCode
       : 500;
-  const payload = { error: err?.message || fallbackMessage };
-  if (err?.code) payload.code = err.code;
+  const message = statusCode >= 500 ? fallbackMessage : err?.message || fallbackMessage;
+  const payload = { error: message };
+  if (statusCode < 500 && err?.code) payload.code = err.code;
   return reply.code(statusCode).send(payload);
 }
 

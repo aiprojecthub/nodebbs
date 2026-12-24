@@ -288,7 +288,7 @@ export const subscriptions = pgTable(
     topicId: integer('topic_id')
       .notNull()
       .references(() => topics.id, { onDelete: 'cascade' }),
-    level: varchar('level', { length: 20 }).notNull().default('watching'), // 'watching' | 'tracking' | 'normal' | 'muted'
+    level: varchar('level', { length: 20 }).notNull().default('watching'), // 'watching' | 'normal' | 'muted'
   },
   (table) => [
     unique().on(table.userId, table.topicId),
@@ -581,31 +581,6 @@ export const attachmentPurchasesRelations = relations(attachmentPurchases, ({ on
     references: [topicAttachments.id],
   }),
   user: one(users, { fields: [attachmentPurchases.userId], references: [users.id] }),
-}));
-
-// ============ Topic User Reads (用户阅读进度 / 未读追踪) ============
-export const topicUserReads = pgTable(
-  'topic_user_reads',
-  {
-    ...$defaults,
-    topicId: integer('topic_id')
-      .notNull()
-      .references(() => topics.id, { onDelete: 'cascade' }),
-    userId: integer('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
-    lastReadPostNumber: integer('last_read_post_number').notNull().default(1),
-    lastReadAt: timestamp('last_read_at', { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table) => [
-    uniqueIndex('topic_user_reads_topic_user_uidx').on(table.topicId, table.userId),
-    index('topic_user_reads_user_idx').on(table.userId),
-  ]
-);
-
-export const topicUserReadsRelations = relations(topicUserReads, ({ one }) => ({
-  topic: one(topics, { fields: [topicUserReads.topicId], references: [topics.id] }),
-  user: one(users, { fields: [topicUserReads.userId], references: [users.id] }),
 }));
 
 // ============ Post Revisions (帖子编辑历史与 Diff 回滚) ============

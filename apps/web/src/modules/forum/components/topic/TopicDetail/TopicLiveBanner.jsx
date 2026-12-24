@@ -1,19 +1,17 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { RefreshCw, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useTopicContext } from '@/modules/forum/contexts/TopicContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { topicApi } from '@/modules/forum/api';
 import { getApiBaseUrl } from '@/lib/api-url';
 
 /**
- * 话题实时 SSE 订阅 + 自动阅读进度上报组件
- * 1. 监听 /api/topics/:id/stream：有他人发新回复时展示非侵入式「有 N 条新回复，点击加载」条；
- *    收到最佳答案变更时实时刷新话题状态。
- * 2. 登录用户浏览楼层时通过 IntersectionObserver 防抖上报 lastReadPostNumber。
+ * 话题实时 SSE 订阅组件
+ * 监听 /api/topics/:id/stream：有他人发新回复时展示非侵入式「有 N 条新回复，点击加载」条；
+ * 收到最佳答案变更时实时刷新话题状态。
  */
 export default function TopicLiveBanner({
   currentPage = 1,
@@ -23,13 +21,10 @@ export default function TopicLiveBanner({
 }) {
   const router = useRouter();
   const { topic, refreshTopic } = useTopicContext();
-  const { user, isAuthenticated } = useAuth();
+  const { user } = useAuth();
   const [newRepliesCount, setNewRepliesCount] = useState(0);
 
-  const reportedFloorRef = useRef(topic.lastReadPostNumber || 0);
-  const pendingFloorRef = useRef(topic.lastReadPostNumber || 0);
-
-  // 1. SSE 实时事件流订阅
+  // SSE 实时事件流订阅
   useEffect(() => {
     if (typeof window === 'undefined' || typeof EventSource === 'undefined' || !topic?.id) {
       return;
@@ -62,54 +57,6 @@ export default function TopicLiveBanner({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [topic?.id, user?.id]);
-
-  // 2. 自动防抖上报已读最大楼层号
-  useEffect(() => {
-    if (!isAuthenticated || !topic?.id) return;
-    const nodes = Array.from(document.querySelectorAll('[data-post-number]'));
-    if (nodes.length === 0) return;
-
-    let timer = null;
-    const scheduleReport = () => {
-      if (pendingFloorRef.current <= reportedFloorRef.current) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        const floor = pendingFloorRef.current;
-        if (floor <= reportedFloorRef.current) return;
-        reportedFloorRef.current = floor;
-        topicApi.markRead(topic.id, floor).catch(() => {});
-      }, 1500);
-    };
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        let updated = false;
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const floor = Number(entry.target.getAttribute('data-post-number'));
-          if (floor > pendingFloorRef.current) {
-            pendingFloorRef.current = floor;
-            updated = true;
-          }
-        }
-        if (updated) scheduleReport();
-      },
-      { threshold: 0.25 }
-    );
-
-    nodes.forEach((el) => observer.observe(el));
-
-    // 首帖至少记为 1 楼已读
-    if (pendingFloorRef.current < 1) {
-      pendingFloorRef.current = 1;
-      scheduleReport();
-    }
-
-    return () => {
-      observer.disconnect();
-      if (timer) clearTimeout(timer);
-    };
-  }, [isAuthenticated, topic?.id, currentPage, topic?.postCount]);
 
   if (newRepliesCount <= 0) return null;
 

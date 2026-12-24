@@ -3,6 +3,13 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { MessageSquare, CheckCircle2 } from 'lucide-react';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useTopicContext } from '@/modules/forum/contexts/TopicContext';
 
 /**
@@ -208,8 +215,8 @@ export default function TopicReadingProgress({
     };
   }, [topic.id, currentPage, measure]);
 
-  const handleJumpPage = (e) => {
-    const nextPage = Number(e.target.value);
+  const handleJumpPage = (value) => {
+    const nextPage = Number(value);
     if (nextPage >= 1 && nextPage <= totalPages && nextPage !== currentPage) {
       const isFloorRoute = pathname !== `/topic/${topic.id}`;
       router.push(`/topic/${topic.id}?p=${nextPage}`, { scroll: isFloorRoute });
@@ -267,18 +274,22 @@ export default function TopicReadingProgress({
       {totalPages > 1 && (
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/50 text-xs text-muted-foreground">
           <span>快速跳页</span>
-          <select
-            aria-label="跳转到指定页码"
-            value={currentPage}
-            onChange={handleJumpPage}
-            className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground tabular-nums focus:outline-none focus:ring-2 focus:ring-ring"
-          >
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
-              <option key={p} value={p}>
-                第 {p} / {totalPages} 页
-              </option>
-            ))}
-          </select>
+          <Select value={String(currentPage)} onValueChange={handleJumpPage}>
+            <SelectTrigger
+              size="sm"
+              aria-label="跳转到指定页码"
+              className="data-[size=sm]:h-7 px-2.5 gap-1.5 text-xs text-foreground tabular-nums bg-background"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end" className="max-h-60 min-w-[7.5rem]">
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+                <SelectItem key={p} value={String(p)} className="text-xs tabular-nums">
+                  第 {p} / {totalPages} 页
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       )}
     </div>

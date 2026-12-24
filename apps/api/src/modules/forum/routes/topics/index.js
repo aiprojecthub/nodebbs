@@ -12,7 +12,6 @@ import {
   tags,
   subscriptions,
   likes,
-  topicUserReads,
 } from '#modules/forum/db/schema.js';
 import { users, blockedUsers } from '#core/db/schema.js';
 import { createPaginator } from '#core/utils/pagination.js';
@@ -592,31 +591,19 @@ export default async function topicRoutes(fastify, options) {
         });
       }
 
-      // 批量获取当前用户对首帖的点赞状态、话题阅读进度与标签
+      // 批量获取当前用户对首帖的点赞状态与标签
       let likedFirstPostIds = new Set();
-      let readProgressMap = new Map();
       let topicTagsMap = new Map();
       if (finalResults.length > 0) {
         const topicIds = finalResults.map((t) => t.id);
         const firstPostIds = finalResults.map((t) => t.firstPostId).filter(Boolean);
 
-        const [likedRows, readRows, tagRows] = await Promise.all([
+        const [likedRows, tagRows] = await Promise.all([
           request.user && firstPostIds.length > 0
             ? db
                 .select({ postId: likes.postId })
                 .from(likes)
                 .where(and(eq(likes.userId, request.user.id), inArray(likes.postId, firstPostIds)))
-            : Promise.resolve([]),
-          request.user
-            ? db
-                .select({
-                  topicId: topicUserReads.topicId,
-                  lastReadPostNumber: topicUserReads.lastReadPostNumber,
-                })
-                .from(topicUserReads)
-                .where(
-                  and(eq(topicUserReads.userId, request.user.id), inArray(topicUserReads.topicId, topicIds))
-                )
             : Promise.resolve([]),
           db
             .select({
@@ -631,7 +618,6 @@ export default async function topicRoutes(fastify, options) {
         ]);
 
         likedFirstPostIds = new Set(likedRows.map((l) => l.postId));
-        readProgressMap = new Map(readRows.map((r) => [r.topicId, r.lastReadPostNumber]));
         for (const row of tagRows) {
           if (!topicTagsMap.has(row.topicId)) topicTagsMap.set(row.topicId, []);
           topicTagsMap.get(row.topicId).push({ id: row.id, name: row.name, slug: row.slug });
@@ -643,9 +629,6 @@ export default async function topicRoutes(fastify, options) {
         }
         t.categoryIsPrivate = hierarchy.isEffectivelyPrivate(t.categoryId);
         t.isFirstPostLiked = t.firstPostId ? likedFirstPostIds.has(t.firstPostId) : false;
-        const lastRead = readProgressMap.get(t.id) ?? null;
-        t.lastReadPostNumber = lastRead;
-        t.unreadCount = lastRead != null ? Math.max(0, (t.postCount || 1) - lastRead) : 0;
         t.tags = topicTagsMap.get(t.id) || [];
         const { snippet, images } = analyzeFirstPostContent(t.snippet);
         t.snippet = snippet;
@@ -881,20 +864,14 @@ export default async function topicRoutes(fastify, options) {
       const isFirstPostLiked = likeResult.length > 0;
       const isBookmarked = bookmarkResult.length > 0;
       const subscriptionRow = subscriptionResult[0] || null;
-      const subscriptionLevel = subscriptionRow?.level || 'normal';
-      const isSubscribed = subscriptionLevel === 'watching' || subscriptionLevel === 'tracking';
+      const rawSubscriptionLevel = subscriptionRow?.level || 'normal';
+      const subscriptionLevel = rawSubscriptionLevel === 'tracking' ? 'normal' : rawSubscriptionLevel;
+      const isSubscribed = subscriptionLevel === 'watching';
       const isBlockedUser = blockResult.length > 0;
 
-      // 并行补充：首帖表情反应、当前用户阅读进度、已采纳最佳答案摘要
-      const [reactionsMap, readRows, acceptedRows] = await Promise.all([
+      // 并行补充：首帖表情反应、已采纳最佳答案摘要
+      const [reactionsMap, acceptedRows] = await Promise.all([
         firstPost ? getReactionsByPostIds([firstPost.id], request.user?.id ?? null) : Promise.resolve(new Map()),
-        request.user
-          ? db
-              .select({ lastReadPostNumber: topicUserReads.lastReadPostNumber })
-              .from(topicUserReads)
-              .where(and(eq(topicUserReads.topicId, id), eq(topicUserReads.userId, request.user.id)))
-              .limit(1)
-          : Promise.resolve([]),
         topic.acceptedPostId
           ? db
               .select({
@@ -915,7 +892,6 @@ export default async function topicRoutes(fastify, options) {
       ]);
 
       const firstPostReactions = firstPost ? reactionsMap.get(firstPost.id) || [] : [];
-      const lastReadPostNumber = readRows[0]?.lastReadPostNumber ?? null;
       const acceptedPost = acceptedRows[0] || null;
 
       // 受保护内容处理（:::protected{type="reply"} 等），复用统一权威脱敏服务
@@ -969,7 +945,6 @@ export default async function topicRoutes(fastify, options) {
         editCount: firstPost?.editCount || 0,
         editedAt: firstPost?.editedAt,
         lastPostNumber: lastPost?.postNumber || 1,
-        lastReadPostNumber,
         acceptedPost,
         tags: topicTagsList,
         isBookmarked,
@@ -2163,14 +2138,14 @@ export default async function topicRoutes(fastify, options) {
     }
   );
 
-  // 设置 4 级关注状态（watching | tracking | normal | muted）
+  // 设置 3 级关注状态（watching | normal | muted）
   fastify.put(
     '/:id/subscription',
     {
       preHandler: [fastify.authenticate],
       schema: {
         tags: ['topics'],
-        description: '设置话题 4 级关注状态（watching / tracking / normal / muted）',
+        description: '设置话题 3 级关注状态（watching / normal / muted）',
         security: [{ bearerAuth: [] }],
         params: {
           type: 'object',
@@ -2181,7 +2156,7 @@ export default async function topicRoutes(fastify, options) {
           type: 'object',
           required: ['level'],
           properties: {
-            level: { type: 'string', enum: ['watching', 'tracking', 'normal', 'muted'] },
+            level: { type: 'string', enum: ['watching', 'normal', 'muted'] },
           },
         },
       },
@@ -2213,64 +2188,7 @@ export default async function topicRoutes(fastify, options) {
           });
       }
 
-      return { level, isSubscribed: level === 'watching' || level === 'tracking' };
-    }
-  );
-
-  // 上报阅读进度（单调递增 lastReadPostNumber）
-  fastify.post(
-    '/:id/read',
-    {
-      preHandler: [fastify.authenticate],
-      schema: {
-        tags: ['topics'],
-        description: '上报用户在该话题的已读最大楼层号',
-        security: [{ bearerAuth: [] }],
-        params: {
-          type: 'object',
-          required: ['id'],
-          properties: { id: { type: 'number' } },
-        },
-        body: {
-          type: 'object',
-          required: ['lastReadPostNumber'],
-          properties: {
-            lastReadPostNumber: { type: 'integer', minimum: 1 },
-          },
-        },
-      },
-    },
-    async (request, reply) => {
-      const { id } = request.params;
-      const { lastReadPostNumber } = request.body;
-
-      const { visible } = await checkTopicVisibility({
-        topicId: id,
-        user: request.user,
-        permission: fastify.permission,
-      });
-      if (!visible) {
-        return reply.code(404).send({ error: '话题不存在' });
-      }
-
-      const now = new Date();
-      await db
-        .insert(topicUserReads)
-        .values({
-          topicId: id,
-          userId: request.user.id,
-          lastReadPostNumber,
-          lastReadAt: now,
-        })
-        .onConflictDoUpdate({
-          target: [topicUserReads.topicId, topicUserReads.userId],
-          set: {
-            lastReadPostNumber: sql`GREATEST(${topicUserReads.lastReadPostNumber}, ${lastReadPostNumber})`,
-            lastReadAt: now,
-          },
-        });
-
-      return { success: true };
+      return { level, isSubscribed: level === 'watching' };
     }
   );
 

@@ -6,13 +6,21 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { toast } from 'sonner';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
+const NONE_DURATION_VALUE = 'none';
 
 const DURATION_PRESETS = [
-  { label: '永久', value: '' },
+  { label: '永久', value: NONE_DURATION_VALUE },
   { label: '1 天', value: '1' },
   { label: '3 天', value: '3' },
   { label: '7 天', value: '7' },
@@ -243,16 +251,21 @@ export default function PollFormTab({ editingDraft, onSubmitted, onCancelEdit })
         <Label htmlFor="poll-duration">
           截止时间{isEditing && '（留空 = 不变更）'}
         </Label>
-        <select
-          id="poll-duration"
-          value={durationDays}
-          onChange={(e) => setDurationDays(e.target.value)}
-          className="w-full h-9 px-3 rounded-md border border-input bg-transparent text-sm"
+        <Select
+          value={durationDays || NONE_DURATION_VALUE}
+          onValueChange={(value) => setDurationDays(value === NONE_DURATION_VALUE ? '' : value)}
         >
-          {DURATION_PRESETS.map((p) => (
-            <option key={p.value} value={p.value}>{p.label}</option>
-          ))}
-        </select>
+          <SelectTrigger id="poll-duration" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {DURATION_PRESETS.map((p) => (
+              <SelectItem key={p.value} value={p.value}>
+                {p.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </div>
 
       <div className="flex items-center gap-2">

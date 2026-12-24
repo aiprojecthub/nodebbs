@@ -106,14 +106,9 @@ export const topicApi = {
     return apiClient.delete(`/topics/${id}/subscribe`);
   },
 
-  // 设置 4 级关注状态（watching | tracking | normal | muted）
+  // 设置 3 级关注状态（watching | normal | muted）
   async setSubscriptionLevel(id, level) {
     return apiClient.put(`/topics/${id}/subscription`, { level });
-  },
-
-  // 上报已读最大楼层号
-  async markRead(id, lastReadPostNumber) {
-    return apiClient.post(`/topics/${id}/read`, { lastReadPostNumber });
   },
 
   // Q&A：采纳最佳答案

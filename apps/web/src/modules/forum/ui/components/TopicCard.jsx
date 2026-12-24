@@ -312,11 +312,6 @@ export default function TopicCard({ topic, sort = 'latest' }) {
               已解决
             </span>
           )}
-          {topic.unreadCount > 0 && (
-            <span className="inline-flex items-center px-1.5 py-0.5 mr-1.5 rounded-full text-xs font-medium bg-primary/15 text-primary align-middle tabular-nums">
-              {topic.unreadCount} 条未读
-            </span>
-          )}
           {topic.approvalStatus === 'pending' && (
             <Badge variant="outline" className="text-chart-5 border-chart-5 text-xs mr-1.5 align-middle">
               待审核

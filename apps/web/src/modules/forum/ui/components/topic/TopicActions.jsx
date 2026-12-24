@@ -42,12 +42,6 @@ const SUBSCRIPTION_LEVELS = [
     icon: BellRing,
   },
   {
-    value: 'tracking',
-    label: '追踪',
-    description: '仅展示未读计数，不发送通知',
-    icon: Bell,
-  },
-  {
     value: 'normal',
     label: '普通',
     description: '仅被 @提及 或回复你时通知',
@@ -72,7 +66,7 @@ const SLOW_MODE_PRESETS = [
 
 /**
  * 话题操作按钮组件（侧边栏与移动端共用）
- * 包含 4 级关注选择器 + 收藏按钮 + 更多操作菜单（编辑/置顶/慢速模式/合并/关闭/删除/举报）
+ * 包含 3 级关注选择器 + 收藏按钮 + 更多操作菜单（编辑/置顶/慢速模式/合并/关闭/删除/举报）
  */
 export default function TopicActions() {
   const {
@@ -107,13 +101,14 @@ export default function TopicActions() {
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const [targetTopicId, setTargetTopicId] = useState('');
 
-  const currentLevel =
+  const rawLevel =
     topic.subscriptionLevel || (topic.isSubscribed ? 'watching' : 'normal');
+  const currentLevel = rawLevel === 'tracking' ? 'normal' : rawLevel;
   const activeLevelMeta =
-    SUBSCRIPTION_LEVELS.find((l) => l.value === currentLevel) || SUBSCRIPTION_LEVELS[2];
+    SUBSCRIPTION_LEVELS.find((l) => l.value === currentLevel) || SUBSCRIPTION_LEVELS[1];
   const ActiveLevelIcon = activeLevelMeta.icon;
 
-  const isHighlightedSub = currentLevel === 'watching' || currentLevel === 'tracking';
+  const isHighlightedSub = currentLevel === 'watching';
 
   const handleMergeSubmit = async () => {
     const ok = await handleMergeTopic(targetTopicId.trim());
@@ -126,7 +121,7 @@ export default function TopicActions() {
   return (
     <>
       <div className="flex gap-2">
-        {/* 4 级关注下拉选择器 */}
+        {/* 3 级关注下拉选择器 */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
