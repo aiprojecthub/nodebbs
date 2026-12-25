@@ -7,7 +7,7 @@ const buildCpus = Number.parseInt(process.env.NEXT_BUILD_CPUS || '', 10);
 
 // 编译期源码级论坛主题 Swizzling（通过 FORUM_THEME=<name> 激活，默认 default）
 const swizzle = resolveForumThemeSwizzles(__dirname, process.env.FORUM_THEME);
-if (swizzle.active) {
+if (swizzle.active && !process.env.NEXT_PRIVATE_BUILD_WORKER) {
   console.log(
     `[ForumTheme] 已启用源码主题 "${swizzle.themeName}"，覆写 ${swizzle.overrides.length} 个组件`
   );
@@ -36,19 +36,26 @@ const nextConfig = {
     resolveAlias: swizzle.turbopackAliases,
   },
 
-  // Webpack 别名映射（供 next build --webpack 使用）
-  webpack: (config) => {
-    config.resolve = config.resolve || {};
-    config.resolve.alias = {
-      ...(config.resolve.alias || {}),
-      ...swizzle.webpackAliases,
-    };
-    return config;
-  },
+  // Webpack 别名映射（仅在启用自定义源码主题时挂载；默认主题已由 jsconfig.json 提供 @forum-ui-default/*）
+  ...(swizzle.active
+    ? {
+        webpack: (config) => {
+          config.resolve = config.resolve || {};
+          config.resolve.alias = {
+            ...(config.resolve.alias || {}),
+            ...swizzle.webpackAliases,
+          };
+          return config;
+        },
+      }
+    : {}),
 
   // 增加中间件请求体大小限制，支持大文件上传
   experimental: {
     proxyClientMaxBodySize: '100mb',
+    // 在独立短生命周期 worker 中串行编译 server / edge-server / client，每个阶段结束后销毁进程归还内存
+    // 显式开启以防自定义源码主题挂载 webpack 钩子时被 Next.js 自动回退为单进程编译
+    webpackBuildWorker: true,
     // 降低 Webpack 生产构建时的峰值内存占用
     webpackMemoryOptimizations: true,
     // 低配服务器或 Docker 构建时通过 NEXT_BUILD_CPUS 限制并发 worker 数，避免内存打满卡死

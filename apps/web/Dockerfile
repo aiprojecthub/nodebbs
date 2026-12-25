@@ -74,9 +74,9 @@ COPY --from=deps /app/ ./
 # 再复制 prune 的完整源代码（会覆盖上面的源文件，但保留 node_modules）
 COPY --from=pruner /app/out/full/ ./
 
-# 直接构建 nodebbs-web（已由 turbo prune 裁剪为单应用，省去外层 turbo 进程开销）
-# Next.js 会生成 standalone 输出到 apps/web/.next
-RUN pnpm --filter nodebbs-web build
+# 直接调用 next 二进制构建（已由 turbo prune 裁剪为单应用，省去外层 corepack / pnpm 常驻进程内存与下载开销）
+# 注意：与 apps/web/package.json 中 scripts.build 保持同步；Next.js 会生成 standalone 输出到 apps/web/.next
+RUN cd apps/web && exec ./node_modules/.bin/next build --webpack
 
 # ============================================
 # 阶段 4: 生产环境运行时（仅包含运行时文件）
