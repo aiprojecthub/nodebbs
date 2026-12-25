@@ -129,7 +129,7 @@ export function ConversationList({
       </div>
 
       {/* 会话列表体 */}
-      <div className="flex-1 overflow-y-auto divide-y divide-border/40">
+      <div className="flex-1 overflow-y-auto divide-y divide-border/40 pb-[env(safe-area-inset-bottom,0px)] sm:pb-0">
         {loading && conversations.length === 0 ? (
           <Loading text="加载会话..." className="py-16" />
         ) : conversations.length === 0 ? (

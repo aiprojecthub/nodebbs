@@ -1,6 +1,10 @@
 'use client';
 
 import Time from '@/components/common/Time';
+import {
+  MessageContent,
+  formatMessagePreview,
+} from '@/extensions/conversations/components/workbench/MessageContent';
 
 /**
  * 举报案件列表中的站内信目标摘要渲染器（由 conversations 扩展注册到 clientExtensionRegistry）
@@ -10,11 +14,12 @@ export function ConversationReportPreview({ reportCase, report }) {
   const snapshot = item?.targetSnapshot;
   const extra = snapshot?.extra || {};
   const reportedUser = extra.reportedUser || snapshot?.author || null;
+  const excerpt = formatMessagePreview(snapshot?.excerpt);
 
   return (
     <div className="text-sm space-y-0.5">
       <p className="line-clamp-2 text-foreground">
-        {snapshot?.excerpt || `会话 #${extra.conversationId || item?.targetId}`}
+        {excerpt || `会话 #${extra.conversationId || item?.targetId}`}
       </p>
       <p className="text-xs text-muted-foreground">
         会话 #{extra.conversationId || item?.targetId}
@@ -92,15 +97,17 @@ export function ConversationReportDetail({ reportCase, report, evidenceSnapshot 
                   </span>
                 )}
               </div>
-              <p className="whitespace-pre-wrap break-words text-foreground">
-                {msg.content}
-              </p>
+              <MessageContent
+                content={msg.content}
+                className="text-foreground"
+              />
             </div>
           ))}
         </div>
       ) : (
         <p className="text-xs text-muted-foreground">
-          {info.excerpt || item?.targetSnapshot?.excerpt || '暂无可展示的取证消息上下文'}
+          {formatMessagePreview(info.excerpt || item?.targetSnapshot?.excerpt) ||
+            '暂无可展示的取证消息上下文'}
         </p>
       )}
     </div>

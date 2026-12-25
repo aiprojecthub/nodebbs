@@ -78,7 +78,7 @@ export function ChatComposer({
   };
 
   return (
-    <footer className="p-3 border-t border-border/60 bg-card/50 shrink-0">
+    <footer className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] sm:pb-3 border-t border-border/60 bg-card/50 shrink-0">
       {!canSend ? (
         <div className="rounded-xl border border-border/70 bg-muted/50 px-4 py-3 text-center text-xs text-muted-foreground">
           {disableReason || '当前会话暂不支持发送消息'}

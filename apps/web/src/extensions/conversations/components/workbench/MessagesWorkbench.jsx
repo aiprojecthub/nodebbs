@@ -358,7 +358,7 @@ export function MessagesWorkbench({ activeConversationId = null }) {
     : null;
 
   return (
-    <div className="forum-container w-full flex-1 min-h-0 flex flex-col px-0 sm:px-6 lg:px-8 py-0 sm:py-4">
+    <div className="forum-container w-full flex-1 min-h-0 flex flex-col px-0 sm:px-6 lg:px-8 py-0 sm:pt-6 sm:pb-8 lg:pb-10">
       <div className="bg-card border-y sm:border border-border/80 sm:rounded-2xl overflow-hidden shadow-xs flex flex-1 min-h-0">
         {/* 左栏：会话列表（移动端选中会话时隐藏） */}
         <ConversationList

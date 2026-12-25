@@ -16,6 +16,7 @@ import { useConversationMessages } from '@/extensions/conversations/hooks/useCon
 import { ChatHeader } from '@/extensions/conversations/components/workbench/ChatHeader';
 import { MessageBubble } from '@/extensions/conversations/components/workbench/MessageBubble';
 import { ChatComposer } from '@/extensions/conversations/components/workbench/ChatComposer';
+import { formatMessagePreview } from '@/extensions/conversations/components/workbench/MessageContent';
 
 /**
  * 双栏工作台右侧：实时聊天窗口协调容器
@@ -77,7 +78,7 @@ export function ChatPane({
       open: true,
       reportType: 'message',
       targetId: msg.id,
-      targetTitle: (msg.content || '').slice(0, 40),
+      targetTitle: formatMessagePreview(msg.content).slice(0, 40),
     });
   }, []);
 
