@@ -439,6 +439,31 @@ export function registerConversationReportTargets(fastify) {
         .orderBy(asc(conversationParticipants.id))
         .limit(1);
 
+      // 防止对零消息空会话或对方从未发言的会话发起恶意举报
+      if (ctx.reporterId && otherMember?.userId) {
+        const participant = await getActiveParticipant(conv.id, ctx.reporterId);
+        const clearedBefore = participant?.clearedBeforeMessageId || 0;
+        const [otherMsg] = await db
+          .select({ id: messages.id })
+          .from(messages)
+          .where(
+            and(
+              eq(messages.conversationId, conv.id),
+              eq(messages.senderId, otherMember.userId),
+              isNull(messages.recalledAt),
+              clearedBefore > 0 ? gt(messages.id, clearedBefore) : sql`true`
+            )
+          )
+          .limit(1);
+
+        if (!otherMsg) {
+          return {
+            exists: false,
+            rejectReason: '对方在该会话中尚未发送过有效消息，无法发起会话举报',
+          };
+        }
+      }
+
       return {
         exists: true,
         targetUserId: otherMember?.userId ?? null,

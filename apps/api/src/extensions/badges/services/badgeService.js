@@ -264,10 +264,14 @@ export async function grantBadge(
         now,
         { exists: true }
       );
+      // 保留非商城原生来源（admin_manual / system_rule），避免后续商城退款误删原非商城授予的勋章
+      const SHOP_SOURCES = new Set(['shop_buy', 'shop_gift', 'admin_grant']);
+      const preservedSource =
+        existing.source && !SHOP_SOURCES.has(existing.source) ? existing.source : source;
       const [updated] = await tx
         .update(userBadges)
         .set({
-          source,
+          source: preservedSource,
           reason: reason || existing.reason,
           expiresAt: stacked.expiresAt,
         })
@@ -279,6 +283,7 @@ export async function grantBadge(
         isNew: false,
         extended: true,
         previousExpiresAt: stacked.previousExpiresAt ? stacked.previousExpiresAt.toISOString() : null,
+        previousSource: existing.source || null,
       };
     }
   }
@@ -330,7 +335,46 @@ export async function revokeUserBadge(
 
   // 优先路径：调用方传入剩余未退授予记录（商城多笔订单重算）
   if (Array.isArray(remainingGrants)) {
+    const SHOP_SOURCES = new Set(['shop_buy', 'shop_gift', 'admin_grant']);
+    const isNonShopOrigin = Boolean(current.source && !SHOP_SOURCES.has(current.source));
     const recomputed = recomputeExpiryFromGrants(remainingGrants);
+
+    if (isNonShopOrigin) {
+      // 用户原本拥有非商城授予（如后台手动授予/系统成就）的勋章，商城退款仅回退商城叠加时长，严禁误删原勋章
+      const candidates = [];
+      if (recomputed.hasAny && recomputed.isPermanent) {
+        await tx.update(userBadges).set({ expiresAt: null }).where(eq(userBadges.id, current.id));
+        await scheduleInvalidate();
+        return true;
+      }
+      if (recomputed.hasAny && recomputed.expiresAt && recomputed.expiresAt > now) {
+        candidates.push(recomputed.expiresAt.getTime());
+      }
+      if (restoreExpiresAt) {
+        const parsedRestore = new Date(restoreExpiresAt);
+        if (!Number.isNaN(parsedRestore.getTime()) && parsedRestore > now) {
+          candidates.push(parsedRestore.getTime());
+        }
+      }
+      if (candidates.length > 0) {
+        const nextDate = new Date(Math.max(...candidates));
+        await tx.update(userBadges).set({ expiresAt: nextDate }).where(eq(userBadges.id, current.id));
+        await scheduleInvalidate();
+        return true;
+      }
+      const parsedDeduct = deductDays && Number(deductDays) > 0 ? Math.floor(Number(deductDays)) : null;
+      if (parsedDeduct && current.expiresAt) {
+        const rolledBack = new Date(new Date(current.expiresAt).getTime() - parsedDeduct * 86400 * 1000);
+        if (rolledBack > now) {
+          await tx.update(userBadges).set({ expiresAt: rolledBack }).where(eq(userBadges.id, current.id));
+          await scheduleInvalidate();
+          return true;
+        }
+      }
+      // 既无剩余有效期也非永久：不物理删除非商城来源记录，仅若原本就是限时且已过则保留过期态或忽略
+      return false;
+    }
+
     if (recomputed.hasAny && (recomputed.isPermanent || (recomputed.expiresAt && recomputed.expiresAt > now))) {
       await tx
         .update(userBadges)
@@ -539,6 +583,12 @@ export async function updateBadge(id, data, fastify = null) {
       fastify.cache,
       holders.map((h) => h.userId)
     );
+  }
+
+  if (badge && badge.isActive === false && fastify?.shop?.disableItemsByPredicate) {
+    await fastify.shop
+      .disableItemsByPredicate('badge', (meta) => Number(meta?.badgeId) === Number(id))
+      .catch((err) => fastify.log?.warn?.(err, `[勋章] 禁用勋章 #${id} 联动下架商城商品失败`));
   }
 
   return badge;

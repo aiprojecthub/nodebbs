@@ -35,13 +35,13 @@ export function RoleEditDialog({
   const handleSubmit = async () => {
     setSubmitting(true);
     try {
-      await userApi.updateUserRoles(user.id, selectedRoleIds);
-      const roleNames = selectedRoleIds
-        .map(id => availableRoles.find(r => r.id === id)?.name)
-        .filter(Boolean)
-        .join(', ');
+      const res = await userApi.updateUserRoles(user.id, selectedRoleIds);
+      const updatedRoles = Array.isArray(res?.roles)
+        ? res.roles
+        : buildUserRoles(selectedRoleIds, availableRoles);
+      const roleNames = updatedRoles.map((r) => r.name).filter(Boolean).join(', ');
       toast.success(`已更新 ${user.username} 的角色为：${roleNames || '无角色'}`);
-      onUpdated?.(user.id, buildUserRoles(selectedRoleIds, availableRoles));
+      onUpdated?.(user.id, updatedRoles);
       onOpenChange(false);
     } catch (err) {
       console.error('修改角色失败:', err);

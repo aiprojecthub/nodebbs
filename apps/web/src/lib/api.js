@@ -695,6 +695,11 @@ export const conversationApi = {
     return apiClient.patch('/conversations/preferences', { permission });
   },
 
+  // 按对方 userId 只读查询既有的 1v1 直接会话（不自动创建）
+  async findDirect(recipientId) {
+    return apiClient.get(`/conversations/direct/${recipientId}`);
+  },
+
   // 按对方 userId 获取或创建 1v1 直接会话
   async openDirect(recipientId) {
     return apiClient.post('/conversations/direct', { recipientId });

@@ -43,7 +43,6 @@ const SCENE_OPTIONS = {
   wechat: [
     { value: 'wechat_native', label: 'Native 扫码支付 (PC 推荐)' },
     { value: 'wechat_h5', label: 'H5 手机浏览器支付' },
-    { value: 'wechat_jsapi', label: 'JSAPI 公众号/小程序支付' },
   ],
 };
 
@@ -219,6 +218,24 @@ export default function AdminPaymentPage() {
       fetchOrders(ordersPage, statusFilter, bizTypeFilter, orderKeyword);
     } catch (error) {
       toast.error(error.message || '同步失败');
+    }
+  };
+
+  // 同步在途异步退款单状态
+  const handleSyncRefund = async (refundNo) => {
+    try {
+      const res = await paymentApi.admin.syncRefund(refundNo);
+      const status = res?.refund?.status;
+      if (status === 'succeeded') {
+        toast.success('退款已确认到账并完成业务回退');
+      } else if (status === 'failed') {
+        toast.error('渠道返回该笔退款失败，可重新发起退款');
+      } else {
+        toast.info('渠道侧仍在处理退款中，请稍后再试');
+      }
+      fetchOrders(ordersPage, statusFilter, bizTypeFilter, orderKeyword);
+    } catch (error) {
+      toast.error(error.message || '同步退款状态失败');
     }
   };
 
@@ -537,9 +554,23 @@ export default function AdminPaymentPage() {
               {
                 key: 'status',
                 label: '状态',
-                render: (val) => {
+                render: (val, row) => {
                   const meta = PAYMENT_ORDER_STATUS_META[val] || { label: val, variant: 'outline' };
-                  return <Badge variant={meta.variant}>{meta.label}</Badge>;
+                  return (
+                    <div className="flex flex-col items-start gap-1">
+                      <Badge variant={meta.variant}>{meta.label}</Badge>
+                      {row.latePaid && val === 'closed' && (
+                        <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                          关单后晚到账·需核退
+                        </Badge>
+                      )}
+                      {row.pendingRefundNo && (
+                        <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-amber-500/40 text-amber-600">
+                          退款处理中
+                        </Badge>
+                      )}
+                    </div>
+                  );
                 },
               },
               {
@@ -551,26 +582,41 @@ export default function AdminPaymentPage() {
                 key: 'actions',
                 label: '操作',
                 align: 'right',
-                render: (_, row) => (
-                  <div className="flex justify-end gap-1">
-                    {row.status === 'pending' && (
-                      <Button variant="outline" size="sm" onClick={() => handleSyncOrder(row.orderNo)}>
-                        同步查单
-                      </Button>
-                    )}
-                    {(row.status === 'paid' || row.status === 'partial_refunded') && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => openRefundDialog(row)}
-                        className="gap-1"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        退款
-                      </Button>
-                    )}
-                  </div>
-                ),
+                render: (_, row) => {
+                  const canRefund =
+                    row.status === 'paid' ||
+                    row.status === 'partial_refunded' ||
+                    (row.status === 'closed' && Boolean(row.latePaid));
+                  return (
+                    <div className="flex justify-end gap-1 flex-wrap">
+                      {row.status === 'pending' && (
+                        <Button variant="outline" size="sm" onClick={() => handleSyncOrder(row.orderNo)}>
+                          同步查单
+                        </Button>
+                      )}
+                      {row.pendingRefundNo && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleSyncRefund(row.pendingRefundNo)}
+                        >
+                          同步退款
+                        </Button>
+                      )}
+                      {canRefund && !row.pendingRefundNo && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openRefundDialog(row)}
+                          className="gap-1"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          退款
+                        </Button>
+                      )}
+                    </div>
+                  );
+                },
               },
             ]}
           />
@@ -789,11 +835,14 @@ export default function AdminPaymentPage() {
               step="0.01"
               min="0.01"
               value={refundAmountYuan}
+              disabled={refundOrder?.allowPartialRefund === false}
               onChange={(e) => setRefundAmountYuan(e.target.value)}
               className="tabular-nums"
             />
             <p className="text-xs text-muted-foreground">
-              全额退款将联动对应业务处理器自动回滚已履约权益。
+              {refundOrder?.allowPartialRefund === false
+                ? '该业务订单仅支持全额原路退款，完成后将联动自动回滚已履约权益。'
+                : '全额退款将联动对应业务处理器自动回滚已履约权益。'}
             </p>
           </div>
           <div className="space-y-1.5">

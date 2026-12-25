@@ -57,6 +57,8 @@ export default function MultiSelect({
   const selectedSet = new Set(value);
 
   const handleSelect = (selectedValue) => {
+    const opt = options.find((o) => o.value === selectedValue);
+    if (opt?.disabled || opt?.locked) return;
     if (selectedSet.has(selectedValue)) {
       onChange(value.filter((v) => v !== selectedValue));
     } else if (!isMaxed) {
@@ -65,6 +67,8 @@ export default function MultiSelect({
   };
 
   const handleRemove = (removedValue) => {
+    const opt = options.find((o) => o.value === removedValue);
+    if (opt?.locked) return;
     onChange(value.filter((v) => v !== removedValue));
   };
 
@@ -139,17 +143,22 @@ export default function MultiSelect({
                 key={v}
                 variant="secondary"
                 className="text-xs px-1.5 py-0.5 h-6 gap-1"
+                title={opt?.locked ? `${opt.managedLabel || '系统扩展'}托管，请在对应管理页面变更` : undefined}
               >
                 {getLabel(v)}
-                <button
-                  type="button"
-                  aria-label={`移除 ${getLabel(v)}`}
-                  className="ml-0.5 rounded-full hover:bg-muted-foreground/20 cursor-pointer"
-                  onClick={() => handleRemove(v)}
-                  disabled={disabled}
-                >
-                  <X className="h-3 w-3 hover:text-destructive" />
-                </button>
+                {opt?.locked ? (
+                  <span className="text-[10px] text-muted-foreground">(托管)</span>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={`移除 ${getLabel(v)}`}
+                    className="ml-0.5 rounded-full hover:bg-muted-foreground/20 cursor-pointer"
+                    onClick={() => handleRemove(v)}
+                    disabled={disabled}
+                  >
+                    <X className="h-3 w-3 hover:text-destructive" />
+                  </button>
+                )}
               </Badge>
             );
           })}
@@ -192,12 +201,13 @@ export default function MultiSelect({
                     <CommandGroup>
                       {options.map((opt) => {
                         const isSelected = selectedSet.has(opt.value);
+                        const isItemDisabled = Boolean(opt.disabled || opt.locked) || (isMaxed && !isSelected);
                         return (
                           <CommandItem
                             key={opt.value}
                             value={opt.label}
                             onSelect={() => handleSelect(opt.value)}
-                            disabled={isMaxed && !isSelected}
+                            disabled={isItemDisabled}
                           >
                             <Check
                               className={cn(

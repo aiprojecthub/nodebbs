@@ -74,6 +74,8 @@ export default async function rolesRoutes(fastify, options) {
                 isDefault: { type: 'boolean' },
                 isDisplayed: { type: 'boolean' },
                 priority: { type: 'number' },
+                managedBy: { type: ['string', 'null'] },
+                managedLabel: { type: ['string', 'null'] },
               },
             },
           },
@@ -81,8 +83,20 @@ export default async function rolesRoutes(fastify, options) {
       },
     },
     async (request, reply) => {
-      const allRoles = await permission.getAllRoles();
-      return allRoles;
+      const [allRoles, managedRolesMap] = await Promise.all([
+        permission.getAllRoles(),
+        fastify.roleLifecycle?.getManagedRoles
+          ? fastify.roleLifecycle.getManagedRoles()
+          : Promise.resolve(new Map()),
+      ]);
+      return allRoles.map((r) => {
+        const managed = managedRolesMap.get(r.id);
+        return {
+          ...r,
+          managedBy: managed?.source || null,
+          managedLabel: managed?.label || null,
+        };
+      });
     }
   );
 

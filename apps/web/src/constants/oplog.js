@@ -41,6 +41,17 @@ export const ACTION_VERB_LABELS = {
   report_reopen: '重开',
   warn: '警告',
   setting_update: '修改',
+  membership_grant: '授予会员给',
+  membership_revoke: '撤销会员于',
+  membership_refund: '退款会员订单于',
+  membership_plan_update: '修改会员配置于',
+  shop_grant: '手动发放商城物品给',
+  shop_revoke: '撤回商城发放于',
+  shop_refund: '退款商城订单于',
+  shop_ship: '发货商城订单于',
+  payment_refund: '发起原路退款于',
+  payment_provider_update: '更新支付渠道于',
+  ledger_operation: '调整站内货币于',
 };
 
 /** 特殊动宾结构的操作描述（仍保留 targetInfo 展示） */
@@ -74,6 +85,17 @@ export const ACTION_COLORS = {
   delete_revision: 'text-red-600',
   clear_revisions: 'text-red-600',
   setting_update: 'text-blue-600',
+  membership_grant: 'text-green-600',
+  membership_revoke: 'text-red-600',
+  membership_refund: 'text-orange-600',
+  membership_plan_update: 'text-blue-600',
+  shop_grant: 'text-green-600',
+  shop_revoke: 'text-red-600',
+  shop_refund: 'text-orange-600',
+  shop_ship: 'text-blue-600',
+  payment_refund: 'text-orange-600',
+  payment_provider_update: 'text-blue-600',
+  ledger_operation: 'text-amber-600',
 };
 
 /** 筛选下拉选项 */
@@ -102,6 +124,17 @@ export const ACTION_FILTER_OPTIONS = [
   { value: 'delete_revision', label: '删除编辑历史' },
   { value: 'clear_revisions', label: '清空编辑历史' },
   { value: 'setting_update', label: '修改系统配置' },
+  { value: 'membership_grant', label: '手动授予会员' },
+  { value: 'membership_revoke', label: '撤销会员' },
+  { value: 'membership_refund', label: '会员退款' },
+  { value: 'membership_plan_update', label: '修改会员配置' },
+  { value: 'shop_grant', label: '商城手动发放' },
+  { value: 'shop_revoke', label: '撤回商城发放' },
+  { value: 'shop_refund', label: '商城订单退款' },
+  { value: 'shop_ship', label: '商城订单发货' },
+  { value: 'payment_refund', label: '支付原路退款' },
+  { value: 'payment_provider_update', label: '更新支付渠道' },
+  { value: 'ledger_operation', label: '调整站内货币' },
 ];
 
 /**

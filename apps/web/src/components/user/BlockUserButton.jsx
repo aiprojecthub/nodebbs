@@ -7,9 +7,11 @@ import { Shield, ShieldOff, Loader2 } from 'lucide-react';
 import { blockedUsersApi } from '@/lib/api';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
+import { isExtensionEnabled } from '@/extensions';
 
 export default function BlockUserButton({ userId, username, variant = 'outline', size, className }) {
   const { isAuthenticated, user } = useAuth();
+  const socialEnabled = isExtensionEnabled('social');
   const [isBlocked, setIsBlocked] = useState(false);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -17,12 +19,12 @@ export default function BlockUserButton({ userId, username, variant = 'outline',
   const [showUnblockDialog, setShowUnblockDialog] = useState(false);
 
   useEffect(() => {
-    if (isAuthenticated && user) {
+    if (socialEnabled && isAuthenticated && user) {
       checkBlockStatus();
     } else {
       setChecking(false);
     }
-  }, [isAuthenticated, user, userId]);
+  }, [socialEnabled, isAuthenticated, user, userId]);
 
   const checkBlockStatus = async () => {
     try {
@@ -65,6 +67,7 @@ export default function BlockUserButton({ userId, username, variant = 'outline',
     }
   };
 
+  if (!socialEnabled) return null;
   if (user && user.id === userId) return null;
   if (!isAuthenticated) return null;
 

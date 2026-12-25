@@ -20,6 +20,8 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import Time from '@/components/common/Time';
+import { useAuth } from '@/contexts/AuthContext';
+import { usePermission } from '@/hooks/usePermission';
 import { clientExtensionRegistry } from '@/extensions/client';
 import {
   ReportTypeBadge,
@@ -48,7 +50,13 @@ export function ReportDetailDialog({
   onReopen,
   onFilterByTargetUser,
 }) {
+  const { user } = useAuth();
+  const { isAdmin } = usePermission();
   const [draft, setDraft] = useState(DEFAULT_DISPOSITION_DRAFT);
+  const isSelfTargetedCase = Boolean(
+    detail?.targetUserId && user?.id && Number(detail.targetUserId) === Number(user.id)
+  );
+  const selfCaseBlocked = Boolean(isSelfTargetedCase && !isAdmin);
 
   const patchDraft = useCallback((patch) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -180,12 +188,19 @@ export function ReportDetailDialog({
               <Separator />
 
               {detail.status === 'pending' ? (
-                <ReportDispositionForm
-                  draft={draft}
-                  onDraftChange={patchDraft}
-                  availableActions={detail.availableActions}
-                  submitting={submitting}
-                />
+                selfCaseBlocked ? (
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-300">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>该举报案件涉及您本人，为保证治理公正性，请交由其他管理员或版主处理。</span>
+                  </div>
+                ) : (
+                  <ReportDispositionForm
+                    draft={draft}
+                    onDraftChange={patchDraft}
+                    availableActions={detail.availableActions}
+                    submitting={submitting}
+                  />
+                )
               ) : (
                 <ReportResolutionHistory
                   key={detail.id}
@@ -221,7 +236,7 @@ export function ReportDetailDialog({
             >
               关闭
             </Button>
-            {detail?.status === 'pending' && (
+            {detail?.status === 'pending' && !selfCaseBlocked && (
               <Button
                 type="button"
                 onClick={handleSubmitResolve}

@@ -21,6 +21,7 @@ export function MembershipPlanGrid({
   onSelectSku,
   onPurchaseClick,
   hasPaymentProviders = false,
+  hasPendingOrder = false,
 }) {
   const ledgerService = clientExtensionRegistry.getService('ledger');
   const { currencies: activeCurrencies } = useOptionalLedger();
@@ -72,11 +73,12 @@ export function MembershipPlanGrid({
         // 混合支付在无支付渠道时仅展示可用的站内积分价；纯法币套餐仍展示法币价并允许点击以弹出明确提示
         const showFiatPrice = Boolean(canFiat || (hasFiatPrice && !canLedger));
         const canClickBuy = Boolean(
-          selectedSku && !isPlanLifetime && (canLedger || hasFiatPrice),
+          selectedSku && !isPlanLifetime && !hasPendingOrder && (canLedger || hasFiatPrice),
         );
 
         let ctaText = '立即开通';
         if (isPlanLifetime) ctaText = '已是终身会员';
+        else if (hasPendingOrder) ctaText = '请先处理待支付订单';
         else if (isCurrentPlan) ctaText = '续费延长';
 
         return (

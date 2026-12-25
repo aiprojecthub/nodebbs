@@ -9,9 +9,14 @@ import {
   Eye,
   KeyRound,
   XCircle,
+  QrCode,
+  Ban,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/common/DataTable';
+import { FormDialog } from '@/components/common/FormDialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   OrderLinkedNumbers,
   OrderListToolbar,
@@ -65,6 +70,8 @@ export function ShopOrdersTable({
   isAdmin = false,
   initialKeyword = '',
   initialPaymentChannel = 'all',
+  refreshKey = 0,
+  onResumePending = null,
 }) {
   const paymentEnabled = isExtensionEnabled('payment');
   const ledgerEnabled = isExtensionEnabled('ledger');
@@ -84,6 +91,9 @@ export function ShopOrdersTable({
   const [codesOrder, setCodesOrder] = useState(null);
   const [shipTarget, setShipTarget] = useState(null);
   const [refundTarget, setRefundTarget] = useState(null);
+  const [revokeTarget, setRevokeTarget] = useState(null);
+  const [revokeReason, setRevokeReason] = useState('');
+  const [revoking, setRevoking] = useState(false);
 
   const [cancellingOrderNo, setCancellingOrderNo] = useState(null);
   const paymentService = clientExtensionRegistry.getService('payment');
@@ -131,7 +141,7 @@ export function ShopOrdersTable({
 
   useEffect(() => {
     fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
-  }, [page, statusFilter, paymentChannelFilter, keyword, fetchOrders]);
+  }, [page, statusFilter, paymentChannelFilter, keyword, refreshKey, fetchOrders]);
 
   const refreshCurrentOrders = useCallback(() => {
     fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
@@ -308,17 +318,30 @@ export function ShopOrdersTable({
       label: '操作',
       align: 'right',
       render: (_, row) => {
-        const hasCodes = Array.isArray(row.codes) && row.codes.length > 0;
+        const hasCodes =
+          row.status !== ORDER_STATUSES.REFUNDED &&
+          Array.isArray(row.codes) &&
+          row.codes.length > 0;
         const canAdminRefund =
           isAdmin &&
           row.paymentChannel !== PAYMENT_CHANNELS.ADMIN_GRANT &&
           [ORDER_STATUSES.AWAITING_FULFILLMENT, ORDER_STATUSES.FULFILLED].includes(row.status);
+        const canAdminRevoke =
+          isAdmin &&
+          row.paymentChannel === PAYMENT_CHANNELS.ADMIN_GRANT &&
+          row.status === ORDER_STATUSES.FULFILLED;
         const canCancelPending =
           !isAdmin &&
           row.status === ORDER_STATUSES.PENDING &&
           row.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT &&
           Boolean(row.paymentOrderNo) &&
           Boolean(paymentService?.api?.cancelOrder);
+        const canResumePending =
+          !isAdmin &&
+          row.status === ORDER_STATUSES.PENDING &&
+          row.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT &&
+          Boolean(row.paymentOrderNo) &&
+          Boolean(onResumePending);
         const canShip =
           isAdmin &&
           row.fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL &&
@@ -327,6 +350,17 @@ export function ShopOrdersTable({
 
         return (
           <div className="flex items-center justify-end gap-1.5 flex-wrap">
+            {canResumePending && (
+              <Button
+                variant="default"
+                size="sm"
+                className="h-7 px-2 text-xs gap-1"
+                onClick={() => onResumePending(row)}
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                继续支付
+              </Button>
+            )}
             {canCancelPending && (
               <Button
                 variant="outline"
@@ -336,9 +370,13 @@ export function ShopOrdersTable({
                 onClick={async () => {
                   setCancellingOrderNo(row.orderNo);
                   try {
-                    await paymentService.api.cancelOrder(row.paymentOrderNo);
-                    toast.success('已取消待支付订单');
-                    await fetchOrders(page, statusFilter);
+                    const res = await paymentService.api.cancelOrder(row.paymentOrderNo);
+                    if (res?.order?.status === 'paid') {
+                      toast.success('检测到该订单已支付成功！');
+                    } else {
+                      toast.success('已取消待支付订单');
+                    }
+                    await fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
                   } catch (err) {
                     toast.error(err.message || '取消失败');
                   } finally {
@@ -382,6 +420,21 @@ export function ShopOrdersTable({
               >
                 <Truck className="h-3.5 w-3.5" />
                 {row.status === ORDER_STATUSES.AWAITING_FULFILLMENT ? '发货' : '改物流'}
+              </Button>
+            )}
+
+            {canAdminRevoke && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs gap-1 text-destructive hover:text-destructive"
+                onClick={() => {
+                  setRevokeTarget(row);
+                  setRevokeReason('');
+                }}
+              >
+                <Ban className="h-3.5 w-3.5" />
+                撤回
               </Button>
             )}
 
@@ -430,7 +483,7 @@ export function ShopOrdersTable({
           setKeyword('');
           setPage(1);
         }}
-        searchPlaceholder="搜索商城单号 / 支付单号"
+        searchPlaceholder="搜索商城单号 / 支付单号 / 商品名"
         onRefresh={refreshCurrentOrders}
       />
 
@@ -465,6 +518,50 @@ export function ShopOrdersTable({
           onClose={() => setRefundTarget(null)}
           onSuccess={refreshCurrentOrders}
         />
+      )}
+
+      {isAdmin && (
+        <FormDialog
+          open={!!revokeTarget}
+          onOpenChange={(open) => !open && setRevokeTarget(null)}
+          title="撤回手动发放记录"
+          description={
+            revokeTarget
+              ? `确认撤回发放记录 ${revokeTarget.orderNo}（${revokeTarget.itemName}）吗？系统将基于该用户剩余有效订单自动重算有效期或回收该物品/勋章（不会误伤用户自购时长）。`
+              : ''
+          }
+          submitText="确认撤回"
+          submitClassName="bg-destructive text-white hover:bg-destructive/90"
+          loading={revoking}
+          onSubmit={async () => {
+            if (!revokeTarget) return;
+            setRevoking(true);
+            try {
+              const res = await shopApi.admin.revokeOrder(revokeTarget.orderNo, {
+                reason: revokeReason.trim(),
+              });
+              toast.success(res?.message || '已撤回该笔手动发放');
+              setRevokeTarget(null);
+              setRevokeReason('');
+              refreshCurrentOrders();
+            } catch (err) {
+              toast.error(err.message || '撤回失败');
+            } finally {
+              setRevoking(false);
+            }
+          }}
+        >
+          <div className="space-y-2 py-2">
+            <Label htmlFor="shopGrantRevokeReason">撤回原因（选填，将通知用户）</Label>
+            <Input
+              id="shopGrantRevokeReason"
+              value={revokeReason}
+              onChange={(e) => setRevokeReason(e.target.value)}
+              placeholder="例如：误发回收（留空默认“管理员撤回手动发放”）"
+              maxLength={200}
+            />
+          </div>
+        </FormDialog>
       )}
     </div>
   );

@@ -1,29 +1,48 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { Package, ReceiptText } from 'lucide-react';
+import { toast } from 'sonner';
 import { ITEM_TYPES } from '@/extensions/shop/utils/itemTypes';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useUserItems } from '@/extensions/shop/hooks/useUserItems';
 import { useItemActions } from '@/extensions/shop/hooks/useItemActions';
 import { ItemInventoryGrid } from '@/extensions/shop/components/user/ItemInventoryGrid';
 import { ShopOrdersTable } from '@/extensions/shop/components/shared/ShopOrdersTable';
+import { clientExtensionRegistry } from '@/extensions/client';
 import { useAuth } from '@/contexts/AuthContext';
 
 export default function UserItemsPage() {
-  const [activeTab, setActiveTab] = useState('inventory');
-  const { updateUser } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState(() => (tabParam === 'orders' ? 'orders' : 'inventory'));
+  const { updateUser, checkAuth } = useAuth();
+  const paymentService = clientExtensionRegistry.getService('payment');
+  const PaymentCheckoutDialog = paymentService?.CheckoutDialog;
+  const [payDialogOpen, setPayDialogOpen] = useState(false);
+  const [activePayOrder, setActivePayOrder] = useState(null);
+  const [activePayChannel, setActivePayChannel] = useState(null);
+  const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const tabParam = params.get('tab');
-    if (tabParam === 'orders' || tabParam === 'inventory') {
-      setActiveTab(tabParam);
+    if (tabParam === 'orders') {
+      setActiveTab('orders');
+    } else if (tabParam === 'inventory' || searchParams.get('type')) {
+      setActiveTab('inventory');
     }
-  }, []);
+  }, [tabParam, searchParams]);
 
-  const { items, loading, setItemEquipped, setItemEquippedWithUnequipSameType } = useUserItems({
+  const handleTabChange = (nextTab) => {
+    setActiveTab(nextTab);
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('tab', nextTab);
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
+
+  const { items, loading, refetch: refetchItems, setItemEquipped, setItemEquippedWithUnequipSameType } = useUserItems({
     type: ITEM_TYPES.AVATAR_FRAME,
   });
   const { equip, unequip, actioningItemId } = useItemActions();
@@ -47,6 +66,30 @@ export default function UserItemsPage() {
     });
   };
 
+  const handleResumePending = async (order) => {
+    if (!order?.paymentOrderNo || !paymentService?.api?.getCheckoutPayload) return;
+    try {
+      const res = await paymentService.api.getCheckoutPayload(order.paymentOrderNo);
+      if (res?.order?.status === 'paid') {
+        toast.success('该订单已完成支付！');
+        setOrdersRefreshKey((k) => k + 1);
+        refetchItems?.();
+        checkAuth?.();
+        return;
+      }
+      if (res?.order && res?.payment) {
+        setActivePayOrder(res.order);
+        setActivePayChannel(res.payment);
+        setPayDialogOpen(true);
+      } else {
+        setOrdersRefreshKey((k) => k + 1);
+      }
+    } catch (error) {
+      toast.error(error.message || '重新打开收银台失败');
+      setOrdersRefreshKey((k) => k + 1);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="relative overflow-hidden rounded-2xl bg-muted/30 border border-border/50 p-6">
@@ -65,7 +108,7 @@ export default function UserItemsPage() {
         </div>
       </div>
 
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
+      <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="inventory" className="gap-1.5">
             <Package className="h-4 w-4" />
@@ -89,9 +132,31 @@ export default function UserItemsPage() {
         </TabsContent>
 
         <TabsContent value="orders" className="mt-4">
-          <ShopOrdersTable isAdmin={false} />
+          <ShopOrdersTable
+            isAdmin={false}
+            refreshKey={ordersRefreshKey}
+            onResumePending={paymentService?.api?.getCheckoutPayload ? handleResumePending : null}
+          />
         </TabsContent>
       </Tabs>
+
+      {PaymentCheckoutDialog && (
+        <PaymentCheckoutDialog
+          open={payDialogOpen}
+          onOpenChange={setPayDialogOpen}
+          order={activePayOrder}
+          payment={activePayChannel}
+          onSuccess={() => {
+            setPayDialogOpen(false);
+            setOrdersRefreshKey((k) => k + 1);
+            refetchItems?.();
+            checkAuth?.();
+          }}
+          onCancelled={() => {
+            setOrdersRefreshKey((k) => k + 1);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import db from '#core/db/index.js';
-import { posts, topics, likes, subscriptions } from '#modules/forum/db/schema.js';
-import { users, blockedUsers } from '#core/db/schema.js';
+import { posts, topics, likes } from '#modules/forum/db/schema.js';
+import { users } from '#core/db/schema.js';
+import { isMutuallyBlocked, getMutuallyBlockedUserIds } from '#core/services/userBlockRegistry.js';
 import { eq, sql, desc, and, inArray, ne, ilike, or, not, count, lt, gt } from 'drizzle-orm';
 import { createPaginator } from '#core/utils/pagination.js';
 import { userEnricher } from '#core/services/user/index.js';
@@ -40,29 +41,90 @@ const DEFAULT_CURRENCY_CODE = 'credits';
 
 // 辅助函数：检查两个用户之间是否存在拉黑关系（双向检查）
 async function isBlocked(userId1, userId2) {
-  if (!userId1 || !userId2) return false;
-
-  const [blockRelation] = await db
-    .select()
-    .from(blockedUsers)
-    .where(
-      or(
-        and(
-          eq(blockedUsers.userId, userId1),
-          eq(blockedUsers.blockedUserId, userId2)
-        ),
-        and(
-          eq(blockedUsers.userId, userId2),
-          eq(blockedUsers.blockedUserId, userId1)
-        )
-      )
-    )
-    .limit(1);
-
-  return !!blockRelation;
+  return isMutuallyBlocked(userId1, userId2);
 }
 
 export default async function postRoutes(fastify, options) {
+  /**
+   * 回复发布/被拒重提时的积分预扣（与驳回退费对称，防止被拒退费后编辑/恢复重提绕过扣费）
+   */
+  async function chargeReplyCreditIfNeeded(request, { topicId, refPrefix = 'post_reply' }) {
+    if (!fastify.ledger) {
+      return { deductedReplyCost: 0, deductRefId: null };
+    }
+    const replyCreditChange = await fastify.ledger.getCurrencyConfig(
+      DEFAULT_CURRENCY_CODE,
+      'post_reply_amount',
+      2
+    );
+    const replyCost = replyCreditChange < 0 ? Math.abs(Number(replyCreditChange)) : 0;
+    if (replyCost <= 0) {
+      return { deductedReplyCost: 0, deductRefId: null };
+    }
+
+    const effects = fastify.badges?.getPassiveEffects
+      ? await fastify.badges.getPassiveEffects(request.user.id).catch(() => ({}))
+      : {};
+    let finalCost = Number(replyCost);
+    if (effects.replyCostReductionPercent) {
+      const discount = Math.floor(finalCost * (effects.replyCostReductionPercent / 100));
+      finalCost = Math.max(0, finalCost - discount);
+    }
+    if (finalCost <= 0) {
+      return { deductedReplyCost: 0, deductRefId: null };
+    }
+
+    const deductRefId = `${refPrefix}_${topicId}_${request.user.id}_${Date.now()}`;
+    try {
+      await fastify.ledger.deduct({
+        userId: request.user.id,
+        currencyCode: DEFAULT_CURRENCY_CODE,
+        amount: finalCost,
+        type: 'post_reply',
+        referenceType: 'topic',
+        referenceId: deductRefId,
+        description: `发布回复扣费 (原价: ${replyCost}, 减免: ${replyCost - finalCost})`,
+        metadata: {
+          topicId,
+          originalCost: replyCost,
+          discountPercent: effects.replyCostReductionPercent || 0,
+        },
+      });
+      return { deductedReplyCost: finalCost, deductRefId };
+    } catch (error) {
+      if (error?.message?.includes('余额不足') || error?.message?.includes('Insufficient')) {
+        const currencyName = await fastify.ledger
+          .getCurrencyName(DEFAULT_CURRENCY_CODE)
+          .catch(() => DEFAULT_CURRENCY_CODE);
+        const cost = Math.abs(
+          await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'post_reply_amount', 0)
+        );
+        throw Object.assign(
+          new Error(`${currencyName}余额不足，发表回复需要 ${cost} ${currencyName}`),
+          { statusCode: 400 }
+        );
+      }
+      fastify.log.error(error, '[奖励] 回复积分扣除失败');
+      return { deductedReplyCost: 0, deductRefId: null };
+    }
+  }
+
+  async function rollbackReplyCredit(userId, { topicId, deductedReplyCost, deductRefId }) {
+    if (!deductedReplyCost || !deductRefId || !fastify.ledger) return;
+    await fastify.ledger
+      .grant({
+        userId,
+        currencyCode: DEFAULT_CURRENCY_CODE,
+        amount: deductedReplyCost,
+        type: 'post_reply_refund',
+        referenceType: 'topic',
+        referenceId: `${deductRefId}_rollback`,
+        description: '回复发布失败自动退还积分',
+        metadata: { topicId },
+      })
+      .catch((rbErr) => fastify.log.error(rbErr, '[奖励] 回复失败退还积分异常'));
+  }
+
   // 获取帖子（按话题或用户，或管理员获取所有）
   fastify.get('/', {
     preHandler: [fastify.optionalAuth],
@@ -182,36 +244,15 @@ export default async function postRoutes(fastify, options) {
 
       // 如果用户已登录，根据场景决定是否过滤被拉黑用户内容
       if (request.user) {
-        const blockedUsersList = await db
-          .select({
-            blockedUserId: blockedUsers.blockedUserId,
-            userId: blockedUsers.userId
-          })
-          .from(blockedUsers)
-          .where(
-            or(
-              eq(blockedUsers.userId, request.user.id),
-              eq(blockedUsers.blockedUserId, request.user.id)
-            )
+        const fetchedBlockedIds = await getMutuallyBlockedUserIds(request.user.id);
+        fetchedBlockedIds.forEach((uid) => blockedUserIds.add(uid));
+
+        // 只在非话题详情页（即时间线、用户列表等场景）完全过滤
+        // 在话题详情页中，保留被拉黑用户的帖子但标记为屏蔽
+        if (!topicId && blockedUserIds.size > 0) {
+          whereConditions.push(
+            not(inArray(posts.userId, [...blockedUserIds]))
           );
-
-        if (blockedUsersList.length > 0) {
-          // 收集所有需要排除的用户ID（被我拉黑的 + 拉黑我的）
-          blockedUsersList.forEach(block => {
-            if (block.userId === request.user.id) {
-              blockedUserIds.add(block.blockedUserId);
-            } else {
-              blockedUserIds.add(block.userId);
-            }
-          });
-
-          // 只在非话题详情页（即时间线、用户列表等场景）完全过滤
-          // 在话题详情页中，保留被拉黑用户的帖子但标记为屏蔽
-          if (!topicId && blockedUserIds.size > 0) {
-            whereConditions.push(
-              not(inArray(posts.userId, [...blockedUserIds]))
-            );
-          }
         }
       }
 
@@ -249,11 +290,11 @@ export default async function postRoutes(fastify, options) {
       }
 
       // 构建审核状态过滤条件（仅普通模式）
-      // 规则：
-      // 1. 管理员/版主可以看到所有状态
-      // 2. 用户可以看到：已批准的回复 或 自己的回复（无论状态）
-      // 3. 未登录用户只能看到已批准的回复
-      if (!canManagePosts) {
+      // 前后台视角分离：
+      // - 公共列表（无 topicId，如用户主页回复列表）：一律仅展示已过审内容与本人内容，杜绝跨版块越权
+      // - 话题详情内（有 topicId）：仅该话题所属分类具备 dashboard.posts 权限的版主/管理员可预览待审/被拒回复
+      const canPreviewPendingInTopic = Boolean(topicId && canManagePosts);
+      if (!canPreviewPendingInTopic) {
         if (request.user) {
           // 登录用户：显示已批准的回复 或 自己的回复
           whereConditions.push(
@@ -267,17 +308,20 @@ export default async function postRoutes(fastify, options) {
           whereConditions.push(eq(posts.approvalStatus, 'approved'));
         }
       }
-      // 管理员/版主：不添加过滤条件，显示所有回复
 
-      // 过滤已封禁用户的回复（非管理员/版主）
-      if (!canManagePosts) {
+      // 过滤已封禁用户的回复（仅查看特定话题且具备该分类管理权，或具备全站 dashboard.users 查看特定用户主页时放行）
+      const canViewBannedReplies =
+        canPreviewPendingInTopic ||
+        (Boolean(userId) && (await fastify.permission.can(request, 'dashboard.users')));
+      if (!canViewBannedReplies) {
         whereConditions.push(eq(users.isBanned, false));
       }
 
       // 如果没有指定 topicId（例如按 userId 查询），必须确保所属话题未删、已审核且分类可读
       if (!topicId) {
         whereConditions.push(eq(topics.isDeleted, false));
-        if (!canManagePosts) {
+        const isViewingOwnProfile = Boolean(userId && request.user && userId === request.user.id);
+        if (!isViewingOwnProfile) {
           whereConditions.push(eq(topics.approvalStatus, 'approved'));
         }
         const readableCategoryIds = await getReadableCategoryIds({
@@ -891,57 +935,28 @@ export default async function postRoutes(fastify, options) {
     // ============ 积分扣除逻辑 (Reply Cost：提交预扣防刷，驳回/删除自动退还) ============
     let deductedReplyCost = 0;
     let deductRefId = null;
-    if (fastify.ledger) {
-      try {
-        const replyCreditChange = await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'post_reply_amount', 2);
-        const replyCost = replyCreditChange < 0 ? Math.abs(Number(replyCreditChange)) : 0;
-
-        if (replyCost > 0) {
-          const effects = fastify.badges?.getPassiveEffects
-            ? await fastify.badges.getPassiveEffects(request.user.id).catch(() => ({}))
-            : {};
-          let finalCost = Number(replyCost);
-
-          if (effects.replyCostReductionPercent) {
-            const discount = Math.floor(finalCost * (effects.replyCostReductionPercent / 100));
-            finalCost = Math.max(0, finalCost - discount);
-          }
-
-          if (finalCost > 0) {
-            deductRefId = `post_reply_${topicId}_${request.user.id}_${Date.now()}`;
-            await fastify.ledger.deduct({
-              userId: request.user.id,
-              currencyCode: DEFAULT_CURRENCY_CODE,
-              amount: finalCost,
-              type: 'post_reply',
-              referenceType: 'topic',
-              referenceId: deductRefId,
-              description: `发布回复扣费 (原价: ${replyCost}, 减免: ${replyCost - finalCost})`,
-              metadata: {
-                topicId,
-                originalCost: replyCost,
-                discountPercent: effects.replyCostReductionPercent || 0
-              }
-            });
-            deductedReplyCost = finalCost;
-          }
-        }
-      } catch (error) {
-        if (error?.message?.includes('余额不足') || error?.message?.includes('Insufficient')) {
-          const currencyName = await fastify.ledger.getCurrencyName(DEFAULT_CURRENCY_CODE).catch(() => DEFAULT_CURRENCY_CODE);
-          const cost = Math.abs(await fastify.ledger.getCurrencyConfig(DEFAULT_CURRENCY_CODE, 'post_reply_amount', 0));
-          return reply.code(400).send({ error: `${currencyName}余额不足，发表回复需要 ${cost} ${currencyName}` });
-        }
-        fastify.log.error(error, '[奖励] 回复积分扣除失败');
+    try {
+      const charged = await chargeReplyCreditIfNeeded(request, {
+        topicId,
+        refPrefix: 'post_reply',
+      });
+      deductedReplyCost = charged.deductedReplyCost;
+      deductRefId = charged.deductRefId;
+    } catch (error) {
+      if (error.statusCode) {
+        return reply.code(error.statusCode).send({ error: error.message });
       }
+      throw error;
     }
     // ===============================================
 
-    // 事务内加话题级咨询锁分配 postNumber；仅当直通 approved 时才更新公开 postCount/lastPostAt，
-    // 待审回复延后至首次审核通过时再更新公开计数，避免未过审内容污染前台列表。
+    // 事务内加话题级咨询锁分配 postNumber 并原子入队待审项（杜绝孤儿 pending）；
+    // 仅当直通 approved 时才更新公开 postCount/lastPostAt，待审回复延后至首次审核通过时更新公开计数。
+    const requiresApproval = initialApprovalStatus === 'pending';
     let newPost;
+    let queuedModerationItem = null;
     try {
-      newPost = await db.transaction(async (tx) => {
+      const created = await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(7001, ${topicId}::int)`);
 
         const basePostNumber = await getHighestPostNumberBase(tx, topicId, 0);
@@ -969,53 +984,47 @@ export default async function postRoutes(fastify, options) {
 
         await tx.update(topics).set(topicPatch).where(eq(topics.id, topicId));
 
-        return inserted;
+        let queuedItem = null;
+        if (requiresApproval) {
+          queuedItem = await fastify.moderation.enqueueGate({
+            targetType: 'post',
+            targetId: inserted.id,
+            operation: 'create',
+            submittedBy: request.user.id,
+            scopeKey: `category:${topic.categoryId}`,
+            triggerSource: evalResult.triggerSource || 'manual',
+            riskSignals: evalResult.riskSignals || null,
+            skipSetStatus: true,
+            tx,
+            meta: deductedReplyCost > 0
+              ? { creditDeducted: deductedReplyCost, deductRefId, topicId }
+              : { topicId },
+            snapshot: {
+              title: `回复：${topic.title}`,
+              excerpt: content || null,
+              content: content || null,
+              href: getPostHref(inserted.topicId, inserted.postNumber),
+              hrefLabel: '查看回复',
+              meta: [
+                { label: '所属话题', value: topic.title },
+                { label: '楼层', value: `#${inserted.postNumber}` },
+              ],
+            },
+          });
+        }
+
+        return { inserted, queuedItem };
       });
+      newPost = created.inserted;
+      queuedModerationItem = created.queuedItem;
     } catch (insertErr) {
-      // 写库失败时自动退还已扣除的回复积分
-      if (deductedReplyCost > 0 && fastify.ledger && deductRefId) {
-        await fastify.ledger.grant({
-          userId: request.user.id,
-          currencyCode: DEFAULT_CURRENCY_CODE,
-          amount: deductedReplyCost,
-          type: 'post_reply_refund',
-          referenceType: 'topic',
-          referenceId: `${deductRefId}_rollback`,
-          description: '回复发布失败自动退还积分',
-          metadata: { topicId },
-        }).catch((rbErr) => fastify.log.error(rbErr, '[奖励] 回复失败退还积分异常'));
-      }
+      // 写库或入队失败时自动退还已扣除的回复积分
+      await rollbackReplyCredit(request.user.id, { topicId, deductedReplyCost, deductRefId });
       throw insertErr;
     }
 
-    const requiresApproval = initialApprovalStatus === 'pending';
-
     if (requiresApproval) {
-      await fastify.moderation.enqueueGate({
-        targetType: 'post',
-        targetId: newPost.id,
-        operation: 'create',
-        submittedBy: request.user.id,
-        scopeKey: `category:${topic.categoryId}`,
-        triggerSource: evalResult.triggerSource || 'manual',
-        riskSignals: evalResult.riskSignals || null,
-        skipSetStatus: true,
-        meta: deductedReplyCost > 0
-          ? { creditDeducted: deductedReplyCost, deductRefId, topicId }
-          : { topicId },
-        snapshot: {
-          title: `回复：${topic.title}`,
-          excerpt: content || null,
-          content: content || null,
-          href: getPostHref(newPost.topicId, newPost.postNumber),
-          hrefLabel: '查看回复',
-          meta: [
-            { label: '所属话题', value: topic.title },
-            { label: '楼层', value: `#${newPost.postNumber}` },
-          ],
-        },
-      });
-
+      fastify.moderation.notifyItemCreated(queuedModerationItem);
       fastify.eventBus?.emit(EVENTS.POST_PENDING, {
         id: newPost.id,
         userId: newPost.userId,
@@ -1197,49 +1206,125 @@ export default async function postRoutes(fastify, options) {
       ...(nextApprovalStatus ? { approvalStatus: nextApprovalStatus } : {}),
     };
 
-    // 事务行锁保护审核状态跃迁（pending/rejected）与计数同步，防止并发审批/重提双计或覆盖
-    const txResult = await db.transaction(async (tx) => {
-      const [lockedPost] = await tx
-        .select()
-        .from(posts)
-        .where(eq(posts.id, id))
-        .for('update')
-        .limit(1);
-
-      if (!lockedPost || lockedPost.isDeleted) {
-        return { notFound: true };
+    // 被审核驳回（已退还预扣积分）的回复重提时，必须重新执行回复扣费（防止免费绕过）
+    let resubmitDeductedCost = 0;
+    let resubmitDeductRefId = null;
+    if (
+      post.postNumber > 1 &&
+      previousStatus === 'rejected' &&
+      (nextApprovalStatus === 'pending' || nextApprovalStatus === 'approved')
+    ) {
+      try {
+        const charged = await chargeReplyCreditIfNeeded(request, {
+          topicId: post.topicId,
+          refPrefix: `post_reply_resubmit_${id}`,
+        });
+        resubmitDeductedCost = charged.deductedReplyCost;
+        resubmitDeductRefId = charged.deductRefId;
+      } catch (error) {
+        if (error.statusCode) {
+          return reply.code(error.statusCode).send({ error: error.message });
+        }
+        throw error;
       }
+    }
 
-      if (nextApprovalStatus && lockedPost.approvalStatus !== previousStatus) {
-        return { conflict: true };
-      }
+    // 事务行锁保护审核状态跃迁（pending/rejected）、公开计数同步与原子入队
+    let txResult;
+    try {
+      txResult = await db.transaction(async (tx) => {
+        const [lockedPost] = await tx
+          .select()
+          .from(posts)
+          .where(eq(posts.id, id))
+          .for('update')
+          .limit(1);
 
-      const updateWhere =
-        nextApprovalStatus === 'approved'
-          ? and(eq(posts.id, id), eq(posts.approvalStatus, 'rejected'))
-          : eq(posts.id, id);
+        if (!lockedPost || lockedPost.isDeleted) {
+          return { notFound: true };
+        }
 
-      const [updatedPost] = await tx
-        .update(posts)
-        .set(updates)
-        .where(updateWhere)
-        .returning();
+        if (nextApprovalStatus && lockedPost.approvalStatus !== previousStatus) {
+          return { conflict: true };
+        }
 
-      if (!updatedPost) {
-        return { conflict: true };
-      }
+        const updateWhere =
+          nextApprovalStatus === 'approved'
+            ? and(eq(posts.id, id), eq(posts.approvalStatus, 'rejected'))
+            : eq(posts.id, id);
 
-      // 若被拒回复直接放行，在同一事务内补齐公开计数（防双增）
-      if (nextApprovalStatus === 'approved') {
-        await applyApprovedPostCountersInTx(tx, updatedPost);
-      }
+        const [updatedPost] = await tx
+          .update(posts)
+          .set(updates)
+          .where(updateWhere)
+          .returning();
 
-      return {
-        updatedPost,
-        previousContent: lockedPost.content,
-        didTransitionToApproved: nextApprovalStatus === 'approved',
-      };
-    });
+        if (!updatedPost) {
+          return { conflict: true };
+        }
+
+        // 若被拒回复直接放行，在同一事务内补齐公开计数（防双增）
+        if (nextApprovalStatus === 'approved') {
+          await applyApprovedPostCountersInTx(tx, updatedPost);
+        }
+
+        let queuedItem = null;
+        if (nextApprovalStatus === 'pending') {
+          queuedItem = await fastify.moderation.enqueueGate({
+            targetType: 'post',
+            targetId: id,
+            operation: previousStatus === 'rejected' ? 'resubmit' : 'create',
+            submittedBy: request.user.id,
+            scopeKey: topic?.categoryId ? `category:${topic.categoryId}` : null,
+            triggerSource: evalResult?.triggerSource || 'resubmit',
+            riskSignals: evalResult?.riskSignals || null,
+            skipSetStatus: true,
+            tx,
+            meta:
+              resubmitDeductedCost > 0
+                ? {
+                    creditDeducted: resubmitDeductedCost,
+                    deductRefId: resubmitDeductRefId,
+                    topicId: post.topicId,
+                  }
+                : undefined,
+            snapshot: {
+              title: topic?.title ? `回复：${topic.title}` : `回复 #${id}`,
+              excerpt: content,
+              content,
+              href: getPostHref(post.topicId, post.postNumber),
+              hrefLabel: '查看回复',
+              meta: [
+                ...(topic?.title ? [{ label: '所属话题', value: topic.title }] : []),
+                { label: '楼层', value: `#${post.postNumber}` },
+              ],
+            },
+          });
+        }
+
+        return {
+          updatedPost,
+          previousContent: lockedPost.content,
+          didTransitionToApproved: nextApprovalStatus === 'approved',
+          queuedModerationItem: queuedItem,
+        };
+      });
+    } catch (txErr) {
+      await rollbackReplyCredit(request.user.id, {
+        topicId: post.topicId,
+        deductedReplyCost: resubmitDeductedCost,
+        deductRefId: resubmitDeductRefId,
+      });
+      throw txErr;
+    }
+
+    if (txResult.notFound || txResult.conflict) {
+      await rollbackReplyCredit(request.user.id, {
+        topicId: post.topicId,
+        deductedReplyCost: resubmitDeductedCost,
+        deductRefId: resubmitDeductRefId,
+      });
+    }
 
     if (txResult.notFound) {
       return reply.code(404).send({ error: '帖子不存在' });
@@ -1248,7 +1333,7 @@ export default async function postRoutes(fastify, options) {
       return reply.code(409).send({ error: '回复审核状态已变更，请刷新后重试' });
     }
 
-    const { updatedPost, previousContent, didTransitionToApproved } = txResult;
+    const { updatedPost, previousContent, didTransitionToApproved, queuedModerationItem } = txResult;
 
     // 记录编辑历史快照（用于 Diff 与回滚）
     await recordPostRevision({
@@ -1289,7 +1374,7 @@ export default async function postRoutes(fastify, options) {
       await publishApprovedPostEffects(fastify, updatedPost.id);
     }
 
-    // 记录审核日志与重新入队（gate 重提场景）
+    // 记录审核日志与通知事件（入队已在事务内原子完成）
     if (nextApprovalStatus === 'pending') {
       await fastify.oplog.add({
         action: 'resubmit',
@@ -1303,27 +1388,7 @@ export default async function postRoutes(fastify, options) {
         targetLabel: content.substring(0, 100),
       });
 
-      await fastify.moderation.enqueueGate({
-        targetType: 'post',
-        targetId: id,
-        operation: previousStatus === 'rejected' ? 'resubmit' : 'create',
-        submittedBy: request.user.id,
-        scopeKey: topic?.categoryId ? `category:${topic.categoryId}` : null,
-        triggerSource: evalResult?.triggerSource || 'resubmit',
-        riskSignals: evalResult?.riskSignals || null,
-        skipSetStatus: true,
-        snapshot: {
-          title: topic?.title ? `回复：${topic.title}` : `回复 #${id}`,
-          excerpt: content,
-          content,
-          href: getPostHref(post.topicId, post.postNumber),
-          hrefLabel: '查看回复',
-          meta: [
-            ...(topic?.title ? [{ label: '所属话题', value: topic.title }] : []),
-            { label: '楼层', value: `#${post.postNumber}` },
-          ],
-        },
-      });
+      fastify.moderation.notifyItemCreated(queuedModerationItem);
 
       fastify.eventBus?.emit(EVENTS.POST_PENDING, {
         id: updatedPost.id,
@@ -2080,13 +2145,39 @@ export default async function postRoutes(fastify, options) {
         evalResult?.decision === 'approve' && post.approvalStatus === 'rejected'
       );
 
-      const result = await restorePostRevision(id, revisionId, request.user.id, {
-        nextApprovalStatus: requiresGateReapproval
-          ? 'pending'
-          : shouldDirectApproveRejected
-            ? 'approved'
-            : null,
-      });
+      // 被驳回（已退费）的回复通过历史版本恢复重提时，同步重新预扣回复积分
+      let restoreDeductedCost = 0;
+      let restoreDeductRefId = null;
+      if (
+        post.postNumber > 1 &&
+        post.approvalStatus === 'rejected' &&
+        (requiresGateReapproval || shouldDirectApproveRejected)
+      ) {
+        const charged = await chargeReplyCreditIfNeeded(request, {
+          topicId: post.topicId,
+          refPrefix: `post_reply_restore_${id}`,
+        });
+        restoreDeductedCost = charged.deductedReplyCost;
+        restoreDeductRefId = charged.deductRefId;
+      }
+
+      let result;
+      try {
+        result = await restorePostRevision(id, revisionId, request.user.id, {
+          nextApprovalStatus: requiresGateReapproval
+            ? 'pending'
+            : shouldDirectApproveRejected
+              ? 'approved'
+              : null,
+        });
+      } catch (restoreErr) {
+        await rollbackReplyCredit(request.user.id, {
+          topicId: post.topicId,
+          deductedReplyCost: restoreDeductedCost,
+          deductRefId: restoreDeductRefId,
+        });
+        throw restoreErr;
+      }
 
       if (shouldDirectApproveRejected) {
         if (post.postNumber === 1) {
@@ -2118,6 +2209,14 @@ export default async function postRoutes(fastify, options) {
           triggerSource: evalResult?.triggerSource || 'resubmit',
           riskSignals: evalResult?.riskSignals || null,
           skipSetStatus: true,
+          meta:
+            restoreDeductedCost > 0
+              ? {
+                  creditDeducted: restoreDeductedCost,
+                  deductRefId: restoreDeductRefId,
+                  topicId: post.topicId,
+                }
+              : undefined,
           snapshot: {
             title: result.restoredTitle || topicVis.topic.title,
             excerpt: result.post?.content || null,

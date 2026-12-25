@@ -42,7 +42,7 @@ function normalize(options) {
     targetLabel = null,
   } = options;
 
-  if (!action || !targetType || !targetId || !moderatorId) {
+  if (!action || !targetType || targetId === null || targetId === undefined || !moderatorId) {
     throw new Error('操作日志缺少必填字段：action, targetType, targetId, moderatorId');
   }
 

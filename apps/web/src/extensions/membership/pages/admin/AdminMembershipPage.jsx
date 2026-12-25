@@ -1,13 +1,12 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { Crown, Plus, Users, ReceiptText, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/common/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { rbacApi } from '@/lib/api';
 import { clientExtensionRegistry, useOptionalPayment } from '@/extensions/client';
 import { membershipApi } from '@/extensions/membership/api';
 import { useMembership } from '@/extensions/membership/contexts/MembershipContext';
@@ -22,6 +21,8 @@ import { MembershipOrdersTable } from '@/extensions/membership/components/shared
  * 管理后台：会员等级管理页（模块化拆分后的轻量装配容器）
  */
 export default function AdminMembershipPage() {
+  const router = useRouter();
+  const pathname = usePathname();
   const ledgerService = clientExtensionRegistry.getService('ledger');
   const paymentService = clientExtensionRegistry.getService('payment');
   const { hasPaymentProviders: ssrHasPaymentProviders } = useOptionalPayment();
@@ -40,6 +41,13 @@ export default function AdminMembershipPage() {
       setActiveTab(tabParam);
     }
   }, [tabParam]);
+
+  const handleTabChange = (nextTab) => {
+    setActiveTab(nextTab);
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('tab', nextTab);
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
 
   const [plans, setPlans] = useState([]);
   const [plansLoading, setPlansLoading] = useState(true);
@@ -74,10 +82,10 @@ export default function AdminMembershipPage() {
 
   const fetchMeta = useCallback(async () => {
     try {
-      const roleRes = await rbacApi.admin.getRoles();
+      const roleRes = await membershipApi.admin.getRoles();
       setRoles(roleRes?.items || roleRes || []);
     } catch {
-      // 忽略权限不足或网络错误
+      // 忽略网络错误
     }
     if (ledgerService?.api?.getCurrencies) {
       try {
@@ -195,7 +203,7 @@ export default function AdminMembershipPage() {
         description="配置会员等级、绑定专属 RBAC 角色与周期定价，管理用户会员有效期与订单。"
       />
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <TabsList>
             <TabsTrigger value="plans" className="gap-1.5">
@@ -271,6 +279,7 @@ export default function AdminMembershipPage() {
 
         <TabsContent value="members">
           <MembershipMembersTab
+            plans={plans}
             refreshKey={membersRefreshKey}
             onChanged={() => setOrdersRefreshKey((k) => k + 1)}
           />

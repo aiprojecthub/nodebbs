@@ -1,6 +1,7 @@
 import db from '#core/db/index.js';
-import { users, blockedUsers } from '#core/db/schema.js';
-import { and, eq, inArray, or } from 'drizzle-orm';
+import { users } from '#core/db/schema.js';
+import { getMutuallyBlockedAmong } from '#core/services/userBlockRegistry.js';
+import { inArray } from 'drizzle-orm';
 import { extractMentions } from '../utils/extractMentions.js';
 import { checkCategoryAccess, loadCategoryHierarchy } from './visibilityService.js';
 
@@ -49,20 +50,7 @@ export async function dispatchMentionNotifications({
   if (candidates.length === 0) return;
 
   const candidateIds = candidates.map((u) => u.id);
-  const blocks = await db
-    .select({ userId: blockedUsers.userId, blockedUserId: blockedUsers.blockedUserId })
-    .from(blockedUsers)
-    .where(
-      or(
-        and(eq(blockedUsers.userId, authorId), inArray(blockedUsers.blockedUserId, candidateIds)),
-        and(inArray(blockedUsers.userId, candidateIds), eq(blockedUsers.blockedUserId, authorId))
-      )
-    );
-
-  const blockedSet = new Set();
-  for (const b of blocks) {
-    blockedSet.add(b.userId === authorId ? b.blockedUserId : b.userId);
-  }
+  const blockedSet = await getMutuallyBlockedAmong(authorId, candidateIds);
 
   let recipients = candidates.filter((u) => !blockedSet.has(u.id));
   if (recipients.length === 0) return;

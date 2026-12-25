@@ -17,6 +17,7 @@ const RESERVED_SLUG_PREFIXES = [
   'auth',
   'dashboard',
   'profile',
+  'messages',
   'create',
   'categories',
   'tags',

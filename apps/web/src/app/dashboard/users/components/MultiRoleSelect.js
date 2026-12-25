@@ -12,7 +12,14 @@ export function MultiRoleSelect({
   roles = [],
 }) {
   const options = useMemo(
-    () => roles.map((r) => ({ value: r.id, label: r.name, ...r })),
+    () =>
+      roles.map((r) => ({
+        value: r.id,
+        label: r.name,
+        disabled: Boolean(r.managedBy),
+        locked: Boolean(r.managedBy),
+        ...r,
+      })),
     [roles]
   );
 
@@ -28,7 +35,7 @@ export function MultiRoleSelect({
         <div className="flex items-center gap-2">
           {opt.color && (
             <span
-              className="w-3 h-3 rounded-full"
+              className="w-3 h-3 rounded-full shrink-0"
               style={{ backgroundColor: opt.color }}
             />
           )}
@@ -36,6 +43,11 @@ export function MultiRoleSelect({
           {opt.isSystem && (
             <Badge variant="outline" className="text-[10px] px-1 h-4">
               系统
+            </Badge>
+          )}
+          {opt.managedBy && (
+            <Badge variant="secondary" className="text-[10px] px-1 h-4">
+              {opt.managedLabel ? `${opt.managedLabel}托管` : '扩展托管'}
             </Badge>
           )}
         </div>

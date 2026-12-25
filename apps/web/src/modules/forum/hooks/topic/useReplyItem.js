@@ -138,7 +138,9 @@ export function useReplyItem({
 
   const handleStartEdit = () => {
     if (!canEdit) return;
-    setEditContent(localReply.rawContent || localReply.content);
+    setEditContent(
+      localReply.pendingRevision?.content ?? (localReply.rawContent || localReply.content)
+    );
     setIsEditing(true);
   };
 

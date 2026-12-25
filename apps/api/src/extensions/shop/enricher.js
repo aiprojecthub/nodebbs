@@ -30,7 +30,11 @@ export default function registerShopEnricher() {
       const frames = await db
         .select({
           userId: userItems.userId,
+          id: userItems.id,
+          itemType: shopItems.type,
+          itemName: shopItems.name,
           itemMetadata: shopItems.metadata,
+          imageUrl: shopItems.imageUrl,
         })
         .from(userItems)
         .innerJoin(shopItems, eq(userItems.itemId, shopItems.id))
@@ -49,7 +53,14 @@ export default function registerShopEnricher() {
 
       usersList.forEach((u) => {
         if (frameMap.has(u.id)) {
-          u.avatarFrame = { itemMetadata: frameMap.get(u.id).itemMetadata };
+          const f = frameMap.get(u.id);
+          u.avatarFrame = {
+            id: f.id,
+            itemType: f.itemType,
+            itemName: f.itemName,
+            itemMetadata: f.itemMetadata,
+            imageUrl: f.imageUrl,
+          };
         }
       });
     } catch (error) {

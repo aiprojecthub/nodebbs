@@ -32,7 +32,8 @@ export function MembershipGrantDialog({ open, onOpenChange, plans = [], onGrante
   useEffect(() => {
     if (!open) return;
     setSelectedUser(null);
-    setPlanId(plans[0]?.id ? String(plans[0].id) : '');
+    const defaultPlan = plans.find((p) => p.isActive !== false) || plans[0];
+    setPlanId(defaultPlan?.id ? String(defaultPlan.id) : '');
     setIsLifetime(false);
     setDurationDays('30');
     setReason('');
@@ -76,7 +77,7 @@ export function MembershipGrantDialog({ open, onOpenChange, plans = [], onGrante
       open={open}
       onOpenChange={onOpenChange}
       title="手动授予会员"
-      description="免费向指定用户开通或续费会员（自动按高阶优先规则合并时长并同步 RBAC 角色）"
+      description="免费向指定用户开通或顺延对应等级会员时长并同步 RBAC 角色（不同等级并行独立计时）"
       submitText="确认授予"
       loading={granting}
       disabled={!selectedUser?.id || !planId}
@@ -99,7 +100,7 @@ export function MembershipGrantDialog({ open, onOpenChange, plans = [], onGrante
             <SelectContent>
               {plans.map((p) => (
                 <SelectItem key={p.id} value={String(p.id)}>
-                  {p.name}（权重 {p.tierLevel}）
+                  {p.name}（权重 {p.tierLevel}{p.isActive === false ? ' · 已停用' : ''}）
                 </SelectItem>
               ))}
             </SelectContent>

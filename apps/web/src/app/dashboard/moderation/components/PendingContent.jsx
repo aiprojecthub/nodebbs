@@ -13,6 +13,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { moderationApi } from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext';
+import { usePermission } from '@/hooks/usePermission';
 import { toast } from 'sonner';
 import { CheckCircle2, XCircle, Clock, Loader2, Eye } from 'lucide-react';
 import Time from '@/components/common/Time';
@@ -44,6 +46,8 @@ export function PendingContent({
   onFilterBySubmitter,
   onModerationComplete,
 }) {
+  const { user } = useAuth();
+  const { isAdmin } = usePermission();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [page, setPage] = useState(1);
@@ -128,7 +132,12 @@ export function PendingContent({
     if (onModerationComplete) onModerationComplete();
   };
 
-  const pendingItemsOnPage = items.filter((i) => i.status === 'pending');
+  const isSelfRestricted = (item) =>
+    Boolean(!isAdmin && user?.id && Number(item.submittedBy) === Number(user.id));
+
+  const pendingItemsOnPage = items.filter(
+    (i) => i.status === 'pending' && !isSelfRestricted(i)
+  );
   const allPendingSelected =
     pendingItemsOnPage.length > 0 &&
     pendingItemsOnPage.every((i) => selectedIds.includes(i.id));
@@ -349,6 +358,7 @@ export function PendingContent({
             {items.map((item) => {
               const isBusy = busyId === item.id;
               const isPending = item.status === 'pending';
+              const selfRestricted = isSelfRestricted(item);
               const isSelected = selectedIds.includes(item.id);
 
               return (
@@ -365,7 +375,8 @@ export function PendingContent({
                         <Checkbox
                           checked={isSelected}
                           onCheckedChange={(checked) => toggleSelectOne(item.id, Boolean(checked))}
-                          disabled={batchBusy || isBusy}
+                          disabled={batchBusy || isBusy || selfRestricted}
+                          title={selfRestricted ? '不能审批自己提交的内容' : undefined}
                         />
                       </div>
                     )}
@@ -403,7 +414,8 @@ export function PendingContent({
                             <Button
                               size="sm"
                               onClick={() => handleApprove(item)}
-                              disabled={isBusy || batchBusy}
+                              disabled={isBusy || batchBusy || selfRestricted}
+                              title={selfRestricted ? '不能审批自己提交的内容' : undefined}
                               className="h-8 text-xs gap-1.5"
                             >
                               {isBusy ? (
@@ -417,12 +429,18 @@ export function PendingContent({
                               size="sm"
                               variant="destructive"
                               onClick={() => openRejectDialog(item)}
-                              disabled={isBusy || batchBusy}
+                              disabled={isBusy || batchBusy || selfRestricted}
+                              title={selfRestricted ? '不能审批自己提交的内容' : undefined}
                               className="h-8 text-xs gap-1.5"
                             >
                               <XCircle className="h-3.5 w-3.5" />
                               驳回
                             </Button>
+                            {selfRestricted && (
+                              <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                                不可自审，请交由其他审核员处理
+                              </span>
+                            )}
                             <Button
                               size="sm"
                               variant="outline"

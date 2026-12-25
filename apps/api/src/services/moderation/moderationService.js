@@ -457,6 +457,13 @@ export class ModerationService {
     });
   }
 
+  /**
+   * 供在事务内调用 enqueueGate({ tx }) 的调用方在事务提交后补发审核创建事件
+   */
+  notifyItemCreated(item) {
+    this._emitItemCreated(item);
+  }
+
   async enqueueGate({
     targetType,
     targetId,

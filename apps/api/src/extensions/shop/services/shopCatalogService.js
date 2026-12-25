@@ -268,7 +268,13 @@ function sanitizeShopItemPayload(data, existing = null, shop = null) {
     payload.fiatPriceFen = parsedFiat !== null && parsedFiat > 0 ? parsedFiat : null;
   }
   if (data.imageUrl !== undefined) payload.imageUrl = data.imageUrl || null;
-  if (data.stock !== undefined) payload.stock = parseNullableInt(data.stock);
+  if (data.stock !== undefined) {
+    const parsedStock = parseNullableInt(data.stock);
+    if (parsedStock !== null && parsedStock < 0) {
+      throw shopErr('商品库存不能为负数', 400, 'INVALID_STOCK');
+    }
+    payload.stock = parsedStock;
+  }
   if (data.durationDays !== undefined) payload.durationDays = normalizeDurationDays(data.durationDays);
   if (data.isGiftable !== undefined) payload.isGiftable = Boolean(data.isGiftable);
   if (data.buyerFormType !== undefined) {
@@ -337,8 +343,24 @@ function sanitizeShopItemPayload(data, existing = null, shop = null) {
   return payload;
 }
 
-async function validateItemTypeConstraints(tx, { type, isActive, metadata, excludeItemId = null, shop = null }) {
+async function validateItemTypeConstraints(tx, { type, isActive, metadata, imageUrl = null, excludeItemId = null, shop = null }) {
   const itemMeta = parseMetadata(metadata);
+
+  if (type === 'avatar_frame' && isActive !== false) {
+    const hasCssFrame = Boolean(itemMeta?.type && itemMeta.type !== 'image');
+    const hasImageFrame = Boolean(
+      (itemMeta?.type === 'image' && String(itemMeta?.imageUrl || '').trim()) ||
+      String(imageUrl || '').trim()
+    );
+    if (!hasCssFrame && !hasImageFrame) {
+      throw shopErr(
+        '上架头像框商品前请先配置有效的边框样式或上传图片框素材',
+        400,
+        'AVATAR_FRAME_STYLE_REQUIRED'
+      );
+    }
+  }
+
   const handler = shop?.getFulfillmentHandler?.(type);
   if (handler?.validateItemConfig) {
     await handler.validateItemConfig({
@@ -363,6 +385,7 @@ export async function createShopItem(data, { shop = null } = {}) {
       type: sanitized.type,
       isActive: sanitized.isActive !== false,
       metadata: sanitized.metadata,
+      imageUrl: sanitized.imageUrl,
       shop,
     });
 
@@ -391,15 +414,34 @@ export async function updateShopItem(id, data, { shop = null } = {}) {
 
     const updateData = sanitizeShopItemPayload(data, existing, shop);
     const effectiveType = updateData.type !== undefined ? updateData.type : existing.type;
+
+    if (effectiveType !== existing.type) {
+      const [[{ total: ownedCnt }], [{ total: orderCnt }], [{ total: codeCnt }]] = await Promise.all([
+        tx.select({ total: count() }).from(userItems).where(eq(userItems.itemId, id)),
+        tx.select({ total: count() }).from(shopOrders).where(eq(shopOrders.itemId, id)),
+        tx.select({ total: count() }).from(shopCodePool).where(eq(shopCodePool.itemId, id)),
+      ]);
+      if (Number(ownedCnt) > 0 || Number(orderCnt) > 0 || Number(codeCnt) > 0) {
+        throw shopErr(
+          '该商品已有持有记录、订单或卡密池数据，禁止更改商品类型（请新建商品）',
+          409,
+          'ITEM_TYPE_LOCKED'
+        );
+      }
+    }
+
     const effectiveIsActive =
       updateData.isActive !== undefined ? updateData.isActive : existing.isActive;
     const effectiveMetadata =
       updateData.metadata !== undefined ? updateData.metadata : existing.metadata;
+    const effectiveImageUrl =
+      updateData.imageUrl !== undefined ? updateData.imageUrl : existing.imageUrl;
 
     await validateItemTypeConstraints(tx, {
       type: effectiveType,
       isActive: effectiveIsActive,
       metadata: effectiveMetadata,
+      imageUrl: effectiveImageUrl,
       excludeItemId: id,
       shop,
     });

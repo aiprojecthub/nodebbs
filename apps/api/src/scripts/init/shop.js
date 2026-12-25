@@ -2,7 +2,13 @@
  * 商城数据初始化
  */
 
-import { shopItems, userItems } from '../../extensions/shop/schema.js';
+import {
+  shopItems,
+  userItems,
+  shopOrders,
+  userItemLogs,
+  shopCodePool,
+} from '../../extensions/shop/schema.js';
 import { eq, and } from 'drizzle-orm';
 import { BaseSeeder } from './base.js';
 import chalk from 'chalk';
@@ -235,7 +241,16 @@ export class ShopSeeder extends BaseSeeder {
   async clean(db) {
     this.logger.warn('正在清空商城相关数据...');
 
-    // 1. Delete user items (dependent on shopItems)
+    // 1. Delete code pool, logs, orders, and user items first (FK RESTRICT -> shopItems)
+    await db.delete(shopCodePool);
+    this.logger.success('已清空卡密池 (shopCodePool)');
+
+    await db.delete(userItemLogs);
+    this.logger.success('已清空道具使用日志 (userItemLogs)');
+
+    await db.delete(shopOrders);
+    this.logger.success('已清空商城订单 (shopOrders)');
+
     await db.delete(userItems);
     this.logger.success('已清空用户道具 (userItems)');
 

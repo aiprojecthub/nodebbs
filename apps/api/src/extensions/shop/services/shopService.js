@@ -33,6 +33,8 @@ export {
   refundOrder,
   shipOrder,
   adminGrantShopItem,
+  adminRevokeShopGrant,
+  cleanupStalePendingShopOrders,
 } from './shopOrderService.js';
 
 export { getShopOrders } from './shopOrderQueryService.js';

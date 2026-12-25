@@ -223,6 +223,43 @@ export default async function conversationRoutes(fastify) {
     }
   );
 
+  // ============ GET /direct/:recipientId — 只读查询既有 1v1 直接会话（不自动创建） ============
+  fastify.get(
+    '/direct/:recipientId',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        tags: ['conversations'],
+        description: '按对方 userId 只读查询既有的 1v1 直接会话（用于旧路由兼容跳转，不创建空会话）',
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['recipientId'],
+          properties: {
+            recipientId: { type: 'integer', minimum: 1 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const currentUserId = request.user.id;
+        const { recipientId } = request.params;
+        if (currentUserId === recipientId) {
+          return { conversation: null };
+        }
+        const conv = await svc.getDirectConversation(currentUserId, recipientId);
+        if (!conv) {
+          return { conversation: null };
+        }
+        const detail = await svc.getConversationDetail(conv.id, currentUserId);
+        return { conversation: detail };
+      } catch (error) {
+        return handleRouteError(reply, error);
+      }
+    }
+  );
+
   // ============ POST /direct — 获取或创建 1v1 直接会话 ============
   fastify.post(
     '/direct',

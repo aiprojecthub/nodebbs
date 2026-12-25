@@ -73,6 +73,8 @@ export function UserFormDialog({
     try {
       if (isCreate) {
         const { roleIds, ...rawCreateData } = form;
+        const managedIdSet = new Set(availableRoles.filter((r) => r.managedBy).map((r) => r.id));
+        const assignableRoleIds = roleIds.filter((id) => !managedIdSet.has(id));
         const createData = { ...rawCreateData };
         if (!createData.username?.trim()) {
           delete createData.username;
@@ -81,17 +83,20 @@ export function UserFormDialog({
           delete createData.name;
         }
         const newUser = await userApi.createUser(createData);
-        if (roleIds.length > 0) {
-          await userApi.updateUserRoles(newUser.id, roleIds);
+        if (assignableRoleIds.length > 0) {
+          await userApi.updateUserRoles(newUser.id, assignableRoleIds);
         }
         toast.success(`用户 ${newUser.name || newUser.username} 创建成功`);
         onCreated?.();
       } else {
         const { password, roleIds, ...updateData } = form;
         await userApi.updateUser(user.id, updateData);
-        await userApi.updateUserRoles(user.id, roleIds);
+        const roleRes = await userApi.updateUserRoles(user.id, roleIds);
+        const updatedRoles = Array.isArray(roleRes?.roles)
+          ? roleRes.roles
+          : buildUserRoles(roleIds, availableRoles);
         toast.success(`用户 ${form.name?.trim() || form.username} 更新成功`);
-        onUpdated?.(user.id, updateData, buildUserRoles(roleIds, availableRoles));
+        onUpdated?.(user.id, updateData, updatedRoles);
       }
       onOpenChange(false);
     } catch (err) {

@@ -63,6 +63,12 @@ async function badgesPlugin(fastify) {
             code: 'BADGE_NOT_FOUND',
           });
         }
+        if (isActive !== false && !badge.isActive) {
+          throw Object.assign(new Error('所选勋章已禁用，请先启用该勋章后再上架商品'), {
+            statusCode: 400,
+            code: 'BADGE_INACTIVE',
+          });
+        }
         const cond = safeParseJson(badge.unlockCondition, {});
         const condType = cond?.type || 'manual';
         if (condType !== 'manual') {
@@ -100,8 +106,14 @@ async function badgesPlugin(fastify) {
         }
         const ownership = await getUserBadgeOwnership(recipientUserId, badgeId, tx);
         if (ownership.owned && ownership.isPermanent) {
+          const subject =
+            source === 'shop_gift'
+              ? '对方'
+              : source === 'admin_grant'
+                ? '目标用户'
+                : '您';
           throw Object.assign(
-            new Error(source === 'shop_gift' ? '对方已经永久拥有该勋章' : '您已经永久拥有该勋章'),
+            new Error(`${subject}已经永久拥有该勋章`),
             { statusCode: 400, code: 'BADGE_ALREADY_OWNED' }
           );
         }

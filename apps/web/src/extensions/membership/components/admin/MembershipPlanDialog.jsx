@@ -90,6 +90,10 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
       payload.autoCreateRole = true;
       payload.roleId = null;
     } else if (form.roleId === 'none' || !form.roleId) {
+      if (form.isActive) {
+        toast.error('上架状态的会员等级必须绑定专属 RBAC 角色');
+        return;
+      }
       payload.roleId = null;
     } else {
       payload.roleId = Number(form.roleId);
@@ -183,7 +187,7 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
         </div>
 
         <div className="space-y-1.5">
-          <Label>绑定 RBAC 角色（承载实际权限，每等级唯一）</Label>
+          <Label>绑定专属 RBAC 角色（上架等级必填，编辑等级将自动同步角色名称与主题色）*</Label>
           <Select
             value={form.roleId}
             onValueChange={(v) => setForm((p) => ({ ...p, roleId: v }))}
@@ -193,14 +197,25 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
             </SelectTrigger>
             <SelectContent>
               {!isEdit && <SelectItem value="auto">自动创建专属角色（推荐）</SelectItem>}
-              <SelectItem value="none">暂不绑定角色</SelectItem>
+              {!form.isActive && <SelectItem value="none">暂不绑定角色（仅停用态可选）</SelectItem>}
               {roles
                 .filter((r) => !r.isSystem && !r.isDefault)
-                .map((r) => (
-                  <SelectItem key={r.id} value={String(r.id)}>
-                    {r.name} ({r.slug})
-                  </SelectItem>
-                ))}
+                .map((r) => {
+                  const isCurrentRole = editingPlan && Number(editingPlan.roleId) === Number(r.id);
+                  const boundToOther = Boolean(r.boundPlanId && !isCurrentRole);
+                  const hasManualAssign = Boolean(!isCurrentRole && !r.boundPlanId && Number(r.assignedCount || 0) > 0);
+                  const itemDisabled = boundToOther || hasManualAssign;
+                  const suffix = boundToOther
+                    ? `（已绑定「${r.boundPlanName || '其他等级'}」）`
+                    : hasManualAssign
+                      ? `（已手动分配给 ${r.assignedCount} 人，不可绑定）`
+                      : '';
+                  return (
+                    <SelectItem key={r.id} value={String(r.id)} disabled={itemDisabled}>
+                      {r.name} ({r.slug}){suffix}
+                    </SelectItem>
+                  );
+                })}
             </SelectContent>
           </Select>
         </div>

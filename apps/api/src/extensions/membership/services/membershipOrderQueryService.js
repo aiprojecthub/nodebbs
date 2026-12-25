@@ -5,7 +5,7 @@ import {
   userMemberships,
   membershipOrders,
 } from '../schema.js';
-import { eq, and, or, ilike, desc, sql, count, inArray } from 'drizzle-orm';
+import { eq, and, or, lt, gt, isNull, ilike, desc, sql, count, inArray } from 'drizzle-orm';
 import { loadLedgerCurrencyMetaMap } from '../../../utils/commerce.js';
 import { checkGrantOrderRevokeEligibility } from './membershipStateService.js';
 
@@ -19,11 +19,28 @@ export async function listUserMemberships({
   planId = null,
   status = null,
 } = {}) {
+  const now = new Date();
   const offset = (page - 1) * limit;
   const conditions = [];
   if (userId) conditions.push(eq(userMemberships.userId, userId));
   if (planId) conditions.push(eq(userMemberships.planId, planId));
-  if (status) conditions.push(eq(userMemberships.status, status));
+  if (status === 'active') {
+    conditions.push(
+      and(
+        eq(userMemberships.status, 'active'),
+        or(isNull(userMemberships.expiresAt), gt(userMemberships.expiresAt, now))
+      )
+    );
+  } else if (status === 'expired') {
+    conditions.push(
+      or(
+        eq(userMemberships.status, 'expired'),
+        and(eq(userMemberships.status, 'active'), lt(userMemberships.expiresAt, now))
+      )
+    );
+  } else if (status) {
+    conditions.push(eq(userMemberships.status, status));
+  }
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
   const [rows, [{ total }]] = await Promise.all([
@@ -49,19 +66,26 @@ export async function listUserMemberships({
   ]);
 
   return {
-    items: rows.map((r) => ({
-      ...r.record,
-      planName: r.planName,
-      planSlug: r.planSlug,
-      planColor: r.planColor,
-      tierLevel: r.tierLevel,
-      user: {
-        id: r.record.userId,
-        username: r.username,
-        name: r.userName,
-        avatar: r.userAvatar,
-      },
-    })),
+    items: rows.map((r) => {
+      const isExpiredNow =
+        r.record.status === 'active' &&
+        r.record.expiresAt != null &&
+        new Date(r.record.expiresAt) <= now;
+      return {
+        ...r.record,
+        status: isExpiredNow ? 'expired' : r.record.status,
+        planName: r.planName,
+        planSlug: r.planSlug,
+        planColor: r.planColor,
+        tierLevel: r.tierLevel,
+        user: {
+          id: r.record.userId,
+          username: r.username,
+          name: r.userName,
+          avatar: r.userAvatar,
+        },
+      };
+    }),
     page,
     limit,
     total: Number(total || 0),
@@ -91,7 +115,9 @@ export async function listMembershipOrders({
     conditions.push(
       or(
         ilike(membershipOrders.orderNo, pattern),
-        ilike(membershipOrders.paymentOrderNo, pattern)
+        ilike(membershipOrders.paymentOrderNo, pattern),
+        ilike(users.username, pattern),
+        ilike(users.name, pattern)
       )
     );
   }
@@ -111,7 +137,11 @@ export async function listMembershipOrders({
       .orderBy(desc(membershipOrders.createdAt), desc(membershipOrders.id))
       .limit(limit)
       .offset(offset),
-    db.select({ total: count() }).from(membershipOrders).where(whereClause),
+    db
+      .select({ total: count() })
+      .from(membershipOrders)
+      .leftJoin(users, eq(membershipOrders.userId, users.id))
+      .where(whereClause),
   ]);
 
   const ledgerCodes = rows

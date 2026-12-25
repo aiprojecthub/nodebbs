@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Lock, Zap, Award, Eye, EyeOff } from 'lucide-react';
+import { Lock, Zap, Award, Eye, EyeOff, Clock } from 'lucide-react';
+import Time from '@/components/common/Time';
 import {
   Tooltip,
   TooltipContent,
@@ -156,12 +157,20 @@ export default function BadgeCard({
                 {badge.name}
                 </h3>
                 
-                <div className="text-xs min-h-[1.5em] flex items-center justify-center w-full">
+                <div className="text-xs min-h-[1.5em] flex flex-col items-center justify-center gap-1 w-full">
                 {isUnlocked ? (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 bg-primary/5 text-primary rounded-full border border-primary/10">
-                         <Award className="w-3 h-3" />
-                         已获得
-                    </span>
+                    <>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 bg-primary/5 text-primary rounded-full border border-primary/10">
+                           <Award className="w-3 h-3" />
+                           已获得
+                      </span>
+                      {badge.expiresAt && (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400">
+                          <Clock className="w-2.5 h-2.5" />
+                          <Time date={badge.expiresAt} fromNow />到期
+                        </span>
+                      )}
+                    </>
                 ) : (
                     <span className="text-muted-foreground/50 line-clamp-1 text-[11px]" title={conditionText}>
                     {badge.description || conditionText}

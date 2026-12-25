@@ -117,17 +117,24 @@ export function useProfileInfo() {
 
     setLoading(true);
     const submitted = { name: formData.name.trim(), bio: formData.bio.trim() };
+    const changedFields = {
+      name: submitted.name !== String(user?.name || '').trim(),
+      bio: submitted.bio !== String(user?.bio || '').trim(),
+    };
 
     try {
       const res = await userApi.updateProfile(submitted);
       const pendingList = res?.pendingFields || [];
 
-      // 待审字段：输入框回退到线上旧值 + 记 pending；已应用字段：清除 pending、保留新值
+      // 仅更新本次实际提交变更的字段状态，保留未改动字段原有的「审核中」提示
       setPending((prev) => {
         const next = { ...prev };
         for (const f of ['name', 'bio']) {
-          if (pendingList.includes(f)) next[f] = { value: submitted[f] };
-          else delete next[f];
+          if (pendingList.includes(f)) {
+            next[f] = { value: submitted[f] };
+          } else if (changedFields[f]) {
+            delete next[f];
+          }
         }
         return next;
       });

@@ -6,7 +6,7 @@ import {
   paymentRefunds,
   paymentWebhookEvents,
 } from '../schema.js';
-import { and, count, desc, eq, ilike, lt, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, lt, or, sql } from 'drizzle-orm';
 import { safeJsonParse, scopeIdempotencyKey } from '../utils.js';
 import {
   DEFAULT_FIAT_CURRENCY,
@@ -451,11 +451,31 @@ export class PaymentService {
       }
 
       if (order.status !== PAYMENT_ORDER_STATUS.PENDING) {
+        // 关单失败等极端场景下用户完成延迟付款：固化实付凭据与异常标记，便于后台核查并支持原路退款
+        const prevPayload = safeJsonParse(order.bizPayload, {});
+        const effectivePaidAt = paidAt ? new Date(paidAt) : new Date();
+        const nextPayload = {
+          ...prevPayload,
+          latePaid: true,
+          latePaidAt: effectivePaidAt.toISOString(),
+          latePaidTradeNo: providerTradeNo || order.providerTradeNo || null,
+          latePaidAmount: paidAmount != null ? Number(paidAmount) : Number(order.amount),
+        };
+        const [flaggedOrder] = await tx
+          .update(paymentOrders)
+          .set({
+            providerTradeNo: providerTradeNo || order.providerTradeNo,
+            paidAt: order.paidAt || effectivePaidAt,
+            bizPayload: JSON.stringify(nextPayload),
+          })
+          .where(eq(paymentOrders.id, order.id))
+          .returning();
+
         this.fastify?.log?.warn(
           { orderNo, status: order.status, providerTradeNo },
-          '[支付] 非待支付订单收到支付成功通知（可能关单后延迟到账），需人工核对或退款'
+          '[支付] 非待支付订单收到支付成功通知（关单后延迟到账），已标记 latePaid 供后台原路核退'
         );
-        return { order, ignored: true };
+        return { order: flaggedOrder || order, ignored: true, latePaid: true };
       }
 
       const now = new Date();
@@ -732,9 +752,16 @@ export class PaymentService {
         .limit(1);
 
       if (!lockedOrder) throw payErr('支付单不存在', 404);
+      const lockedPayload = safeJsonParse(lockedOrder.bizPayload, {});
+      const isLatePaidClosedOrder =
+        lockedOrder.status === PAYMENT_ORDER_STATUS.CLOSED &&
+        Boolean(lockedPayload?.latePaid) &&
+        Boolean(lockedOrder.providerTradeNo || lockedOrder.paidAt);
+
       if (
         lockedOrder.status !== PAYMENT_ORDER_STATUS.PAID &&
-        lockedOrder.status !== PAYMENT_ORDER_STATUS.PARTIAL_REFUNDED
+        lockedOrder.status !== PAYMENT_ORDER_STATUS.PARTIAL_REFUNDED &&
+        !isLatePaidClosedOrder
       ) {
         throw payErr(`订单状态 (${lockedOrder.status}) 不可退款`, 400);
       }
@@ -915,16 +942,29 @@ export class PaymentService {
         .where(eq(paymentRefunds.id, refund.id))
         .returning();
 
+      const prevOrderPayload = safeJsonParse(order.bizPayload, {});
+      const wasLatePaidClosed =
+        order.status === PAYMENT_ORDER_STATUS.CLOSED && Boolean(prevOrderPayload?.latePaid);
+
       const [updatedOrder] = await tx
         .update(paymentOrders)
         .set({
           refundedAmount: newRefundedAmount,
           status: nextOrderStatus,
+          ...(wasLatePaidClosed
+            ? {
+                bizPayload: JSON.stringify({
+                  ...prevOrderPayload,
+                  latePaidRefundedAt: now.toISOString(),
+                }),
+              }
+            : {}),
         })
         .where(eq(paymentOrders.id, order.id))
         .returning();
 
-      const bizHandler = this.getBizHandler(updatedOrder.bizType);
+      // 已关闭但延迟到账的异常单从未执行过业务履约，退款时跳过 bizHandler.onRefunded
+      const bizHandler = wasLatePaidClosed ? null : this.getBizHandler(updatedOrder.bizType);
       if (bizHandler?.onRefunded) {
         const orderPayload = safeJsonParse(updatedOrder.bizPayload, {});
         const refundMeta = orderPayload?.refundMetaByNo?.[updatedRefund.refundNo] || null;
@@ -952,6 +992,63 @@ export class PaymentService {
     }
 
     return txResult;
+  }
+
+  /**
+   * 主动向支付渠道查询在途退款单状态并同步落库（解决微信/支付宝异步退款回调漏收卡死）
+   */
+  async syncRefundStatus(refundNo) {
+    const [refund] = await db
+      .select()
+      .from(paymentRefunds)
+      .where(eq(paymentRefunds.refundNo, refundNo))
+      .limit(1);
+
+    if (!refund) throw payErr(`退款单 ${refundNo} 不存在`, 404, 'REFUND_NOT_FOUND');
+
+    const [order] = await db
+      .select()
+      .from(paymentOrders)
+      .where(eq(paymentOrders.id, refund.paymentOrderId))
+      .limit(1);
+
+    if (!order) throw payErr('关联支付单不存在', 404, 'ORDER_NOT_FOUND');
+
+    if (refund.status !== PAYMENT_REFUND_STATUS.PENDING) {
+      return { refund, order, synced: false };
+    }
+
+    const { adapter } = await this.providerService.getAdapter(order.provider, {
+      requireEnabled: false,
+    });
+    if (typeof adapter.queryRefund !== 'function') {
+      throw payErr(`支付渠道 ${order.provider} 暂不支持主动查单退款状态`, 400, 'QUERY_REFUND_UNSUPPORTED');
+    }
+
+    const remote = await adapter.queryRefund({ order, refund });
+    if (remote.status === 'succeeded') {
+      const confirmed = await this.confirmRefundSucceeded(refund.refundNo, {
+        providerRefundNo: remote.providerRefundNo,
+        refundedAt: new Date(),
+        raw: remote.raw,
+      });
+      return { ...confirmed, synced: true };
+    }
+
+    if (remote.status === 'failed') {
+      const [failedRefund] = await db
+        .update(paymentRefunds)
+        .set({
+          status: PAYMENT_REFUND_STATUS.FAILED,
+          providerRefundNo: remote.providerRefundNo || refund.providerRefundNo,
+          rawResponse: remote.raw ? JSON.stringify(remote.raw) : refund.rawResponse,
+        })
+        .where(eq(paymentRefunds.id, refund.id))
+        .returning();
+      return { refund: failedRefund, order, synced: true };
+    }
+
+    return { refund, order, synced: false };
   }
 
   /**
@@ -1115,18 +1212,122 @@ export class PaymentService {
       .from(paymentOrders)
       .where(whereClause);
 
-    const items = rows.map((row) => ({
-      ...row.order,
-      user: row.order.userId
-        ? {
-            id: row.order.userId,
-            username: row.username,
-            name: row.userName,
-            avatar: row.userAvatar,
-          }
-        : null,
-    }));
+    const orderIds = rows.map((r) => r.order.id);
+    const refundRows =
+      orderIds.length > 0
+        ? await db
+            .select()
+            .from(paymentRefunds)
+            .where(inArray(paymentRefunds.paymentOrderId, orderIds))
+            .orderBy(desc(paymentRefunds.createdAt))
+        : [];
+    const refundsByOrderId = new Map();
+    for (const rf of refundRows) {
+      if (!refundsByOrderId.has(rf.paymentOrderId)) {
+        refundsByOrderId.set(rf.paymentOrderId, []);
+      }
+      refundsByOrderId.get(rf.paymentOrderId).push(rf);
+    }
+
+    const items = rows.map((row) => {
+      const payload = safeJsonParse(row.order.bizPayload, {});
+      const orderRefunds = refundsByOrderId.get(row.order.id) || [];
+      const pendingRefund = orderRefunds.find((rf) => rf.status === PAYMENT_REFUND_STATUS.PENDING) || null;
+      const bizHandler = this.getBizHandler(row.order.bizType);
+      const allowPartialRefund = bizHandler?.allowPartialRefund !== false;
+
+      return {
+        ...row.order,
+        latePaid: Boolean(payload?.latePaid),
+        latePaidAt: payload?.latePaidAt || null,
+        pendingRefundNo: pendingRefund?.refundNo || null,
+        pendingRefundAmount: pendingRefund ? Number(pendingRefund.amount) : 0,
+        allowPartialRefund,
+        user: row.order.userId
+          ? {
+              id: row.order.userId,
+              username: row.username,
+              name: row.userName,
+              avatar: row.userAvatar,
+            }
+          : null,
+      };
+    });
 
     return { items, total: Number(total), page, limit };
+  }
+
+  /**
+   * 惰性校验并关闭已超过有效期的 pending 支付单（供下单防阻塞校验调用，避免用户被 2 小时定时清理锁死）
+   */
+  async expirePendingOrderIfStale(orderNo) {
+    if (!orderNo) return { expired: false, status: null };
+    const order = await this.getOrderByNo(orderNo);
+    if (!order) return { expired: true, status: 'missing' };
+    if (order.status !== PAYMENT_ORDER_STATUS.PENDING) {
+      return { expired: order.status !== PAYMENT_ORDER_STATUS.PAID, status: order.status };
+    }
+    const now = new Date();
+    if (!order.expiresAt || new Date(order.expiresAt) > now) {
+      return { expired: false, status: order.status };
+    }
+    // 过期前先强制查单一次防误关已付款单
+    try {
+      const synced = await this.syncOrderStatus(orderNo, { force: true });
+      if (synced.status !== PAYMENT_ORDER_STATUS.PENDING) {
+        return { expired: synced.status !== PAYMENT_ORDER_STATUS.PAID, status: synced.status };
+      }
+    } catch {
+      // 查单失败继续执行关单
+    }
+    try {
+      const { adapter } = await this.providerService.getAdapter(order.provider, {
+        requireEnabled: false,
+      });
+      await adapter.closePayment({ orderNo: order.orderNo }).catch(() => {});
+    } catch {
+      // 忽略渠道关单异常，优先落库本地关单
+    }
+    await this.closeOrderInternal(order.orderNo, '订单超时自动关闭（下单惰性清理）');
+    return { expired: true, status: PAYMENT_ORDER_STATUS.CLOSED };
+  }
+
+  /**
+   * 获取待支付订单的收银台载荷（用于用户关闭弹窗后「继续支付」）
+   */
+  async getCheckoutPayload(orderNo, { userId = null, isAdmin = false } = {}) {
+    const localOrder = await this.getOrderByNo(orderNo);
+    if (!localOrder) {
+      throw payErr('支付单不存在', 404, 'ORDER_NOT_FOUND');
+    }
+    if (!isAdmin && localOrder.userId !== userId) {
+      throw payErr('无权访问该支付单', 403, 'FORBIDDEN');
+    }
+
+    // 先向渠道强制同步一次状态（若用户已付款则直接完成履约返回 paid）
+    let order = localOrder;
+    if (localOrder.status === PAYMENT_ORDER_STATUS.PENDING) {
+      try {
+        order = await this.syncOrderStatus(orderNo, { force: true });
+      } catch {
+        order = localOrder;
+      }
+    }
+
+    if (order.status !== PAYMENT_ORDER_STATUS.PENDING) {
+      return { order, payment: null };
+    }
+
+    if (order.expiresAt && new Date(order.expiresAt) <= new Date()) {
+      await this.expirePendingOrderIfStale(orderNo);
+      throw payErr('该待支付订单已超时关闭，请重新下单', 409, 'ORDER_EXPIRED');
+    }
+
+    const payment = safeJsonParse(order.channelPayload, null);
+    if (!payment) {
+      throw payErr('支付凭据已失效，请取消后重新下单', 409, 'CHECKOUT_PAYLOAD_MISSING');
+    }
+
+    return { order, payment };
   }
 }

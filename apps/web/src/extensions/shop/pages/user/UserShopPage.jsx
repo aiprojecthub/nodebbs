@@ -5,8 +5,9 @@ import { useRouter } from 'next/navigation';
 import { ShoppingCart } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
-import { useDefaultCurrencyName, DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/contexts/LedgerContext';
+import { useLedger, useDefaultCurrencyName, DEFAULT_CURRENCY_CODE } from '@/extensions/ledger/contexts/LedgerContext';
 import { formatCurrencyAmount } from '@/extensions/ledger/utils/formatters';
+import { Button } from '@/components/ui/button';
 import { shopApi } from '@/extensions/shop/api';
 import { ledgerApi } from '@/extensions/ledger/api';
 import { clientExtensionRegistry } from '@/extensions/client';
@@ -20,9 +21,11 @@ import { ShopItemGrid } from '@/extensions/shop/components/user/ShopItemGrid';
 
 export default function UserShopPage() {
   const router = useRouter();
-  const { isAuthenticated, updateUser, openLoginDialog } = useAuth();
+  const { isAuthenticated, updateUser, openLoginDialog, checkAuth } = useAuth();
+  const { isWalletEnabled } = useLedger();
   const currencyName = useDefaultCurrencyName();
   const [itemType, setItemType] = useState('all');
+  const [page, setPage] = useState(1);
   const [selectedItem, setSelectedItem] = useState(null);
   const [buyDialogOpen, setBuyDialogOpen] = useState(false);
   const [buyMode, setBuyMode] = useState('buy');
@@ -37,6 +40,7 @@ export default function UserShopPage() {
   const [showViewItemsDialog, setShowViewItemsDialog] = useState(false);
   const [purchasedItem, setPurchasedItem] = useState(null);
   const [purchasedUserItemId, setPurchasedUserItemId] = useState(null);
+  const [purchasedCodes, setPurchasedCodes] = useState([]);
   const [equippingNow, setEquippingNow] = useState(false);
   const equipLookupSeqRef = useRef(0);
 
@@ -46,7 +50,13 @@ export default function UserShopPage() {
   const [activePayOrder, setActivePayOrder] = useState(null);
   const [activePayChannel, setActivePayChannel] = useState(null);
   const [pendingCheckoutContext, setPendingCheckoutContext] = useState(null);
-  const { items, loading, refetch: refetchItems, setItems } = useShopItems({ type: itemType });
+  const pageSize = 20;
+  const { items, total, loading, refetch: refetchItems, setItems } = useShopItems({
+    type: itemType,
+    page,
+    limit: pageSize,
+  });
+  const totalPages = Math.max(1, Math.ceil((total || 0) / pageSize));
   
   const paymentService = clientExtensionRegistry.getService('payment');
   const PaymentCheckoutDialog = paymentService?.CheckoutDialog;
@@ -136,11 +146,16 @@ export default function UserShopPage() {
         if (selectedItem.type === 'badge' && BadgeUnlockDialog) {
           setUnlockedBadge(selectedItem);
           setShowUnlockDialog(true);
+          checkAuth?.();
         } else {
           equipLookupSeqRef.current += 1;
           setPurchasedItem(selectedItem);
           setPurchasedUserItemId(buyRes?.item?.id || null);
+          setPurchasedCodes(Array.isArray(buyRes?.codes) ? buyRes.codes : []);
           setShowViewItemsDialog(true);
+          if (selectedItem.type === 'badge') {
+            checkAuth?.();
+          }
         }
       }
 
@@ -201,15 +216,17 @@ export default function UserShopPage() {
               <span className="p-2 rounded-lg bg-primary/10 text-primary">
                  <ShoppingCart className="h-5 w-5" />
               </span>
-              {currencyName}商城
+              {isWalletEnabled ? `${currencyName}商城` : '社区商城'}
             </h1>
             <p className="text-muted-foreground text-sm md:text-base max-w-lg">
-              探索独家装扮，定制您的个性化形象。使用{currencyName}兑换专属商品。
+              {isWalletEnabled
+                ? `探索独家装扮，定制您的个性化形象。使用${currencyName}或在线支付兑换专属商品。`
+                : '探索独家装扮与专属权益，定制您的个性化形象。'}
             </p>
           </div>
 
-          {/* 余额卡片 - Compact */}
-          {isAuthenticated && (
+          {/* 余额卡片 - Compact（仅在账本启用至少一种货币时展示） */}
+          {isAuthenticated && isWalletEnabled && (
             <div className="shrink-0 w-full md:w-auto">
                <div className="bg-card/50 backdrop-blur-sm border border-border/50 rounded-xl px-5 py-3 shadow-none min-w-45">
                   <div className="flex flex-col md:items-end items-center gap-1">
@@ -228,7 +245,10 @@ export default function UserShopPage() {
       {/* 商品类型选择器 & 网格 */}
       <ItemTypeSelector
         value={itemType}
-        onChange={setItemType}
+        onChange={(nextType) => {
+          setItemType(nextType);
+          setPage(1);
+        }}
         excludedTypes={clientExtensionRegistry.has('badges') ? [] : [ITEM_TYPES.BADGE]}
       >
         <ShopItemGrid
@@ -239,6 +259,29 @@ export default function UserShopPage() {
           isAuthenticated={isAuthenticated}
           loading={loading}
         />
+        {!loading && totalPages > 1 && (
+          <div className="flex items-center justify-center gap-3 pt-6">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              上一页
+            </Button>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              第 {page} / {totalPages} 页（共 {total} 件商品）
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              下一页
+            </Button>
+          </div>
+        )}
       </ItemTypeSelector>
 
       {/* 购买对话框 */}
@@ -264,27 +307,44 @@ export default function UserShopPage() {
             setCheckoutOpen(false);
             const lookupSeq = ++equipLookupSeqRef.current;
             setPurchasedUserItemId(null);
+            setPurchasedCodes([]);
             const ctx = pendingCheckoutContext;
+            const completedPayOrderNo = activePayOrder?.orderNo || null;
             if (ctx) {
               if (ctx.isGift) {
                 toast.success('赠送成功！');
               } else if (ctx.item?.type === 'badge' && BadgeUnlockDialog) {
                 setUnlockedBadge(ctx.item);
                 setShowUnlockDialog(true);
+                checkAuth?.();
               } else if (ctx.item) {
+                if (ctx.item.type === ITEM_TYPES.AVATAR_FRAME) {
+                  try {
+                    const res = await shopApi.getMyItems({ type: ITEM_TYPES.AVATAR_FRAME, limit: 50 });
+                    if (lookupSeq === equipLookupSeqRef.current) {
+                      const matched = (res?.items || []).find((ui) => ui.itemId === ctx.item.id);
+                      if (matched?.id) setPurchasedUserItemId(matched.id);
+                    }
+                  } catch {
+                    // 忽略查背包异常，仍打开成功弹窗
+                  }
+                } else if (ctx.item.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY && completedPayOrderNo) {
+                  try {
+                    const orderRes = await shopApi.getOrders({ keyword: completedPayOrderNo, limit: 5 });
+                    const matchedOrder = (orderRes?.items || []).find(
+                      (o) => o.paymentOrderNo === completedPayOrderNo
+                    );
+                    if (Array.isArray(matchedOrder?.codes)) {
+                      setPurchasedCodes(matchedOrder.codes);
+                    }
+                  } catch {
+                    // 忽略查卡密异常，可从订单页查看
+                  }
+                }
                 setPurchasedItem(ctx.item);
                 setShowViewItemsDialog(true);
-                if (ctx.item.type === ITEM_TYPES.AVATAR_FRAME) {
-                  shopApi
-                    .getMyItems({ type: ITEM_TYPES.AVATAR_FRAME, limit: 50 })
-                    .then((res) => {
-                      if (lookupSeq !== equipLookupSeqRef.current) return;
-                      const matched = (res?.items || []).find((ui) => ui.itemId === ctx.item.id);
-                      if (matched?.id) {
-                        setPurchasedUserItemId(matched.id);
-                      }
-                    })
-                    .catch(() => {});
+                if (ctx.item.type === 'badge') {
+                  checkAuth?.();
                 }
               }
             }
@@ -304,6 +364,7 @@ export default function UserShopPage() {
         open={showViewItemsDialog}
         onOpenChange={setShowViewItemsDialog}
         item={purchasedItem}
+        codes={purchasedCodes}
         equipping={equippingNow}
         onEquipNow={
           purchasedItem?.type === ITEM_TYPES.AVATAR_FRAME && purchasedUserItemId

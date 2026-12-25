@@ -1,6 +1,14 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import fp from 'fastify-plugin';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
+import { dirname } from '../utils/index.js';
+
+const __dirname = dirname(import.meta.url);
+const pkg = JSON.parse(
+  await readFile(join(__dirname, '../../package.json'), 'utf-8')
+);
 
 async function docsPlugin(fastify, opts) {
   // Register Swagger
@@ -10,7 +18,7 @@ async function docsPlugin(fastify, opts) {
         title: 'NodeBBS API',
         description:
           '基于 Fastify、Drizzle ORM 和 PostgreSQL 构建的完整论坛 API',
-        version: '1.0.0',
+        version: pkg.version || '3.1.0',
       },
       servers: [
         {
@@ -36,28 +44,33 @@ async function docsPlugin(fastify, opts) {
         { name: 'search', description: '搜索功能' },
         { name: 'settings', description: '系统设置' },
         { name: 'oauth', description: 'OAuth 认证' },
-        { name: 'email', description: '邮件服务' },
         { name: 'invitations', description: '邀请码管理' },
         { name: 'admin', description: '管理员专用接口' },
         { name: 'ledger', description: '账本系统' },
+        { name: 'payment', description: '统一支付收单与退款' },
+        { name: 'membership', description: '独立会员计划与等级管理' },
         { name: 'rewards', description: '积分奖励' },
-        { name: 'shop', description: '积分商城' },
+        { name: 'shop', description: '社区商城' },
         { name: 'badges', description: '勋章系统' },
         { name: 'ads', description: '广告管理' },
         { name: 'captcha', description: '验证码服务' },
         { name: 'dashboard', description: '管理仪表盘' },
         { name: 'roles', description: 'RBAC 角色权限管理' },
         { name: 'message-providers', description: '发信通道提供商（邮件、短信）' },
+        { name: 'webhook', description: 'Webhook 事件推送与投递日志' },
         { name: 'upload', description: '文件上传' },
         { name: 'storage-providers', description: '存储服务商管理' },
         { name: 'files', description: '文件管理' },
+        { name: 'attachments', description: '帖子附件' },
+        { name: 'drafts', description: '话题草稿' },
         { name: 'emojis', description: '表情包管理' },
-        { name: 'conversations', description: '会话系统' },
+        { name: 'conversations', description: '站内信会话系统' },
         { name: 'lotteries', description: '抽奖系统' },
         { name: 'oplogs', description: '操作日志' },
         { name: 'pages', description: '自定义页面' },
         { name: 'polls', description: '投票功能' },
         { name: 'sitemap', description: '站点地图' },
+        { name: 'rss', description: 'RSS 订阅' },
       ],
       components: {
         securitySchemes: {
@@ -186,7 +199,7 @@ async function docsPlugin(fastify, opts) {
               },
               messagePermission: {
                 type: 'string',
-                enum: ['everyone', 'followers', 'disabled'],
+                enum: ['everyone', 'existing_only', 'disabled'],
                 description: '站内信权限',
               },
               contentVisibility: {
@@ -236,7 +249,7 @@ async function docsPlugin(fastify, opts) {
               },
               messagePermission: {
                 type: 'string',
-                enum: ['everyone', 'followers', 'disabled'],
+                enum: ['everyone', 'existing_only', 'disabled'],
                 description: '站内信权限',
               },
               contentVisibility: {
@@ -644,7 +657,7 @@ async function docsPlugin(fastify, opts) {
               },
               targetType: {
                 type: 'string',
-                enum: ['topic', 'post', 'user'],
+                enum: ['topic', 'post', 'user', 'report', 'setting'],
                 description: '目标类型',
               },
               targetId: { type: 'number', description: '目标ID' },
@@ -882,8 +895,10 @@ async function docsPlugin(fastify, opts) {
                 nullable: true,
                 description: '商品描述',
               },
-              price: { type: 'number', description: '价格' },
-              currencyCode: { type: 'string', description: '货币类型' },
+              price: { type: 'number', description: '站内货币价格（最小单位）' },
+              currencyCode: { type: 'string', description: '站内货币代码' },
+              allowLedgerPay: { type: 'boolean', description: '是否允许站内货币支付' },
+              fiatPriceFen: { type: 'number', nullable: true, description: '人民币直购价（分）' },
               imageUrl: {
                 type: 'string',
                 nullable: true,
@@ -892,17 +907,18 @@ async function docsPlugin(fastify, opts) {
               stock: {
                 type: 'number',
                 nullable: true,
-                description: '库存',
+                description: '库存（卡密商品由卡密池实时计算）',
               },
-              maxOwn: {
+              durationDays: {
                 type: 'number',
                 nullable: true,
-                description: '每人最大拥有数量（null 表示不限）',
+                description: '有效天数（null 表示永久）',
               },
-              consumeType: {
+              isGiftable: { type: 'boolean', description: '是否允许赠送好友' },
+              buyerFormType: {
                 type: 'string',
-                enum: ['non_consumable', 'consumable'],
-                description: '消耗类型',
+                enum: ['none', 'shipping', 'contact'],
+                description: '买家下单表单类型',
               },
               isActive: { type: 'boolean', description: '是否上架' },
               metadata: {
@@ -1064,7 +1080,7 @@ async function docsPlugin(fastify, opts) {
               value: { type: 'string', description: '设置值' },
               valueType: {
                 type: 'string',
-                enum: ['string', 'boolean', 'number'],
+                enum: ['string', 'boolean', 'number', 'json'],
                 description: '值类型',
               },
               description: {

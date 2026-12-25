@@ -310,12 +310,25 @@ export async function grantInventoryAndFulfill(
 }
 
 /**
- * 收集某用户针对同一商品除指定退款单外的剩余已履约订单授予记录（用于退款重放）
+ * 收集某用户针对同一商品（或同一 badgeId 关联的全部商品）除指定退款单外的剩余已履约订单授予记录（用于退款重放）
  */
-export async function listRemainingFulfilledGrants(trx, { recipientUserId, itemId, excludeOrderId }) {
+export async function listRemainingFulfilledGrants(
+  trx,
+  { recipientUserId, itemId, badgeId = null, excludeOrderId }
+) {
+  const baseConditions = [
+    eq(shopOrders.recipientUserId, recipientUserId),
+    eq(shopOrders.status, SHOP_ORDER_STATUSES.FULFILLED),
+    ne(shopOrders.id, excludeOrderId),
+  ];
+  if (!badgeId) {
+    baseConditions.push(eq(shopOrders.itemId, itemId));
+  }
+
   const remainingOrders = await trx
     .select({
       id: shopOrders.id,
+      itemId: shopOrders.itemId,
       quantity: shopOrders.quantity,
       itemSnapshot: shopOrders.itemSnapshot,
       fulfillmentReceipt: shopOrders.fulfillmentReceipt,
@@ -323,17 +336,20 @@ export async function listRemainingFulfilledGrants(trx, { recipientUserId, itemI
       createdAt: shopOrders.createdAt,
     })
     .from(shopOrders)
-    .where(
-      and(
-        eq(shopOrders.recipientUserId, recipientUserId),
-        eq(shopOrders.itemId, itemId),
-        eq(shopOrders.status, SHOP_ORDER_STATUSES.FULFILLED),
-        ne(shopOrders.id, excludeOrderId)
-      )
-    )
+    .where(and(...baseConditions))
     .orderBy(asc(shopOrders.fulfilledAt), asc(shopOrders.id));
 
-  return remainingOrders.map((ord) => {
+  const matchedOrders = badgeId
+    ? remainingOrders.filter((ord) => {
+        if (ord.itemId === itemId) return true;
+        const snap = parseMetadata(ord.itemSnapshot);
+        if (snap?.type !== 'badge') return false;
+        const meta = parseMetadata(snap?.metadata);
+        return Number(meta?.badgeId) === Number(badgeId);
+      })
+    : remainingOrders;
+
+  return matchedOrders.map((ord) => {
     const snap = parseMetadata(ord.itemSnapshot);
     const receiptDays = ord.fulfillmentReceipt?.durationDays;
     let durationDays = null;

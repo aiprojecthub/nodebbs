@@ -1,5 +1,9 @@
+import { eq } from 'drizzle-orm';
+import db from '../../../db/index.js';
+import { membershipOrders } from '../schema.js';
 import {
   listPlans,
+  listAssignableRoles,
   createPlan,
   updatePlan,
   deletePlan,
@@ -8,6 +12,7 @@ import {
   deleteSku,
   getUserMembershipSummary,
   buyMembershipWithLedger,
+  cancelMembershipOrder,
   refundMembershipOrder,
   adminGrantMembership,
   adminRevokeUserMembership,
@@ -383,6 +388,17 @@ export default async function membershipRoutes(fastify) {
     return res;
   });
 
+  fastify.get('/admin/roles', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['membership', 'admin'],
+      description: '获取可供会员等级绑定的非系统 RBAC 角色列表（无需额外 dashboard.roles 权限）',
+      security: [{ bearerAuth: [] }],
+    },
+  }, async () => {
+    return await listAssignableRoles();
+  });
+
   fastify.get('/admin/members', {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
@@ -569,6 +585,53 @@ export default async function membershipRoutes(fastify) {
         },
       });
     }
-    return result;
+      return result;
+  });
+
+  fastify.post('/admin/orders/:orderNo/cancel', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['membership', 'admin'],
+      description: '管理员手动关闭待支付会员订单（若关联外部支付单会自动查单并同步关单）',
+      security: [{ bearerAuth: [] }],
+      params: {
+        type: 'object',
+        required: ['orderNo'],
+        properties: { orderNo: { type: 'string' } },
+      },
+      body: {
+        type: 'object',
+        properties: { reason: { type: 'string', maxLength: 200 } },
+      },
+    },
+  }, async (request, reply) => {
+    const { orderNo } = request.params;
+    const reason = request.body?.reason || '管理员手动关闭待支付订单';
+    const [order] = await db
+      .select()
+      .from(membershipOrders)
+      .where(eq(membershipOrders.orderNo, orderNo))
+      .limit(1);
+
+    if (!order) {
+      return reply.code(404).send({ error: '会员订单不存在' });
+    }
+    if (order.status !== 'pending') {
+      return reply.code(409).send({ error: `订单当前状态为 ${order.status}，无法取消` });
+    }
+
+    if (order.paymentOrderNo && fastify.payment?.cancelOrder) {
+      const payOrder = await fastify.payment.cancelOrder(order.paymentOrderNo, {
+        userId: request.user.id,
+        isAdmin: true,
+      });
+      return {
+        cancelled: payOrder.status !== 'paid',
+        paymentStatus: payOrder.status,
+        order: payOrder,
+      };
+    }
+
+    return await cancelMembershipOrder(orderNo, { reason });
   });
 }

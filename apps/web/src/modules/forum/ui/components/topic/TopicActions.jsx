@@ -340,10 +340,13 @@ export default function TopicActions() {
         <TopicForm
           initialData={{
             id: topic.id,
-            title: topic.title,
-            content: topic.content,
-            categoryId: topic.categoryId,
-            tags: topic.tags?.map((tag) => tag.name) || [],
+            title: topic.pendingRevision?.title ?? topic.title,
+            content: topic.pendingRevision?.content ?? topic.content,
+            categoryId: topic.pendingRevision?.categoryId ?? topic.categoryId,
+            tags:
+              Array.isArray(topic.pendingRevision?.tags)
+                ? topic.pendingRevision.tags
+                : topic.tags?.map((tag) => tag.name) || [],
           }}
           onSubmit={handleEditTopic}
           onCancel={() => setIsEditDialogOpen(false)}

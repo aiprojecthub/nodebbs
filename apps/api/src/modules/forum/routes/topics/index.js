@@ -13,7 +13,8 @@ import {
   subscriptions,
   likes,
 } from '#modules/forum/db/schema.js';
-import { users, blockedUsers } from '#core/db/schema.js';
+import { users } from '#core/db/schema.js';
+import { isMutuallyBlocked, getMutuallyBlockedUserIds } from '#core/services/userBlockRegistry.js';
 import { createPaginator } from '#core/utils/pagination.js';
 import { userEnricher } from '#core/services/user/index.js';
 import { shouldHideUserInfo } from '#core/utils/visibility.js';
@@ -268,35 +269,11 @@ export default async function topicRoutes(fastify, options) {
 
       // 如果用户已登录，排除被拉黑用户的内容（双向检查）
       if (request.user) {
-        const blockedUsersList = await db
-          .select({
-            blockedUserId: blockedUsers.blockedUserId,
-            userId: blockedUsers.userId
-          })
-          .from(blockedUsers)
-          .where(
-            or(
-              eq(blockedUsers.userId, request.user.id),
-              eq(blockedUsers.blockedUserId, request.user.id)
-            )
+        const excludeUserIds = await getMutuallyBlockedUserIds(request.user.id);
+        if (excludeUserIds.size > 0) {
+          conditions.push(
+            not(inArray(topics.userId, [...excludeUserIds]))
           );
-
-        if (blockedUsersList.length > 0) {
-          // 收集所有需要排除的用户ID（被我拉黑的 + 拉黑我的）
-          const excludeUserIds = new Set();
-          blockedUsersList.forEach(block => {
-            if (block.userId === request.user.id) {
-              excludeUserIds.add(block.blockedUserId);
-            } else {
-              excludeUserIds.add(block.userId);
-            }
-          });
-
-          if (excludeUserIds.size > 0) {
-            conditions.push(
-              not(inArray(topics.userId, [...excludeUserIds]))
-            );
-          }
         }
       }
 
@@ -335,16 +312,30 @@ export default async function topicRoutes(fastify, options) {
         conditions.push(eq(topics.isDeleted, false));
       }
 
-      // 如果不是版主/管理员，只显示已批准的内容
-      // 如果是查看自己的话题，显示所有状态
-      const isOwnTopics = userId && request.user && userId === request.user.id;
+      // 前后台视角彻底分离：
+      // - 后台管理上下文（isDashboard=true）：按 dashboard.topics 管辖分类展示全部审核状态与封禁用户话题
+      // - 前台公共列表（isDashboard=false）：统一仅展示已过审内容与“当前登录作者本人的话题”，
+      //   他人待审/被拒内容统一归口 /dashboard/moderation 处理，杜绝单版块版主跨版块越权与信息流污染
+      const isOwnTopics = Boolean(userId && request.user && userId === request.user.id);
 
-      if (!canManageTopics && !isOwnTopics) {
-        conditions.push(eq(topics.approvalStatus, 'approved'));
+      if (!isDashboard && !isOwnTopics) {
+        if (request.user) {
+          conditions.push(
+            or(
+              eq(topics.approvalStatus, 'approved'),
+              eq(topics.userId, request.user.id)
+            )
+          );
+        } else {
+          conditions.push(eq(topics.approvalStatus, 'approved'));
+        }
       }
 
-      // 过滤已封禁用户的话题（非管理员）
-      if (!canManageTopics) {
+      // 过滤已封禁用户的话题（仅后台管理或具备全站 dashboard.users 权限查看特定用户主页时放行）
+      const canViewBannedUsers =
+        isDashboard ||
+        (Boolean(userId) && (await fastify.permission.can(request, 'dashboard.users')));
+      if (!canViewBannedUsers) {
         conditions.push(eq(users.isBanned, false));
       }
 
@@ -694,12 +685,12 @@ export default async function topicRoutes(fastify, options) {
     async (request, reply) => {
       const { id } = request.params;
 
-      // 注意：这里由于还未获得 topic 实体，先使用全局的管理鉴定。对于获取具体某个话题的场景下这在大多数时候是足够的，或者之后再次验证
-      let canManageTopics = await fastify.permission.can(request, 'dashboard.topics');
+      // 初筛仅用于允许加载可能已软删的话题行，真实管理权限在获取 categoryId 后严格按分类作用域重新判定
+      const hasAnyTopicManage = await fastify.permission.can(request, 'dashboard.topics');
 
-      // 构建查询条件：版主可看已删除话题
+      // 构建查询条件：仅具备任意话题管理权限者初筛可读取软删行，随后二次校验该分类管理权
       const conditions = [eq(topics.id, id)];
-      if (!canManageTopics) {
+      if (!hasAnyTopicManage) {
         conditions.push(eq(topics.isDeleted, false));
       }
 
@@ -752,18 +743,22 @@ export default async function topicRoutes(fastify, options) {
         permission: fastify.permission,
       });
 
-      if (!canManageTopics) {
-        canManageTopics = categoryAccess.canManageTopics;
-      }
+      // 严格按话题所属分类确定当前用户对该话题的管理权限（防止单版块版主跨版块越权）
+      const canManageTopics = Boolean(categoryAccess.canManageTopics);
 
       if (!categoryAccess.allowed) {
+        return reply.code(404).send({ error: '话题不存在' });
+      }
+
+      // 软删除话题仅限所属分类具备 dashboard.topics 权限的版主/管理员查看
+      if (topic.isDeleted && !canManageTopics) {
         return reply.code(404).send({ error: '话题不存在' });
       }
 
       // 同步有效私有状态（包含祖先私有继承），供前端面包屑/徽章展示锁标识
       topic.categoryIsPrivate = categoryAccess.effectiveIsPrivate;
 
-      // 检查访问权限：待审核或已拒绝的话题只有版主或作者本人可以访问
+      // 检查访问权限：待审核或已拒绝的话题只有该分类版主/管理员或作者本人可以访问
       if (topic.approvalStatus !== 'approved' && !canManageTopics && !isAuthor) {
         return reply.code(404).send({ error: '话题不存在' });
       }
@@ -848,16 +843,8 @@ export default async function topicRoutes(fastify, options) {
 
         // 5. 拉黑状态
         request.user
-          ? db.select()
-              .from(blockedUsers)
-              .where(
-                or(
-                  and(eq(blockedUsers.userId, request.user.id), eq(blockedUsers.blockedUserId, topic.userId)), // 我屏蔽了他
-                  and(eq(blockedUsers.userId, topic.userId), eq(blockedUsers.blockedUserId, request.user.id))  // 他屏蔽了我
-                )
-              )
-              .limit(1)
-          : Promise.resolve([]),
+          ? isMutuallyBlocked(request.user.id, topic.userId)
+          : Promise.resolve(false),
 
         // 6. 操作权限
         getTopicPermissions({
@@ -873,7 +860,7 @@ export default async function topicRoutes(fastify, options) {
       const rawSubscriptionLevel = subscriptionRow?.level || 'normal';
       const subscriptionLevel = rawSubscriptionLevel === 'tracking' ? 'normal' : rawSubscriptionLevel;
       const isSubscribed = subscriptionLevel === 'watching';
-      const isBlockedUser = blockResult.length > 0;
+      const isBlockedUser = Boolean(blockResult);
 
       // 并行补充：首帖表情反应、已采纳最佳答案摘要
       const [reactionsMap, acceptedRows] = await Promise.all([
@@ -927,6 +914,8 @@ export default async function topicRoutes(fastify, options) {
             id: pendingRows[0].id,
             title: pendingRows[0].payload?.title ?? null,
             content: pendingRows[0].payload?.content ?? null,
+            categoryId: pendingRows[0].payload?.categoryId ?? null,
+            tags: Array.isArray(pendingRows[0].payload?.tags) ? pendingRows[0].payload.tags : null,
             createdAt: pendingRows[0].createdAt,
           };
         }
@@ -1038,51 +1027,54 @@ export default async function topicRoutes(fastify, options) {
       // 生成 slug，使用 5 位随机字符作为后缀，并限制总长度不超过 100
       const slug = generateSlug(title, { suffix: nanoid(5).toLowerCase(), maxLength: 100 });
 
-      // 创建话题（入库即带目标审核状态）
-      const [newTopic] = await db
-        .insert(topics)
-        .values({
-          title,
-          slug,
-          categoryId,
-          userId: request.user.id,
-          approvalStatus: initialApprovalStatus,
-          postCount: 1,
-          highestPostNumber: 1,
-          lastPostAt: new Date(),
-        })
-        .returning();
-
-      // 绑定正文里的 ::poll{id} / ::lottery{id} / ::attachment{id} 到本话题，剥离非法/盗用引用
-      const afterPolls = await bindPollsToTopic(newTopic.id, content, request.user.id);
-      const afterLotteries = await bindLotteriesToTopic(newTopic.id, afterPolls, request.user.id);
-      const cleanContent = await bindAttachmentsToTopic(newTopic.id, afterLotteries, request.user.id);
-
-      // 创建首贴（与话题保持同一初始审核状态）
-      const [firstPost] = await db
-        .insert(posts)
-        .values({
-          topicId: newTopic.id,
-          userId: request.user.id,
-          content: cleanContent,
-          rawContent: cleanContent,
-          postNumber: 1,
-          approvalStatus: initialApprovalStatus,
-        })
-        .returning();
-
-      // 处理标签（去重防止同话题重复绑定触发 23505；待审话题暂不递增公开 topicCount，首次审核通过时递增）
+      // 事务内原子创建话题、首帖、标签与待审队列项（杜绝入队失败留下孤儿 pending 话题）
+      const requiresApproval = initialApprovalStatus === 'pending';
       const shouldIncrementTagCount = initialApprovalStatus === 'approved';
-      if (tagNames && tagNames.length > 0) {
-        const canUseTags = await fastify.permission.can(request, 'tag.read');
-        if (canUseTags) {
-          const canCreateTags = await fastify.permission.can(request, 'tag.create');
+      const canUseTags =
+        tagNames && tagNames.length > 0 ? await fastify.permission.can(request, 'tag.read') : false;
+      const canCreateTags = canUseTags ? await fastify.permission.can(request, 'tag.create') : false;
+
+      const { newTopic, firstPost, queuedModerationItem } = await db.transaction(async (tx) => {
+        const [createdTopic] = await tx
+          .insert(topics)
+          .values({
+            title,
+            slug,
+            categoryId,
+            userId: request.user.id,
+            approvalStatus: initialApprovalStatus,
+            postCount: 1,
+            highestPostNumber: 1,
+            lastPostAt: new Date(),
+          })
+          .returning();
+
+        // 绑定正文里的 ::poll{id} / ::lottery{id} / ::attachment{id} 到本话题，剥离非法/盗用引用
+        const afterPolls = await bindPollsToTopic(createdTopic.id, content, request.user.id, tx);
+        const afterLotteries = await bindLotteriesToTopic(createdTopic.id, afterPolls, request.user.id, tx);
+        const cleanContent = await bindAttachmentsToTopic(createdTopic.id, afterLotteries, request.user.id, tx);
+
+        // 创建首贴（与话题保持同一初始审核状态）
+        const [createdFirstPost] = await tx
+          .insert(posts)
+          .values({
+            topicId: createdTopic.id,
+            userId: request.user.id,
+            content: cleanContent,
+            rawContent: cleanContent,
+            postNumber: 1,
+            approvalStatus: initialApprovalStatus,
+          })
+          .returning();
+
+        // 处理标签（去重防止同话题重复绑定触发 23505；待审话题暂不递增公开 topicCount，首次审核通过时递增）
+        if (canUseTags && tagNames && tagNames.length > 0) {
           const uniqueTagNames = [...new Set(tagNames.map((t) => String(t).trim()).filter(Boolean))];
           const boundTagIds = new Set();
           for (const tagName of uniqueTagNames) {
             const tagSlug = generateSlug(tagName, { maxLength: 50 });
 
-            let [tag] = await db
+            let [tag] = await tx
               .select()
               .from(tags)
               .where(or(eq(tags.slug, tagSlug), eq(tags.name, tagName)))
@@ -1090,7 +1082,7 @@ export default async function topicRoutes(fastify, options) {
 
             if (!tag) {
               if (!canCreateTags) continue;
-              [tag] = await db
+              [tag] = await tx
                 .insert(tags)
                 .values({
                   name: tagName,
@@ -1104,43 +1096,52 @@ export default async function topicRoutes(fastify, options) {
                 ...(shouldIncrementTagCount && { topicCount: sql`${tags.topicCount} + 1` }),
               };
               if (Object.keys(tagPatch).length > 0) {
-                await db.update(tags).set(tagPatch).where(eq(tags.id, tag.id));
+                await tx.update(tags).set(tagPatch).where(eq(tags.id, tag.id));
               }
             }
 
             if (!boundTagIds.has(tag.id)) {
               boundTagIds.add(tag.id);
-              await db.insert(topicTags).values({
-                topicId: newTopic.id,
+              await tx.insert(topicTags).values({
+                topicId: createdTopic.id,
                 tagId: tag.id,
               }).onConflictDoNothing();
             }
           }
         }
-      }
 
-      const requiresApproval = initialApprovalStatus === 'pending';
+        let queuedItem = null;
+        if (requiresApproval) {
+          queuedItem = await fastify.moderation.enqueueGate({
+            targetType: 'topic',
+            targetId: createdTopic.id,
+            operation: 'create',
+            submittedBy: request.user.id,
+            scopeKey: `category:${category.id}`,
+            triggerSource: evalResult.triggerSource || 'manual',
+            riskSignals: evalResult.riskSignals || null,
+            skipSetStatus: true,
+            tx,
+            snapshot: {
+              title: createdTopic.title,
+              excerpt: cleanContent || null,
+              content: cleanContent || null,
+              href: `/topic/${createdTopic.id}`,
+              hrefLabel: '查看话题',
+              meta: category.name ? [{ label: '分类', value: category.name }] : [],
+            },
+          });
+        }
+
+        return {
+          newTopic: createdTopic,
+          firstPost: createdFirstPost,
+          queuedModerationItem: queuedItem,
+        };
+      });
 
       if (requiresApproval) {
-        await fastify.moderation.enqueueGate({
-          targetType: 'topic',
-          targetId: newTopic.id,
-          operation: 'create',
-          submittedBy: request.user.id,
-          scopeKey: `category:${category.id}`,
-          triggerSource: evalResult.triggerSource || 'manual',
-          riskSignals: evalResult.riskSignals || null,
-          skipSetStatus: true,
-          snapshot: {
-            title: newTopic.title,
-            excerpt: cleanContent || null,
-            content: cleanContent || null,
-            href: `/topic/${newTopic.id}`,
-            hrefLabel: '查看话题',
-            meta: category.name ? [{ label: '分类', value: category.name }] : [],
-          },
-        });
-
+        fastify.moderation.notifyItemCreated(queuedModerationItem);
         fastify.eventBus?.emit(EVENTS.TOPIC_PENDING, {
           id: newTopic.id,
           userId: newTopic.userId,
@@ -1294,7 +1295,12 @@ export default async function topicRoutes(fastify, options) {
       const { content, tags: tagNames, editReason, ...topicUpdates } = request.body;
       const updates = { ...topicUpdates };
       const previousStatus = topic.approvalStatus;
-      const hasUgcEdit = Boolean(request.body.title || content !== undefined);
+      const hasUgcEdit = Boolean(
+        request.body.title ||
+        content !== undefined ||
+        tagNames !== undefined ||
+        (request.body.categoryId !== undefined && request.body.categoryId !== topic.categoryId)
+      );
       const effectiveCategoryId = request.body.categoryId ?? topic.categoryId;
 
       // 查询目标分类名（用于审核快照与 scopeKey，兼容同次修改 categoryId）
@@ -1409,9 +1415,11 @@ export default async function topicRoutes(fastify, options) {
           const nextTitle = request.body.title || topic.title;
           const nextContent = content !== undefined ? content : (firstPost?.content ?? '');
 
-          // 允许同时提交的非 UGC 属性（如 isClosed / categoryId）及标签直接生效
+          // 仅允许与 UGC 无关的开关属性（如 isClosed）即时生效；
+          // title / content / categoryId / tags 统一纳入 stage 暂存，防止审核驳回后残留违规标签或版块移动
           const nonUgcUpdates = { ...topicUpdates };
           delete nonUgcUpdates.title;
+          delete nonUgcUpdates.categoryId;
           let latestTopic = topic;
           if (Object.keys(nonUgcUpdates).length > 0) {
             const [patched] = await db
@@ -1421,18 +1429,51 @@ export default async function topicRoutes(fastify, options) {
               .returning();
             if (patched) latestTopic = patched;
           }
-          await syncTopicTagsIfProvided(db, true, previousStatus);
 
-          // 若本次修订同时变更了分类，批量同步下属待审回复的 scopeKey
-          if (
-            request.body.categoryId !== undefined &&
-            request.body.categoryId !== topic.categoryId
-          ) {
-            await syncTopicModerationScope(fastify, {
-              topicId: id,
-              categoryId: effectiveCategoryId,
-              includeTopic: false,
-            });
+          const hasCategoryChange =
+            request.body.categoryId !== undefined && request.body.categoryId !== topic.categoryId;
+          const canUseTagsForStage =
+            tagNames !== undefined ? await fastify.permission.can(request, 'tag.read') : false;
+          const canCreateTagsForStage = canUseTagsForStage
+            ? await fastify.permission.can(request, 'tag.create')
+            : false;
+          const normalizedStageTags =
+            canUseTagsForStage && Array.isArray(tagNames)
+              ? [...new Set(tagNames.map((t) => String(t).trim()).filter(Boolean))]
+              : undefined;
+
+          const [origCategoryRow, currentTagRows] = await Promise.all([
+            hasCategoryChange
+              ? db
+                  .select({ name: categories.name })
+                  .from(categories)
+                  .where(eq(categories.id, topic.categoryId))
+                  .limit(1)
+              : Promise.resolve([]),
+            normalizedStageTags !== undefined
+              ? db
+                  .select({ name: tags.name })
+                  .from(topicTags)
+                  .innerJoin(tags, eq(topicTags.tagId, tags.id))
+                  .where(eq(topicTags.topicId, id))
+              : Promise.resolve([]),
+          ]);
+
+          const diffBefore = {
+            标题: topic.title,
+            正文: firstPost?.content ?? '',
+          };
+          const diffAfter = {
+            标题: nextTitle,
+            正文: nextContent,
+          };
+          if (hasCategoryChange) {
+            diffBefore.分类 = origCategoryRow[0]?.name || `#${topic.categoryId}`;
+            diffAfter.分类 = topicCategory?.name || `#${effectiveCategoryId}`;
+          }
+          if (normalizedStageTags !== undefined) {
+            diffBefore.标签 = currentTagRows.map((r) => r.name).join(', ') || '（无）';
+            diffAfter.标签 = normalizedStageTags.join(', ') || '（无）';
           }
 
           await fastify.moderation.stageChange({
@@ -1440,12 +1481,15 @@ export default async function topicRoutes(fastify, options) {
             targetId: id,
             operation: 'edit',
             submittedBy: request.user.id,
-            scopeKey: `category:${effectiveCategoryId}`,
+            scopeKey: `category:${topic.categoryId}`,
             triggerSource: evalResult.triggerSource || 'manual',
             riskSignals: evalResult.riskSignals || null,
             payload: {
               title: request.body.title || undefined,
               content: content !== undefined ? content : undefined,
+              categoryId: hasCategoryChange ? request.body.categoryId : undefined,
+              tags: normalizedStageTags,
+              canCreateTags: normalizedStageTags !== undefined ? canCreateTagsForStage : undefined,
               editReason: editReason || null,
               editorId: request.user.id,
             },
@@ -1457,14 +1501,8 @@ export default async function topicRoutes(fastify, options) {
               hrefLabel: '查看话题',
               diff: {
                 kind: 'fields',
-                before: {
-                  标题: topic.title,
-                  正文: firstPost?.content ?? '',
-                },
-                after: {
-                  标题: nextTitle,
-                  正文: nextContent,
-                },
+                before: diffBefore,
+                after: diffAfter,
               },
               meta: [
                 ...(topicCategory?.name ? [{ label: '分类', value: topicCategory.name }] : []),
@@ -1595,12 +1633,36 @@ export default async function topicRoutes(fastify, options) {
           await incrementTopicTagCountsInTx(tx, id);
         }
 
+        let queuedItem = null;
+        if (nextApprovalStatus === 'pending') {
+          queuedItem = await fastify.moderation.enqueueGate({
+            targetType: 'topic',
+            targetId: id,
+            operation: previousStatus === 'rejected' ? 'resubmit' : 'create',
+            submittedBy: request.user.id,
+            scopeKey: `category:${effectiveCategoryId}`,
+            triggerSource: evalResult?.triggerSource || 'resubmit',
+            riskSignals: evalResult?.riskSignals || null,
+            skipSetStatus: true,
+            tx,
+            snapshot: {
+              title: request.body.title || topic.title,
+              excerpt: finalFirstPostContent ?? content ?? null,
+              content: finalFirstPostContent ?? content ?? null,
+              href: `/topic/${id}`,
+              hrefLabel: '查看话题',
+              meta: topicCategory?.name ? [{ label: '分类', value: topicCategory.name }] : [],
+            },
+          });
+        }
+
         return {
           updatedTopic,
           finalFirstPostContent,
           firstPostBeforeEdit,
           firstPostId,
           didTransitionToApproved: nextApprovalStatus === 'approved',
+          queuedModerationItem: queuedItem,
         };
       });
 
@@ -1679,7 +1741,7 @@ export default async function topicRoutes(fastify, options) {
         await publishApprovedTopicEffects(fastify, id);
       }
 
-      // 记录审核日志与重新入队（gate 重提场景）
+      // 记录审核日志与通知事件（入队已在事务内原子完成）
       if (nextApprovalStatus === 'pending') {
         await fastify.oplog.add({
           action: 'resubmit',
@@ -1693,24 +1755,7 @@ export default async function topicRoutes(fastify, options) {
           targetLabel: request.body.title || topic.title,
         });
 
-        await fastify.moderation.enqueueGate({
-          targetType: 'topic',
-          targetId: id,
-          operation: previousStatus === 'rejected' ? 'resubmit' : 'create',
-          submittedBy: request.user.id,
-          scopeKey: `category:${effectiveCategoryId}`,
-          triggerSource: evalResult?.triggerSource || 'resubmit',
-          riskSignals: evalResult?.riskSignals || null,
-          skipSetStatus: true,
-          snapshot: {
-            title: request.body.title || topic.title,
-            excerpt: finalFirstPostContent ?? content ?? null,
-            content: finalFirstPostContent ?? content ?? null,
-            href: `/topic/${id}`,
-            hrefLabel: '查看话题',
-            meta: topicCategory?.name ? [{ label: '分类', value: topicCategory.name }] : [],
-          },
-        });
+        fastify.moderation.notifyItemCreated(txResult.queuedModerationItem);
 
         fastify.eventBus?.emit(EVENTS.TOPIC_PENDING, {
           id: updatedTopic.id,

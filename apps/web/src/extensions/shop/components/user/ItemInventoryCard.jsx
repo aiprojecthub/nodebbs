@@ -1,6 +1,7 @@
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import Link from '@/components/common/Link';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Loader2, Check, X, Medal, Gift } from 'lucide-react';
 import UserAvatar from '@/components/user/UserAvatar';
@@ -21,15 +22,16 @@ export function ItemInventoryCard({ item, onEquip, onUnequip, actioning }) {
 
     if (item.itemType === ITEM_TYPES.BADGE) {
       return (
-        <Button
-          className="w-full h-8 md:h-10 text-xs md:text-sm"
-          variant="secondary"
-          onClick={() => (window.location.href = '/profile/badges')}
-          size="sm"
-        >
-          <Medal className="h-3 w-3 md:h-4 md:w-4" />
-          查看
-        </Button>
+        <Link href="/profile/badges" className="w-full">
+          <Button
+            className="w-full h-8 md:h-10 text-xs md:text-sm"
+            variant="secondary"
+            size="sm"
+          >
+            <Medal className="h-3 w-3 md:h-4 md:w-4" />
+            查看
+          </Button>
+        </Link>
       );
     }
 

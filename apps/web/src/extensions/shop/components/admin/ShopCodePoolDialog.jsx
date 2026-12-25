@@ -11,6 +11,14 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { confirm } from '@/components/common/ConfirmPopover';
 import CopyButton from '@/components/common/CopyButton';
 import Time from '@/components/common/Time';
 import { shopApi } from '@/extensions/shop/api';
@@ -26,6 +34,7 @@ const CODE_STATUS_META = {
  */
 export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
   const [activeTab, setActiveTab] = useState('list');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [codes, setCodes] = useState([]);
   const [summary, setSummary] = useState(null);
   const [total, setTotal] = useState(0);
@@ -38,11 +47,15 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
 
   const limit = 15;
 
-  const fetchCodes = useCallback(async (targetPage = 1) => {
+  const fetchCodes = useCallback(async (targetPage = 1, targetStatus = statusFilter) => {
     if (!item?.id) return;
     setLoading(true);
     try {
-      const res = await shopApi.admin.getItemCodes(item.id, { page: targetPage, limit });
+      const res = await shopApi.admin.getItemCodes(item.id, {
+        page: targetPage,
+        limit,
+        ...(targetStatus && targetStatus !== 'all' ? { status: targetStatus } : {}),
+      });
       setCodes(res.items || []);
       setTotal(res.total || 0);
       setSummary(res.summary || null);
@@ -51,14 +64,14 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
     } finally {
       setLoading(false);
     }
-  }, [item?.id]);
+  }, [item?.id, statusFilter]);
 
   useEffect(() => {
     if (open && item?.id) {
       setPage(1);
-      fetchCodes(1);
+      fetchCodes(1, statusFilter);
     }
-  }, [open, item?.id, fetchCodes]);
+  }, [open, item?.id, statusFilter, fetchCodes]);
 
   const handleImport = async () => {
     if (!rawText.trim()) {
@@ -99,11 +112,18 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
     }
   };
 
-  const handleDelete = async (row) => {
+  const handleDelete = async (e, row) => {
+    const ok = await confirm(e, {
+      title: '删除未发放卡密',
+      description: `确认永久删除卡密「${row.code}」吗？删除后无法恢复。`,
+      confirmText: '确认删除',
+      variant: 'destructive',
+    });
+    if (!ok) return;
     try {
       await shopApi.admin.deleteCode(row.id);
       toast.success('已删除未发放卡密');
-      await fetchCodes(page);
+      await fetchCodes(page, statusFilter);
       onChanged?.();
     } catch (error) {
       toast.error(error.message || '删除失败');
@@ -185,7 +205,7 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
               variant="ghost"
               size="sm"
               className="h-7 px-2 text-xs text-destructive hover:text-destructive"
-              onClick={() => handleDelete(row)}
+              onClick={(e) => handleDelete(e, row)}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </Button>
@@ -211,7 +231,7 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
     >
       <div className="space-y-4 py-1">
         {summary && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
             <div className="rounded-lg border border-border bg-muted/30 p-2.5">
               <div className="text-[11px] text-muted-foreground">当前可售</div>
               <div className="text-lg font-bold tabular-nums">{summary.usable}</div>
@@ -221,18 +241,26 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
               <div className="text-lg font-bold tabular-nums">{summary.available}</div>
             </div>
             <div className="rounded-lg border border-border bg-muted/30 p-2.5">
+              <div className="text-[11px] text-muted-foreground">待支付预占</div>
+              <div className="text-lg font-bold tabular-nums">{summary.pendingReserved ?? 0}</div>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-2.5">
               <div className="text-[11px] text-muted-foreground">已发放</div>
               <div className="text-lg font-bold tabular-nums">{summary.claimed}</div>
             </div>
             <div className="rounded-lg border border-border bg-muted/30 p-2.5">
-              <div className="text-[11px] text-muted-foreground">总导入条数</div>
+              <div className="text-[11px] text-muted-foreground">已禁用</div>
+              <div className="text-lg font-bold tabular-nums">{summary.disabled ?? 0}</div>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-2.5">
+              <div className="text-[11px] text-muted-foreground">总导入</div>
               <div className="text-lg font-bold tabular-nums">{summary.total}</div>
             </div>
           </div>
         )}
 
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <TabsList>
               <TabsTrigger value="list" className="gap-1.5">
                 <KeyRound className="h-3.5 w-3.5" />
@@ -245,10 +273,29 @@ export function ShopCodePoolDialog({ open, onOpenChange, item, onChanged }) {
             </TabsList>
 
             {activeTab === 'list' && (
-              <Button variant="outline" size="sm" onClick={() => fetchCodes(page)}>
-                <RefreshCw className="h-3.5 w-3.5 mr-1" />
-                刷新
-              </Button>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={statusFilter}
+                  onValueChange={(v) => {
+                    setStatusFilter(v);
+                    setPage(1);
+                  }}
+                >
+                  <SelectTrigger className="h-8 w-28 text-xs">
+                    <SelectValue placeholder="全部状态" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部状态</SelectItem>
+                    <SelectItem value="available">可用</SelectItem>
+                    <SelectItem value="claimed">已发放</SelectItem>
+                    <SelectItem value="disabled">已禁用</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button variant="outline" size="sm" onClick={() => fetchCodes(page, statusFilter)}>
+                  <RefreshCw className="h-3.5 w-3.5 mr-1" />
+                  刷新
+                </Button>
+              </div>
             )}
           </div>
 

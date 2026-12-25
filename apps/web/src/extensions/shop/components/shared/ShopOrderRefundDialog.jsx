@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
+import { AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { FormDialog } from '@/components/common/FormDialog';
 import { ExternalRefundNotice } from '@/components/common/AdminOrderPrimitives';
@@ -11,9 +12,12 @@ import { Switch } from '@/components/ui/switch';
 import { isExtensionEnabled } from '@/extensions';
 import { buildAdminPaymentOrderHref } from '@/lib/commerce';
 import { shopApi } from '@/extensions/shop/api';
+import { FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
 import {
+  ORDER_STATUSES,
   PAYMENT_CHANNELS,
   formatOrderAmount,
+  parseJsonObject,
 } from '@/extensions/shop/utils/orderHelpers';
 
 /**
@@ -26,10 +30,16 @@ export function ShopOrderRefundDialog({ target, onClose, onSuccess }) {
   const [restock, setRestock] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  const isCodeDelivery = target?.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
+  const isAwaitingFulfillment = target?.status === ORDER_STATUSES.AWAITING_FULFILLMENT;
+  const snapshot = parseJsonObject(target?.itemSnapshot);
+  const isUnlimitedStock = !isCodeDelivery && snapshot.stock === null;
+  const showRestockToggle = isCodeDelivery || !isUnlimitedStock;
+
   useEffect(() => {
     if (!target) return;
     setReason('');
-    setRestock(false);
+    setRestock(target.status === ORDER_STATUSES.AWAITING_FULFILLMENT);
   }, [target]);
 
   const isExternal = target?.paymentChannel === PAYMENT_CHANNELS.EXTERNAL_PAYMENT;
@@ -41,7 +51,7 @@ export function ShopOrderRefundDialog({ target, onClose, onSuccess }) {
     try {
       const res = await shopApi.admin.refundOrder(target.orderNo, {
         reason: reason.trim() || '管理员商城退款',
-        restock,
+        restock: isAwaitingFulfillment ? true : restock,
       });
       if (res?.alreadyRefunded) {
         toast.info('该订单已完成退款');
@@ -109,21 +119,39 @@ export function ShopOrderRefundDialog({ target, onClose, onSuccess }) {
             placeholder="例如：用户误购申请退回"
           />
         </div>
-        <div className="flex items-center justify-between gap-4 rounded-lg border border-border px-3 py-2.5">
-          <div className="space-y-0.5">
-            <Label htmlFor="shopRefundRestock" className="text-xs font-medium cursor-pointer">
-              退回库存 / 卡密重新上架
-            </Label>
-            <p className="text-[11px] text-muted-foreground">
-              开启后将恢复商品库存或将卡密放回可用池（卡密若已被使用请保持关闭）
-            </p>
+        {showRestockToggle && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-4 rounded-lg border border-border px-3 py-2.5">
+              <div className="space-y-0.5">
+                <Label htmlFor="shopRefundRestock" className="text-xs font-medium cursor-pointer">
+                  {isCodeDelivery ? '将已发卡密重新放回可用池（高风险）' : '退回商品库存'}
+                </Label>
+                <p className="text-[11px] text-muted-foreground">
+                  {isAwaitingFulfillment
+                    ? '待发货订单退款将自动回补商品库存。'
+                    : isCodeDelivery
+                      ? '默认将已发卡密作废禁用并隐藏原订单明文；仅在确认卡密未被使用时才可开启重新上架。'
+                      : '开启后将恢复本笔订单扣减的商品库存。'}
+                </p>
+              </div>
+              <Switch
+                id="shopRefundRestock"
+                checked={isAwaitingFulfillment ? true : restock}
+                disabled={isAwaitingFulfillment}
+                onCheckedChange={setRestock}
+              />
+            </div>
+
+            {isCodeDelivery && restock && (
+              <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>
+                  高风险警示：原买家在退款前可能已经复制或截图该卡密。开启重新上架后该卡密将再次售卖给其他用户，请务必先核实原卡密在外部系统未被核销！
+                </span>
+              </div>
+            )}
           </div>
-          <Switch
-            id="shopRefundRestock"
-            checked={restock}
-            onCheckedChange={setRestock}
-          />
-        </div>
+        )}
       </div>
     </FormDialog>
   );

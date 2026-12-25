@@ -17,21 +17,21 @@ export function ItemTypeSelector({ value, onChange, showAll = true, excludedType
 
   return (
     <Tabs value={value} onValueChange={onChange} className="space-y-6">
-      <div className="flex justify-center w-full">
-        <TabsList className="h-auto w-full md:w-auto flex items-center justify-between md:justify-center rounded-full bg-background/60 backdrop-blur-xl border border-border/50 p-1 md:p-1.5">
+      <div className="flex justify-center w-full overflow-x-auto pb-1">
+        <TabsList className="h-auto w-max md:w-auto flex items-center justify-start md:justify-center rounded-full bg-background/60 backdrop-blur-xl border border-border/50 p-1 md:p-1.5 gap-0.5">
           {options.map((option) => (
             <TabsTrigger 
               key={option.value} 
               value={option.value} 
               className="
                 rounded-full 
-                flex-1 md:flex-none
-                px-1 md:px-6 
+                shrink-0
+                px-3 md:px-6 
                 py-2 
                 text-xs md:text-sm font-medium transition duration-300
                 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground data-[state=active]:shadow-none
                 data-[state=inactive]:text-muted-foreground data-[state=inactive]:hover:bg-muted/50
-                flex items-center justify-center gap-1 md:gap-2
+                flex items-center justify-center gap-1.5 md:gap-2
               "
             >
               <ItemTypeIcon 

@@ -16,7 +16,6 @@ import { getApiBaseUrl } from '@/lib/api-url';
 export default function TopicLiveBanner({
   currentPage = 1,
   totalPosts = 0,
-  totalPages = 1,
   limit = 20,
 }) {
   const router = useRouter();

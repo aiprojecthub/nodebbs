@@ -2,6 +2,7 @@ import fp from 'fastify-plugin';
 import { and, eq, inArray, or } from 'drizzle-orm';
 import db from '../../db/index.js';
 import { registerUserAnonymizeHook } from '../../services/user/index.js';
+import { registerUserBlockProvider } from '../../services/userBlockRegistry.js';
 import { blockedUsers } from './schema.js';
 import blockedUsersRoutes from './routes/blockedUsers.js';
 
@@ -14,6 +15,61 @@ import blockedUsersRoutes from './routes/blockedUsers.js';
  *   （零强依赖，支持与 conversations 各自独立启停与裁剪）
  */
 async function socialPlugin(fastify) {
+  // 注册跨模块拉黑关系查询提供者（供 forum 等业务模块解耦调用）
+  registerUserBlockProvider({
+    async isMutuallyBlocked(userId1, userId2) {
+      const [blockRelation] = await db
+        .select({ id: blockedUsers.id })
+        .from(blockedUsers)
+        .where(
+          or(
+            and(eq(blockedUsers.userId, userId1), eq(blockedUsers.blockedUserId, userId2)),
+            and(eq(blockedUsers.userId, userId2), eq(blockedUsers.blockedUserId, userId1))
+          )
+        )
+        .limit(1);
+      return Boolean(blockRelation);
+    },
+    async getMutuallyBlockedUserIds(userId) {
+      const rows = await db
+        .select({
+          userId: blockedUsers.userId,
+          blockedUserId: blockedUsers.blockedUserId,
+        })
+        .from(blockedUsers)
+        .where(
+          or(
+            eq(blockedUsers.userId, userId),
+            eq(blockedUsers.blockedUserId, userId)
+          )
+        );
+      const set = new Set();
+      for (const row of rows) {
+        set.add(row.userId === userId ? row.blockedUserId : row.userId);
+      }
+      return set;
+    },
+    async getMutuallyBlockedAmong(userId, candidateIds) {
+      const rows = await db
+        .select({
+          userId: blockedUsers.userId,
+          blockedUserId: blockedUsers.blockedUserId,
+        })
+        .from(blockedUsers)
+        .where(
+          or(
+            and(eq(blockedUsers.userId, userId), inArray(blockedUsers.blockedUserId, candidateIds)),
+            and(inArray(blockedUsers.userId, candidateIds), eq(blockedUsers.blockedUserId, userId))
+          )
+        );
+      const set = new Set();
+      for (const row of rows) {
+        set.add(row.userId === userId ? row.blockedUserId : row.userId);
+      }
+      return set;
+    },
+  });
+
   // 用户匿名化事务内清理拉黑记录
   registerUserAnonymizeHook('social-user-data', async (tx, userId) => {
     await tx

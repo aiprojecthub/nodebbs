@@ -10,6 +10,7 @@ export {
 
 export {
   listPlans,
+  listAssignableRoles,
   createPlan,
   updatePlan,
   deletePlan,

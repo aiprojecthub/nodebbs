@@ -788,11 +788,15 @@ export class ReportService {
     const extraMeta = adapter?.getNotificationMeta
       ? await adapter.getNotificationMeta(lockedCase.targetSnapshot, lockedCase)
       : {};
+    const targetDeleted = executedActions.some(
+      (a) => !a.skipped && (a.key === 'delete_topic' || a.key === 'delete_post')
+    );
     const notificationMeta = {
       caseId: lockedCase.id,
       reportType: lockedCase.reportType,
       targetId: lockedCase.targetId,
       ...extraMeta,
+      ...(targetDeleted ? { actionUrl: null } : {}),
     };
     const reporterMessage = getReportNotificationMessage(adapter?.label, verdict);
     const notifType = verdict === 'resolve' ? 'report_resolved' : 'report_dismissed';
@@ -803,10 +807,10 @@ export class ReportService {
           await this.fastify.notification.send({
             userId: uid,
             type: notifType,
-            triggeredByUserId: request.user.id,
+            triggeredByUserId: null,
             targetType: 'report',
             targetId: lockedCase.id,
-            actionUrl: extraMeta?.actionUrl || null,
+            actionUrl: targetDeleted ? null : extraMeta?.actionUrl || null,
             message: reporterMessage,
             metadata: notificationMeta,
           });

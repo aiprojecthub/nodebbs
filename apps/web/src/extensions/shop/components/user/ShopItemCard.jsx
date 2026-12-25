@@ -32,19 +32,19 @@ export function ShopItemCard({
   const allowLedgerPay = item.allowLedgerPay !== false;
   const fiatPriceFen = resolveItemFiatPriceFen(item, account);
   const supportsDirectFiat = fiatPriceFen > 0 && hasExternalPayment;
-  const canAffordLedger = allowLedgerPay && userBalance !== null && userBalance >= item.price;
-  const hasAnyPayChannel = canAffordLedger || supportsDirectFiat;
+  const hasAnyConfiguredPayChannel = allowLedgerPay || supportsDirectFiat;
 
   const isAlreadyOwned = isItemAlreadyOwned(item);
   const isGiftable = item.isGiftable !== false;
 
-  const canBuy = isAuthenticated && !isOutOfStock && hasAnyPayChannel && !isAlreadyOwned;
-  const canGift = isGiftable && isAlreadyOwned && isAuthenticated && !isOutOfStock;
+  // 允许未登录用户点击触发登录弹窗，且允许余额不足用户打开购买弹窗查看余额提示、切换法币或赠送好友
+  const canOpenBuyDialog = !isOutOfStock && hasAnyConfiguredPayChannel && !isAlreadyOwned;
+  const canGift = isGiftable && isAlreadyOwned && !isOutOfStock && hasAnyConfiguredPayChannel;
 
   const getButtonText = () => {
     if (isOutOfStock) return '售罄';
     if (isAlreadyOwned) return '已拥有';
-    if (!allowLedgerPay && !hasExternalPayment) return '暂不可购';
+    if (!hasAnyConfiguredPayChannel) return '暂不可购';
     if (isOwnedTimed) return item.durationDays ? '续期' : '升级永久';
     return '购买';
   };
@@ -151,7 +151,7 @@ export function ShopItemCard({
         ) : (
           <Button
             onClick={() => onPurchase(item, 'buy')}
-            disabled={!canBuy}
+            disabled={!canOpenBuyDialog}
             size="sm"
             variant={isAlreadyOwned ? 'outline' : 'default'}
             className="w-full md:w-auto h-8 md:h-10 text-xs md:text-sm"

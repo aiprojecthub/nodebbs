@@ -236,7 +236,13 @@ export async function syncUserPlanRole(
 /**
  * 校验用户是否可购买指定等级（仅当已永久持有同一等级时拦截）
  */
-export async function assertCanAcquirePlan(tx, userId, plan, now = new Date()) {
+export async function assertCanAcquirePlan(
+  tx,
+  userId,
+  plan,
+  now = new Date(),
+  { isAdminGrant = false } = {}
+) {
   const [existing] = await tx
     .select()
     .from(userMemberships)
@@ -244,7 +250,13 @@ export async function assertCanAcquirePlan(tx, userId, plan, now = new Date()) {
     .limit(1);
 
   if (existing && isMembershipRecordActive(existing, now) && existing.expiresAt === null) {
-    throw memberErr(`您已是「${plan.name}」终身会员，无需重复购买`, 400, 'ALREADY_LIFETIME');
+    throw memberErr(
+      isAdminGrant
+        ? `目标用户已是「${plan.name}」终身会员，无需重复授予`
+        : `您已是「${plan.name}」终身会员，无需重复购买`,
+      400,
+      'ALREADY_LIFETIME'
+    );
   }
   return existing || null;
 }
@@ -275,7 +287,9 @@ export async function grantPlanDurationInTx(
       .limit(1);
     existing = found || null;
   } else {
-    existing = await assertCanAcquirePlan(tx, userId, plan, now);
+    existing = await assertCanAcquirePlan(tx, userId, plan, now, {
+      isAdminGrant: source === 'admin_grant',
+    });
   }
   const currentlyActive = isMembershipRecordActive(existing, now);
   const alreadyLifetime = Boolean(currentlyActive && existing.expiresAt === null);
@@ -504,7 +518,8 @@ export async function getUserMembershipSummary(userId) {
 }
 
 /**
- * 查询所有被会员等级托管的 RBAC 角色映射（供 roleLifecycle 保护使用）
+ * 查询所有被会员等级托管的 RBAC 角色列表（供 roleLifecycle.managedRoleProvider 使用）
+ * @returns {Promise<Array<{ roleId: number, label: string }>>}
  */
 export async function getManagedMembershipRoles() {
   const rows = await db
@@ -515,22 +530,22 @@ export async function getManagedMembershipRoles() {
     .from(membershipPlans)
     .where(isNotNull(membershipPlans.roleId));
 
-  const map = new Map();
-  for (const row of rows) {
-    if (row.roleId) {
-      map.set(row.roleId, {
-        source: 'membership',
-        label: `会员等级「${row.planName}」`,
-      });
-    }
-  }
-  return map;
+  return rows
+    .filter((row) => typeof row.roleId === 'number')
+    .map((row) => ({
+      roleId: row.roleId,
+      label: `会员等级「${row.planName}」`,
+    }));
 }
 
 /**
  * 校验角色是否仍被会员等级绑定（供 roleLifecycle.beforeDelete 钩子使用）
+ * 钩子入参为完整 role 对象，同时兼容直接传整型 roleId
  */
-export async function assertRoleNotBoundToPlan(roleId) {
+export async function assertRoleNotBoundToPlan(roleOrId) {
+  const roleId = typeof roleOrId === 'object' && roleOrId !== null ? roleOrId.id : roleOrId;
+  if (!roleId) return;
+
   const [bound] = await db
     .select({ id: membershipPlans.id, name: membershipPlans.name })
     .from(membershipPlans)

@@ -1,6 +1,6 @@
 'use client';
 
-import { Crown, Sparkles, AlertCircle, XCircle } from 'lucide-react';
+import { Crown, Sparkles, AlertCircle, XCircle, QrCode, RefreshCw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import Time from '@/components/common/Time';
@@ -14,6 +14,10 @@ export function MembershipStatusCard({
   activeMemberships = [],
   pendingOrder,
   cancellingPending,
+  resumingPending,
+  checkingPending,
+  onResumePending,
+  onCheckPending,
   onCancelPending,
 }) {
   const extraMemberships = activeMemberships.filter((m) => m.id !== active?.id);
@@ -113,18 +117,44 @@ export function MembershipStatusCard({
               </div>
             </div>
           </div>
-          {onCancelPending && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="shrink-0 gap-1"
-              disabled={cancellingPending}
-              onClick={() => onCancelPending(pendingOrder)}
-            >
-              <XCircle className="h-3.5 w-3.5" />
-              {cancellingPending ? '取消中...' : '取消待支付订单'}
-            </Button>
-          )}
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {onResumePending && (
+              <Button
+                variant="default"
+                size="sm"
+                className="gap-1"
+                disabled={resumingPending || cancellingPending}
+                onClick={() => onResumePending(pendingOrder)}
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                {resumingPending ? '加载中...' : '继续支付'}
+              </Button>
+            )}
+            {onCheckPending && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1"
+                disabled={checkingPending || cancellingPending}
+                onClick={() => onCheckPending(pendingOrder)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {checkingPending ? '查单中...' : '我已支付'}
+              </Button>
+            )}
+            {onCancelPending && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1"
+                disabled={cancellingPending || resumingPending}
+                onClick={() => onCancelPending(pendingOrder)}
+              >
+                <XCircle className="h-3.5 w-3.5" />
+                {cancellingPending ? '取消中...' : '取消订单'}
+              </Button>
+            )}
+          </div>
         </div>
       )}
     </div>

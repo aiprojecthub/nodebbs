@@ -254,8 +254,8 @@ export function MembershipSkuDialog({
           </div>
         </div>
 
-        {form.billingCycle !== 'lifetime' && (
-          <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 gap-3">
+          {form.billingCycle !== 'lifetime' && (
             <div className="space-y-1.5">
               <Label htmlFor="skuDays">有效天数 *</Label>
               <Input
@@ -267,18 +267,18 @@ export function MembershipSkuDialog({
                 className="tabular-nums"
               />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="skuOrder">排序</Label>
-              <Input
-                id="skuOrder"
-                type="number"
-                value={form.displayOrder}
-                onChange={(e) => setForm((p) => ({ ...p, displayOrder: e.target.value }))}
-                className="tabular-nums"
-              />
-            </div>
+          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="skuOrder">排序（值越小越靠前）</Label>
+            <Input
+              id="skuOrder"
+              type="number"
+              value={form.displayOrder}
+              onChange={(e) => setForm((p) => ({ ...p, displayOrder: e.target.value }))}
+              className="tabular-nums"
+            />
           </div>
-        )}
+        </div>
 
         <PayModeSelector
           value={form.payMode}

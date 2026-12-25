@@ -272,8 +272,26 @@ export class AlipayProvider extends BasePaymentProvider {
     });
 
     return {
-      status: result.fund_change === 'Y' ? 'succeeded' : 'succeeded',
+      status: result.fund_change === 'Y' ? 'succeeded' : 'pending',
       providerRefundNo: result.trade_no || refund.refundNo,
+      raw: result,
+    };
+  }
+
+  async queryRefund({ order, refund }) {
+    const result = await this.callApi('alipay.trade.fastpay.refund.query', {
+      out_trade_no: order.orderNo,
+      trade_no: order.providerTradeNo || undefined,
+      out_request_no: refund.refundNo,
+    });
+
+    const isSuccess =
+      result.refund_status === 'REFUND_SUCCESS' ||
+      (result.out_request_no === refund.refundNo && Boolean(result.refund_amount));
+
+    return {
+      status: isSuccess ? 'succeeded' : 'pending',
+      providerRefundNo: result.trade_no || refund.providerRefundNo || refund.refundNo,
       raw: result,
     };
   }

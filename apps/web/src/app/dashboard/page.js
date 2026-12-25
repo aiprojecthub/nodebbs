@@ -1,13 +1,16 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageHeader } from '@/components/common/PageHeader';
 import Link from '@/components/common/Link';
-import { Users, FolderTree, FileText, MessageSquare, Flag, Shield } from 'lucide-react';
+import { Users, FolderTree, FileText, MessageSquare, Flag, Shield, Crown } from 'lucide-react';
 import { dashboardApi } from '@/lib/api';
+import { usePermission } from '@/hooks/usePermission';
+import { isExtensionEnabled } from '@/extensions';
 
 export default function AdminDashboard() {
+  const { hasPermission } = usePermission();
+  const membershipEnabled = isExtensionEnabled('membership');
   const [stats, setStats] = useState({
     totalUsers: 0,
     totalCategories: 0,
@@ -15,6 +18,7 @@ export default function AdminDashboard() {
     totalPosts: 0,
     pendingModerationItems: 0,
     pendingReportCases: 0,
+    activeMemberships: 0,
   });
   const [loading, setLoading] = useState(true);
 
@@ -32,6 +36,7 @@ export default function AdminDashboard() {
         totalPosts: data.totalPosts || 0,
         pendingModerationItems: data.pendingModerationItems || 0,
         pendingReportCases: data.pendingReportCases || 0,
+        activeMemberships: data.activeMemberships || 0,
       });
     } catch (err) {
       console.error('获取统计数据失败:', err);
@@ -65,31 +70,50 @@ export default function AdminDashboard() {
       icon: MessageSquare,
       color: 'text-orange-500',
     },
-    {
-      title: '待审核内容',
-      value: stats.pendingModerationItems,
-      icon: Shield,
-      color: stats.pendingModerationItems > 0 ? 'text-amber-500' : 'text-muted-foreground',
-      href: '/dashboard/moderation',
-    },
-    {
-      title: '待处理举报',
-      value: stats.pendingReportCases,
-      icon: Flag,
-      color: stats.pendingReportCases > 0 ? 'text-destructive' : 'text-muted-foreground',
-      href: '/dashboard/reports',
-    },
+    ...(membershipEnabled && hasPermission('dashboard.extensions')
+      ? [
+          {
+            title: '活跃会员',
+            value: stats.activeMemberships,
+            icon: Crown,
+            color: 'text-amber-500',
+            href: '/dashboard/membership?tab=members',
+          },
+        ]
+      : []),
+    ...(hasPermission('dashboard.moderation')
+      ? [
+          {
+            title: '待审核内容',
+            value: stats.pendingModerationItems,
+            icon: Shield,
+            color: stats.pendingModerationItems > 0 ? 'text-amber-500' : 'text-muted-foreground',
+            href: '/dashboard/moderation',
+          },
+        ]
+      : []),
+    ...(hasPermission('dashboard.reports')
+      ? [
+          {
+            title: '待处理举报',
+            value: stats.pendingReportCases,
+            icon: Flag,
+            color: stats.pendingReportCases > 0 ? 'text-destructive' : 'text-muted-foreground',
+            href: '/dashboard/reports',
+          },
+        ]
+      : []),
   ];
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title='数据概览'
-        description='查看论坛的关键统计数据和活动概况'
+        title="数据概览"
+        description="查看论坛的关键统计数据和活动概况"
       />
 
       {/* Stats grid - GitHub style */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {statCards.map((stat) => {
           const Icon = stat.icon;
           const cardContent = (

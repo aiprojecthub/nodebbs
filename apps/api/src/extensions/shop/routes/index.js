@@ -13,6 +13,8 @@ import {
   getShopOrders,
   shipOrder,
   adminGrantShopItem,
+  adminRevokeShopGrant,
+  cleanupStalePendingShopOrders,
 } from '../services/shopService.js';
 import {
   VALID_SHOP_ITEM_TYPES,
@@ -27,6 +29,7 @@ import {
   updatePoolCodeStatus,
   deletePoolCode,
 } from '../services/codePoolService.js';
+import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '../../../constants/oplog.js';
 import {
   createShopExternalPaymentOrder,
   initiateShopExternalRefund,
@@ -176,6 +179,11 @@ export default async function shopRoutes(fastify) {
     const { quantity = 1, buyerFormData = null } = request.body || {};
     const idempotencyKey =
       request.body?.idempotencyKey || request.headers['idempotency-key'] || null;
+    await cleanupStalePendingShopOrders({
+      recipientUserId: request.user.id,
+      itemId: request.params.itemId,
+      payment: fastify.payment,
+    });
     return await buyItem(request.user.id, request.params.itemId, quantity, {
       ledger: fastify.ledger,
       shop: fastify.shop,
@@ -211,6 +219,11 @@ export default async function shopRoutes(fastify) {
     }
     const idempotencyKey =
       request.body?.idempotencyKey || request.headers['idempotency-key'] || null;
+    await cleanupStalePendingShopOrders({
+      recipientUserId: targetRecipientId,
+      itemId: request.params.itemId,
+      payment: fastify.payment,
+    });
     return await giftItem(request.user.id, targetRecipientId, request.params.itemId, message, quantity, {
       ledger: fastify.ledger,
       shop: fastify.shop,
@@ -317,6 +330,7 @@ export default async function shopRoutes(fastify) {
     const targetUserId = isAllScope ? (userId || null) : request.user.id;
     return await getShopOrders({
       userId: targetUserId,
+      viewerUserId: request.user.id,
       status,
       paymentChannel,
       keyword,
@@ -377,6 +391,12 @@ export default async function shopRoutes(fastify) {
         .limit(1);
       if (!receiver) return reply.code(404).send({ error: '接收用户不存在' });
     }
+
+    await cleanupStalePendingShopOrders({
+      recipientUserId: targetRecipientId || request.user.id,
+      itemId,
+      payment: fastify.payment,
+    });
 
     return await createShopExternalPaymentOrder(fastify, {
       userId: request.user.id,
@@ -460,7 +480,7 @@ export default async function shopRoutes(fastify) {
     },
   }, async (request) => {
     const { userId, durationDays, reason = '' } = request.body;
-    return await adminGrantShopItem({
+    const res = await adminGrantShopItem({
       operatorUserId: request.user.id,
       userId,
       itemId: request.params.itemId,
@@ -468,6 +488,22 @@ export default async function shopRoutes(fastify) {
       reason,
       shop: fastify.shop,
     });
+    fastify.oplog
+      ?.add({
+        action: OPLOG_ACTIONS.SHOP_GRANT,
+        targetType: OPLOG_TARGET_TYPES.USER,
+        targetId: userId,
+        moderatorId: request.user.id,
+        reason: reason || '管理员手动发放商城物品',
+        metadata: {
+          itemId: request.params.itemId,
+          durationDays: durationDays ?? null,
+          orderNo: res?.order?.orderNo || null,
+        },
+        ip: request.ip,
+      })
+      .catch(() => {});
+    return res;
   });
 
   fastify.post('/orders/:orderNo/ship', {
@@ -488,12 +524,26 @@ export default async function shopRoutes(fastify) {
     },
   }, async (request) => {
     const { carrier = '', trackingNo = '', remark = '' } = request.body || {};
-    return await shipOrder(request.params.orderNo, {
+    const res = await shipOrder(request.params.orderNo, {
       carrier,
       trackingNo,
       remark,
       operatorUserId: request.user.id,
     });
+    if (res?.order?.buyerUserId || res?.order?.recipientUserId) {
+      fastify.oplog
+        ?.add({
+          action: OPLOG_ACTIONS.SHOP_SHIP,
+          targetType: OPLOG_TARGET_TYPES.USER,
+          targetId: res.order.recipientUserId || res.order.buyerUserId,
+          moderatorId: request.user.id,
+          reason: remark || '管理员发货',
+          metadata: { orderNo: request.params.orderNo, carrier, trackingNo },
+          ip: request.ip,
+        })
+        .catch(() => {});
+    }
+    return res;
   });
 
   fastify.post('/orders/:orderNo/refund', {
@@ -521,15 +571,71 @@ export default async function shopRoutes(fastify) {
       operatorUserId: request.user.id,
       request,
     });
-    if (externalResult) {
-      return externalResult;
+    const res =
+      externalResult ||
+      (await fastify.shop.refundOrder(request.params.orderNo, {
+        reason,
+        restock,
+        force,
+        forbidExternalPayment: true,
+      }));
+    if (!res?.alreadyRefunded) {
+      const uid = res?.order?.buyerUserId || res?.order?.recipientUserId || 0;
+      fastify.oplog
+        ?.add({
+          action: OPLOG_ACTIONS.SHOP_REFUND,
+          targetType: OPLOG_TARGET_TYPES.USER,
+          targetId: uid,
+          moderatorId: request.user.id,
+          reason,
+          metadata: {
+            orderNo: request.params.orderNo,
+            restock: Boolean(restock),
+            asyncPending: Boolean(res?.asyncPending),
+          },
+          ip: request.ip,
+        })
+        .catch(() => {});
     }
-    return await fastify.shop.refundOrder(request.params.orderNo, {
+    return res;
+  });
+
+  fastify.post('/orders/:orderNo/revoke', {
+    preHandler: [fastify.requirePermission('dashboard.extensions')],
+    schema: {
+      tags: ['shop', 'admin'],
+      description: '管理员单笔撤回商城手动发放（admin_grant）记录并重算用户权益',
+      security: [{ bearerAuth: [] }],
+      params: ORDER_NO_PARAMS,
+      body: {
+        type: 'object',
+        properties: {
+          reason: { type: 'string', maxLength: 200 },
+        },
+      },
+    },
+  }, async (request) => {
+    const { reason = '管理员撤回手动发放' } = request.body || {};
+    const res = await adminRevokeShopGrant(request.params.orderNo, {
+      operatorUserId: request.user.id,
       reason,
-      restock,
-      force,
-      forbidExternalPayment: true,
+      shop: fastify.shop,
     });
+    if (!res?.alreadyRevoked) {
+      const uid = res?.order?.recipientUserId || res?.order?.buyerUserId || 0;
+      fastify.oplog
+        ?.add({
+          action: OPLOG_ACTIONS.SHOP_REVOKE,
+          targetType: OPLOG_TARGET_TYPES.USER,
+          targetId: uid,
+          moderatorId: request.user.id,
+          reason,
+          metadata: { orderNo: request.params.orderNo },
+          ip: request.ip,
+        })
+        .catch(() => {});
+    }
+    return res;
   });
 
   // ============ 卡密池管理（管理员） ============

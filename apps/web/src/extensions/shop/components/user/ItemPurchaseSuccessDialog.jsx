@@ -7,6 +7,7 @@ import { motion } from 'framer-motion';
 import confetti from 'canvas-confetti';
 import { useEffect } from 'react';
 import { ArrowRight, ShoppingBag, Sparkles, Loader2 } from 'lucide-react';
+import CopyButton from '@/components/common/CopyButton';
 import UserAvatar from '@/components/user/UserAvatar';
 import { useAuth } from '@/contexts/AuthContext';
 import { ITEM_TYPES, FULFILLMENT_MODES } from '@/extensions/shop/utils/itemTypes';
@@ -26,6 +27,7 @@ export function ItemPurchaseSuccessDialog({
   open, 
   onOpenChange, 
   item,
+  codes = [],
   onView,
   onStay,
   onEquipNow,
@@ -76,6 +78,10 @@ export function ItemPurchaseSuccessDialog({
   const isAsyncManual = item.fulfillmentMode === FULFILLMENT_MODES.ASYNC_MANUAL;
   const isCodeDelivery = item.fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY;
   const isAvatarFrame = item.type === ITEM_TYPES.AVATAR_FRAME;
+  const deliveredCodes = Array.isArray(codes) ? codes : [];
+  const allCodesText = deliveredCodes
+    .map((c) => (c.secret ? `${c.code} / ${c.secret}` : c.code))
+    .join('\n');
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -139,10 +145,45 @@ export function ItemPurchaseSuccessDialog({
               {isAsyncManual
                 ? '订单已提交，请等待管理员发货或人工履约，可在订单记录中查看进度。'
                 : isCodeDelivery
-                  ? '凭证已发放到您的订单中，点击下方按钮前往订单列表查看并复制卡密。'
+                  ? deliveredCodes.length > 0
+                    ? '凭证已即时发放，请及时复制保存（也可随时在购买记录中查看）。'
+                    : '凭证已发放到您的订单中，点击下方按钮前往订单列表查看并复制卡密。'
                   : '恭喜，你已成功购买此商品。'}
             </p>
           </motion.div>
+
+          {isCodeDelivery && deliveredCodes.length > 0 && (
+            <div className="mt-4 z-10 w-full max-w-xs rounded-lg bg-black/25 border border-white/20 p-3 space-y-2 text-left">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-emerald-100">
+                  已发放卡密（{deliveredCodes.length} 条）
+                </span>
+                <CopyButton
+                  value={allCodesText}
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px] text-white hover:bg-white/15 hover:text-white"
+                >
+                  {({ copied }) => (copied ? '已复制' : '一键复制')}
+                </CopyButton>
+              </div>
+              <div className="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+                {deliveredCodes.map((entry, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded bg-black/20 px-2 py-1.5 font-mono text-xs text-white break-all"
+                  >
+                    <div>{entry.code}</div>
+                    {entry.secret && (
+                      <div className="text-[11px] text-emerald-100/80 mt-0.5">
+                        附加：{entry.secret}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* 操作按钮 */}
           <motion.div

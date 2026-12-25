@@ -118,7 +118,12 @@ export function ShopOrderDetailDialog({ order, onClose, isAdmin = false, current
   const snapshot = parseJsonObject(order?.itemSnapshot);
   const snapshotMeta = parseJsonObject(snapshot.metadata);
   const orderMeta = parseJsonObject(order?.metadata);
-  const codes = Array.isArray(order?.codes) ? order.codes : [];
+  const codes =
+    order?.status === ORDER_STATUSES.REFUNDED
+      ? []
+      : Array.isArray(order?.codes)
+        ? order.codes
+        : [];
   const usageGuide = getUsageGuideFromSnapshot(snapshot);
   const statusMeta = order
     ? (ORDER_STATUS_META[order.status] || { label: order.status, variant: 'outline' })
@@ -393,6 +398,11 @@ export function ShopOrderDetailDialog({ order, onClose, isAdmin = false, current
                 )}
               </div>
               <OrderCodesSection codes={codes} usageGuide={usageGuide} compact />
+            </div>
+          )}
+          {codes.length === 0 && order?.codesHiddenForSender && (
+            <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground">
+              卡密已发放至收礼人账号，为保障卡密安全，送礼人侧已隐藏明文凭证。
             </div>
           )}
 

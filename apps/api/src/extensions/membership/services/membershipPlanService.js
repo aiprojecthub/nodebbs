@@ -64,14 +64,28 @@ export async function listPlans({ includeInactive = false, fastify = null } = {}
             .orderBy(asc(membershipSkus.displayOrder), asc(membershipSkus.id))
         : [];
 
-    const currencyMap = await loadLedgerCurrencyMetaMap(
-      fastify?.ledger,
-      skuRows.map((s) => s.currencyCode)
-    );
+    const [currencyMap, publicProviders] = await Promise.all([
+      loadLedgerCurrencyMetaMap(
+        fastify?.ledger,
+        skuRows.map((s) => s.currencyCode)
+      ),
+      !includeInactive && fastify?.payment?.providerService?.listPublicProviders
+        ? fastify.payment.providerService.listPublicProviders().catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const hasOnlinePayment = Array.isArray(publicProviders) && publicProviders.length > 0;
 
     const skusByPlan = new Map();
     for (const sku of skuRows) {
       const curr = currencyMap.get(sku.currencyCode);
+      // 公开售卖视角下过滤掉“既无可用站内币种、也无已启用在线支付渠道”的假可购 SKU
+      if (!includeInactive) {
+        const ledgerPayable = Boolean(sku.allowLedgerPay && Number(sku.price || 0) > 0 && curr?.isActive);
+        const fiatPayable = Boolean(Number(sku.fiatPriceFen || 0) > 0 && hasOnlinePayment);
+        if (!ledgerPayable && !fiatPayable) {
+          continue;
+        }
+      }
       const enrichedSku = {
         ...sku,
         currencyName: curr?.name || sku.currencyCode,
@@ -138,6 +152,20 @@ async function assertValidMembershipRole(trx, roleId, excludePlanId = null) {
       'DUPLICATE_PLAN_ROLE'
     );
   }
+
+  // 防止绑定已有普通人工授权记录的自定义角色（避免会员到期/撤销时误删用户原有角色）
+  const [{ total: existingAssignments }] = await trx
+    .select({ total: count() })
+    .from(userRoles)
+    .where(eq(userRoles.roleId, roleId));
+
+  if (Number(existingAssignments || 0) > 0) {
+    throw memberErr(
+      '该角色已被手动分配给站内用户，不可直接绑定为会员专属托管角色（避免会员到期后误删原有角色），请新建空角色或使用自动创建专属角色',
+      409,
+      'ROLE_ALREADY_ASSIGNED'
+    );
+  }
 }
 
 async function assertUniqueTierLevel(trx, tierLevel, excludePlanId = null) {
@@ -190,7 +218,10 @@ export async function createPlan(fastify, data) {
       await assertValidMembershipRole(tx, roleId);
     }
 
-    if (data.autoCreateRole && !roleId) {
+    const willBeActive = data.isActive !== false;
+    const shouldAutoCreateRole = Boolean(data.autoCreateRole) || (willBeActive && !roleId);
+
+    if (shouldAutoCreateRole && !roleId) {
       const roleSlug = `member_${slug}`.slice(0, 50);
       const [existingRole] = await tx
         .select({ id: roles.id })
@@ -291,11 +322,34 @@ export async function updatePlan(fastify, planId, data) {
     if (data.isActive !== undefined) patch.isActive = Boolean(data.isActive);
     if (data.displayOrder !== undefined) patch.displayOrder = Number(data.displayOrder) || 0;
 
+    const nextIsActive = patch.isActive !== undefined ? patch.isActive : existing.isActive;
+    const nextRoleId = patch.roleId !== undefined ? patch.roleId : existing.roleId;
+    if (nextIsActive && !nextRoleId) {
+      throw memberErr(
+        '上架状态的会员等级必须绑定专属 RBAC 角色（用于承载会员权益与社区公开标识）',
+        400,
+        'ACTIVE_PLAN_REQUIRES_ROLE'
+      );
+    }
+
     const [saved] = await tx
       .update(membershipPlans)
       .set(patch)
       .where(eq(membershipPlans.id, planId))
       .returning();
+
+    // 编辑会员等级的名称、主题色或权重时，同步更新所绑定专属 RBAC 角色的展示属性与优先级
+    let roleMetadataUpdated = false;
+    if (saved.roleId && (patch.name !== undefined || patch.color !== undefined || patch.tierLevel !== undefined)) {
+      const rolePatch = {};
+      if (patch.name !== undefined) rolePatch.name = saved.name;
+      if (patch.color !== undefined) rolePatch.color = saved.color;
+      if (patch.tierLevel !== undefined) rolePatch.priority = Math.min(90, 20 + saved.tierLevel);
+      if (Object.keys(rolePatch).length > 0) {
+        await tx.update(roles).set(rolePatch).where(eq(roles.id, saved.roleId));
+        roleMetadataUpdated = true;
+      }
+    }
 
     const roleChanged = patch.roleId !== undefined && patch.roleId !== existing.roleId;
     let syncedUserIds = [];
@@ -347,15 +401,63 @@ export async function updatePlan(fastify, planId, data) {
       }
     }
 
-    return { updated: saved, affectedUserIds: syncedUserIds };
+    return { updated: saved, affectedUserIds: syncedUserIds, roleMetadataUpdated };
   });
 
   if (affectedUserIds.length > 0) {
     clearUserPermissionCaches(fastify, affectedUserIds);
   }
+  if (updated?.roleId && fastify?.permission?.invalidateRolesDisplayCache) {
+    fastify.permission.invalidateRolesDisplayCache().catch(() => {});
+  }
   await invalidatePublicPlansCache(fastify);
 
   return updated;
+}
+
+export async function listAssignableRoles() {
+  const [roleRows, boundPlanRows, assignmentRows] = await Promise.all([
+    db
+      .select({
+        id: roles.id,
+        slug: roles.slug,
+        name: roles.name,
+        color: roles.color,
+        isSystem: roles.isSystem,
+        isDefault: roles.isDefault,
+        isDisplayed: roles.isDisplayed,
+        priority: roles.priority,
+      })
+      .from(roles)
+      .orderBy(asc(roles.id)),
+    db
+      .select({ id: membershipPlans.id, name: membershipPlans.name, roleId: membershipPlans.roleId })
+      .from(membershipPlans),
+    db
+      .select({ roleId: userRoles.roleId, total: count() })
+      .from(userRoles)
+      .groupBy(userRoles.roleId),
+  ]);
+
+  const planByRoleId = new Map();
+  for (const p of boundPlanRows) {
+    if (p.roleId) planByRoleId.set(p.roleId, { id: p.id, name: p.name });
+  }
+  const assignCountByRoleId = new Map(
+    assignmentRows.map((a) => [a.roleId, Number(a.total || 0)])
+  );
+
+  return roleRows
+    .filter((r) => !r.isSystem && !r.isDefault)
+    .map((r) => {
+      const boundPlan = planByRoleId.get(r.id) || null;
+      return {
+        ...r,
+        boundPlanId: boundPlan?.id || null,
+        boundPlanName: boundPlan?.name || null,
+        assignedCount: assignCountByRoleId.get(r.id) || 0,
+      };
+    });
 }
 
 export async function deletePlan(planId, fastify = null) {

@@ -19,6 +19,11 @@ export const paymentApi = {
     return apiClient.get(`/payment/orders/${encodeURIComponent(orderNo)}/status`);
   },
 
+  // 用户：获取待支付订单的收银台载荷（继续支付）
+  async getCheckoutPayload(orderNo) {
+    return apiClient.get(`/payment/orders/${encodeURIComponent(orderNo)}/checkout`);
+  },
+
   // 用户：取消待支付订单
   async cancelOrder(orderNo) {
     return apiClient.post(`/payment/orders/${encodeURIComponent(orderNo)}/cancel`);
@@ -43,6 +48,9 @@ export const paymentApi = {
     },
     async refundOrder(orderNo, data) {
       return apiClient.post(`/payment/admin/orders/${encodeURIComponent(orderNo)}/refund`, data);
+    },
+    async syncRefund(refundNo) {
+      return apiClient.post(`/payment/admin/refunds/${encodeURIComponent(refundNo)}/sync`);
     },
   },
 };

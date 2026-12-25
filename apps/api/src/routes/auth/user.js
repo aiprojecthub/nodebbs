@@ -62,6 +62,7 @@ export default async function userRoute(fastify, options) {
                     id: { type: 'number' },
                     isDisplayed: { type: 'boolean' },
                     earnedAt: { type: ['string', 'null'] },
+                    expiresAt: { type: ['string', 'null'] },
                     badge: {
                       type: 'object',
                       properties: {

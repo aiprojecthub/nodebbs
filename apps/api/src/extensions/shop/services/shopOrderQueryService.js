@@ -9,7 +9,7 @@ import { parseMetadata } from './shopHelpers.js';
 /**
  * 批量补齐商城订单关联用户信息、币种元数据与快照派生字段
  */
-async function enrichShopOrderRows(rows, ledger = null) {
+async function enrichShopOrderRows(rows, ledger = null, { isAdmin = false, viewerUserId = null } = {}) {
   const userIds = [
     ...new Set(rows.flatMap((r) => [r.buyerUserId, r.recipientUserId]).filter((id) => id != null)),
   ];
@@ -46,13 +46,31 @@ async function enrichShopOrderRows(rows, ledger = null) {
       ? { name: '人民币', symbol: '¥', precision: 2 }
       : currencyMap.get(effectiveSettledCurrency) || curr;
 
+    const isRefunded = row.status === 'refunded';
+    const isGiftOrder = Boolean(
+      row.buyerUserId && row.recipientUserId && row.buyerUserId !== row.recipientUserId
+    );
+    const rawCodes = Array.isArray(row.fulfillmentReceipt?.codes) ? row.fulfillmentReceipt.codes : [];
+    const isGiftSenderViewing = Boolean(
+      !isAdmin && isGiftOrder && viewerUserId && Number(viewerUserId) === Number(row.buyerUserId)
+    );
+    const canViewCodes = !isRefunded && !isGiftSenderViewing;
+    const safeReceipt =
+      row.fulfillmentReceipt && typeof row.fulfillmentReceipt === 'object' && !canViewCodes
+        ? { ...row.fulfillmentReceipt, codes: [] }
+        : row.fulfillmentReceipt;
+
     return {
       ...row,
+      fulfillmentReceipt: safeReceipt,
       itemName: snapshot.name || `商品 #${row.itemId}`,
       itemType,
       itemImageUrl: snapshot.imageUrl || null,
       fulfillmentMode,
-      codes: Array.isArray(row.fulfillmentReceipt?.codes) ? row.fulfillmentReceipt.codes : [],
+      codes: canViewCodes ? rawCodes : [],
+      codesHiddenForSender: Boolean(
+        !isRefunded && isGiftSenderViewing && fulfillmentMode === 'code_delivery'
+      ),
       settledCurrency: effectiveSettledCurrency,
       settledUnitAmount: row.settledUnitAmount ?? row.unitPrice,
       settledTotalAmount: row.settledTotalAmount ?? row.totalAmount,
@@ -75,6 +93,7 @@ async function enrichShopOrderRows(rows, ledger = null) {
  */
 export async function getShopOrders({
   userId = null,
+  viewerUserId = null,
   status = null,
   paymentChannel = null,
   keyword = null,
@@ -105,7 +124,8 @@ export async function getShopOrders({
     conditions.push(
       or(
         ilike(shopOrders.orderNo, pattern),
-        ilike(shopOrders.paymentOrderNo, pattern)
+        ilike(shopOrders.paymentOrderNo, pattern),
+        ilike(shopOrders.itemSnapshot, pattern)
       )
     );
   }
@@ -122,6 +142,9 @@ export async function getShopOrders({
     db.select({ count: count() }).from(shopOrders).where(whereClause),
   ]);
 
-  const items = await enrichShopOrderRows(rows, ledger);
+  const items = await enrichShopOrderRows(rows, ledger, {
+    isAdmin,
+    viewerUserId: viewerUserId ?? userId,
+  });
   return { items, total: Number(total || 0), page, limit };
 }

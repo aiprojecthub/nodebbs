@@ -55,6 +55,41 @@ async function loadPurchasableSkuAndPlan(tx, skuId) {
   return row;
 }
 
+const PENDING_STALE_FALLBACK_MINUTES = 15;
+
+/**
+ * 下单前惰性清理用户已超时的 pending 会员单（避免 15 分钟二维码过期后被 2 小时定时清理锁死）
+ */
+async function cleanupStalePendingMembershipOrdersForUser(fastify, userId) {
+  const pendingRows = await db
+    .select({
+      orderNo: membershipOrders.orderNo,
+      paymentOrderNo: membershipOrders.paymentOrderNo,
+      createdAt: membershipOrders.createdAt,
+    })
+    .from(membershipOrders)
+    .where(and(eq(membershipOrders.userId, userId), eq(membershipOrders.status, 'pending')))
+    .limit(5);
+
+  if (pendingRows.length === 0) return;
+
+  const fallbackCutoff = Date.now() - PENDING_STALE_FALLBACK_MINUTES * 60 * 1000;
+  for (const row of pendingRows) {
+    try {
+      if (row.paymentOrderNo && fastify?.payment?.expirePendingOrderIfStale) {
+        const res = await fastify.payment.expirePendingOrderIfStale(row.paymentOrderNo);
+        if (res.expired) {
+          await cancelMembershipOrder(row.orderNo, { reason: '待支付订单已超时自动关闭' });
+        }
+      } else if (new Date(row.createdAt).getTime() <= fallbackCutoff) {
+        await cancelMembershipOrder(row.orderNo, { reason: '待支付订单已超时自动关闭' });
+      }
+    } catch {
+      // 忽略单笔惰性检查异常，由后续事务校验兜底
+    }
+  }
+}
+
 async function assertNoPendingExternalOrder(tx, userId) {
   const [pending] = await tx
     .select({ orderNo: membershipOrders.orderNo })
@@ -94,6 +129,9 @@ export async function buyMembershipWithLedger(fastify, { userId, skuId, idempote
 
   const scopedKey = scopeMembershipIdempotencyKey(userId, idempotencyKey);
   const afterCommit = [];
+
+  // 先惰性清理已超过 15 分钟有效期的 pending 外部单，防止站内积分购买被长期阻塞
+  await cleanupStalePendingMembershipOrdersForUser(fastify, userId);
 
   let txResult;
   try {
@@ -224,6 +262,9 @@ export async function createPendingMembershipOrder(
   { userId, skuId, paymentOrderNo = null, idempotencyKey = null }
 ) {
   const scopedKey = scopeMembershipIdempotencyKey(userId, idempotencyKey);
+
+  // 先惰性清理已超过 15 分钟有效期的 pending 外部单，避免用户重下单被 2 小时定时清理卡住
+  await cleanupStalePendingMembershipOrdersForUser(fastify, userId);
 
   try {
     return await db.transaction(async (tx) => {
@@ -541,6 +582,7 @@ export async function refundMembershipOrder(
     }
 
     // 基于该等级剩余有效订单精确重算会员状态与 RBAC 角色
+    let refundedPlanName = order.planSnapshot?.planName || '会员计划';
     if (order.userId && order.status === 'fulfilled') {
       const [plan] = await tx
         .select()
@@ -548,6 +590,7 @@ export async function refundMembershipOrder(
         .where(eq(membershipPlans.id, order.planId))
         .limit(1);
       if (plan) {
+        refundedPlanName = plan.name;
         await recomputeUserPlanFromOrders(tx, fastify, {
           userId: order.userId,
           plan,
@@ -556,6 +599,28 @@ export async function refundMembershipOrder(
           onAfterCommit: registerHook,
         });
       }
+    }
+
+    if (order.userId) {
+      const targetUserId = order.userId;
+      const orderNoForNotice = order.orderNo;
+      const reasonText = normalizeReason(reason, null);
+      registerHook(() => {
+        notificationService
+          .send({
+            userId: targetUserId,
+            type: 'membership_revoked',
+            actionUrl: '/profile/membership?tab=orders',
+            message: `您的会员订单（${orderNoForNotice}，「${refundedPlanName}」）已完成退款并回收相应权益${reasonText ? `（原因：${reasonText}）` : ''}`,
+            metadata: {
+              orderNo: orderNoForNotice,
+              planName: refundedPlanName,
+              reason: reasonText,
+              kind: 'refund',
+            },
+          })
+          .catch(() => {});
+      });
     }
 
     return { order: updatedOrder, alreadyRefunded: false };

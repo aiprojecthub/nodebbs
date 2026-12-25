@@ -105,6 +105,38 @@ export default async function paymentUserRoutes(fastify) {
     }
   );
 
+  // 3.5 获取待支付订单的收银台载荷（支持用户关闭收银台后「继续支付」）
+  fastify.get(
+    '/orders/:orderNo/checkout',
+    {
+      preHandler: [fastify.authenticate],
+      schema: {
+        tags: ['payment'],
+        description: '获取待支付订单的收银台支付载荷（用于继续支付）',
+        params: {
+          type: 'object',
+          required: ['orderNo'],
+          properties: { orderNo: { type: 'string' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const canManage = await fastify.permission.can(request, 'dashboard.extensions');
+        return await fastify.payment.getCheckoutPayload(request.params.orderNo, {
+          userId: request.user.id,
+          isAdmin: canManage,
+        });
+      } catch (error) {
+        if (error.statusCode) {
+          return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        }
+        fastify.log.error(error, '[支付] 获取收银台载荷失败');
+        return reply.code(500).send({ error: '获取支付信息失败' });
+      }
+    }
+  );
+
   // 4. 用户取消待支付订单
   fastify.post(
     '/orders/:orderNo/cancel',

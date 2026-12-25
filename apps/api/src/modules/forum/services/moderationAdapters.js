@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import db from '#core/db/index.js';
 import { generateSlug } from '#core/utils/slug.js';
 import { truncateText } from '#core/utils/normalization.js';
@@ -9,7 +9,7 @@ import {
   MODERATION_MODES,
   normalizeSnapshot,
 } from '#core/services/moderation/constants.js';
-import { topics, posts } from '#modules/forum/db/schema.js';
+import { topics, posts, categories, tags, topicTags } from '#modules/forum/db/schema.js';
 import { getPostHref } from '../utils/postHelpers.js';
 import { bindPollsToTopic } from './pollService.js';
 import { bindLotteriesToTopic } from './lotteryService.js';
@@ -25,6 +25,7 @@ import {
 import {
   batchGetPostLiveStatus,
   batchGetTopicLiveStatus,
+  syncTopicModerationScope,
 } from './forumMutationHelpers.js';
 
 /**
@@ -142,8 +143,78 @@ export function createTopicAdapter(fastify) {
           topicPatch.title = payload.title;
           topicPatch.slug = generateSlug(payload.title, { suffix: topic.id, maxLength: 100 });
         }
+        if (payload.categoryId !== undefined && Number(payload.categoryId) !== topic.categoryId) {
+          const [nextCategory] = await tx
+            .select({ id: categories.id })
+            .from(categories)
+            .where(eq(categories.id, Number(payload.categoryId)))
+            .limit(1);
+          if (nextCategory) {
+            topicPatch.categoryId = nextCategory.id;
+          }
+        }
         if (Object.keys(topicPatch).length > 0) {
           await tx.update(topics).set(topicPatch).where(eq(topics.id, topic.id));
+        }
+
+        // 应用暂存的标签变更（原话题已过审，严格维护 tags.topicCount）
+        if (Array.isArray(payload.tags)) {
+          const currentTags = await tx
+            .select({ tagId: topicTags.tagId })
+            .from(topicTags)
+            .where(eq(topicTags.topicId, topic.id));
+          const currentTagIds = currentTags.map((t) => t.tagId);
+          if (currentTagIds.length > 0) {
+            await tx.delete(topicTags).where(eq(topicTags.topicId, topic.id));
+            for (const tagId of currentTagIds) {
+              await tx
+                .update(tags)
+                .set({ topicCount: sql`GREATEST(${tags.topicCount} - 1, 0)` })
+                .where(eq(tags.id, tagId));
+            }
+          }
+
+          const uniqueTagNames = [
+            ...new Set(payload.tags.map((t) => String(t).trim()).filter(Boolean)),
+          ];
+          const canCreateTags = Boolean(payload.canCreateTags);
+          const boundTagIds = new Set();
+          for (const tagName of uniqueTagNames) {
+            const tagSlug = generateSlug(tagName, { maxLength: 50 });
+            let [tag] = await tx
+              .select()
+              .from(tags)
+              .where(or(eq(tags.slug, tagSlug), eq(tags.name, tagName)))
+              .limit(1);
+
+            if (!tag) {
+              if (!canCreateTags) continue;
+              [tag] = await tx
+                .insert(tags)
+                .values({
+                  name: tagName,
+                  slug: tagSlug,
+                  topicCount: 1,
+                })
+                .returning();
+            } else if (!boundTagIds.has(tag.id)) {
+              await tx
+                .update(tags)
+                .set({
+                  ...(tag.slug !== tagSlug ? { slug: tagSlug } : {}),
+                  topicCount: sql`${tags.topicCount} + 1`,
+                })
+                .where(eq(tags.id, tag.id));
+            }
+
+            if (!boundTagIds.has(tag.id)) {
+              boundTagIds.add(tag.id);
+              await tx
+                .insert(topicTags)
+                .values({ topicId: topic.id, tagId: tag.id })
+                .onConflictDoNothing();
+            }
+          }
         }
 
         if (firstPost && payload.content !== undefined) {
@@ -194,6 +265,18 @@ export function createTopicAdapter(fastify) {
     },
 
     async onApproved(item) {
+      // stage 编辑若变更了分类，事务提交后同步该话题下属待审回复的 scopeKey
+      if (item?.mode === MODERATION_ITEM_MODES.STAGE) {
+        const nextCategoryId = item?.payload?.categoryId;
+        if (nextCategoryId) {
+          await syncTopicModerationScope(fastify, {
+            topicId: item.targetId,
+            categoryId: Number(nextCategoryId),
+            includeTopic: false,
+          });
+        }
+        return;
+      }
       // 仅首次发布的 gate 话题触发 TOPIC_CREATED 与 @mention 补发
       if (item?.mode !== MODERATION_ITEM_MODES.GATE) return;
       await publishApprovedTopicEffects(fastify, item.targetId);

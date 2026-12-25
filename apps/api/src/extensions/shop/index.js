@@ -1,4 +1,8 @@
 import fp from 'fastify-plugin';
+import { eq, isNotNull, and, or } from 'drizzle-orm';
+import db from '../../db/index.js';
+import { registerUserAnonymizeHook } from '../../services/user/index.js';
+import { shopOrders } from './schema.js';
 import shopRoutes from './routes/index.js';
 import registerShopEnricher from './enricher.js';
 import {
@@ -103,7 +107,48 @@ async function shopPlugin(fastify) {
         };
       },
     });
+
+    fastify.notification.registerType('shop_order_refunded', {
+      category: 'system',
+      icon: 'package',
+      tone: 'muted',
+      actorMode: 'system',
+      format(item) {
+        return {
+          text: item.message || '您的商城订单已完成退款并回收相应权益',
+          actionUrl: item.actionUrl || '/profile/items?tab=orders',
+          actionLabel: '查看订单',
+        };
+      },
+    });
+
+    fastify.notification.registerType('shop_grant_revoked', {
+      category: 'system',
+      icon: 'package',
+      tone: 'danger',
+      actorMode: 'system',
+      format(item) {
+        return {
+          text: item.message || '系统发放的物品已被管理员撤回',
+          actionUrl: item.actionUrl || '/profile/items?tab=orders',
+          actionLabel: '查看记录',
+        };
+      },
+    });
   }
+
+  // 用户注销匿名化钩子：脱敏清理实物/人工订单中的收货姓名、手机号、地址等 PII
+  registerUserAnonymizeHook('shop-user-pii', async (tx, userId) => {
+    await tx
+      .update(shopOrders)
+      .set({ buyerFormData: null })
+      .where(
+        and(
+          isNotNull(shopOrders.buyerFormData),
+          or(eq(shopOrders.buyerUserId, userId), eq(shopOrders.recipientUserId, userId))
+        )
+      );
+  });
 
   // 注册孤儿待支付订单 45 分钟超时释放库存任务
   if (fastify.cleanup?.registerTask) {

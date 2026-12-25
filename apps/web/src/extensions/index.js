@@ -111,6 +111,7 @@ const ALL_WEB_EXTENSIONS = new Map(
           'payment_recharge',
           'payment_recharge_bonus',
           'payment_recharge_refund',
+          'payment_recharge_bonus_refund',
         ],
       },
     }),

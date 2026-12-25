@@ -67,7 +67,12 @@ export default async function AboutPage() {
 
   if (customPage) {
     return (
-      <div className="container mx-auto px-4 py-6">
+      <div className="container mx-auto px-4 py-6 space-y-4">
+        {!customPage.isPublished && (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+            当前正在预览「关于」页草稿（仅管理员可见）；普通访客当前访问 `/about` 将看到系统默认关于页。
+          </div>
+        )}
         <PublicPageRenderer type={customPage.type} content={customPage.content} />
       </div>
     );

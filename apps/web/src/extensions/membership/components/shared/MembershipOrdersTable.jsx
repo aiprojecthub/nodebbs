@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { RotateCcw, XCircle, Ban } from 'lucide-react';
+import { RotateCcw, XCircle, Ban, QrCode, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/common/DataTable';
 import {
@@ -80,6 +80,7 @@ export function MembershipOrdersTable({
   initialPaymentChannel = 'all',
   refreshKey = 0,
   onOrderChanged,
+  onResumePending,
 }) {
   const router = useRouter();
   const paymentEnabled = isExtensionEnabled('payment');
@@ -153,11 +154,24 @@ export function MembershipOrdersTable({
   }, [page, statusFilter, paymentChannelFilter, keyword, refreshKey, fetchOrders]);
 
   const handleCancelPending = async (row) => {
-    if (!row.paymentOrderNo || !paymentService?.api?.cancelOrder) return;
     setCancellingOrderNo(row.orderNo);
     try {
-      await paymentService.api.cancelOrder(row.paymentOrderNo);
-      toast.success('已取消待支付订单');
+      if (isAdmin) {
+        const res = await membershipApi.admin.cancelOrder(row.orderNo);
+        if (res?.paymentStatus === 'paid') {
+          toast.success('检测到该订单已支付成功，已自动同步完成履约');
+        } else {
+          toast.success('已关闭待支付订单');
+        }
+      } else {
+        if (!row.paymentOrderNo || !paymentService?.api?.cancelOrder) return;
+        const res = await paymentService.api.cancelOrder(row.paymentOrderNo);
+        if (res?.order?.status === 'paid') {
+          toast.success('检测到该订单已支付成功，会员权益已生效！');
+        } else {
+          toast.success('已取消待支付订单');
+        }
+      }
       await fetchOrders(page, statusFilter, paymentChannelFilter, keyword);
       onOrderChanged?.();
     } catch (error) {
@@ -340,9 +354,18 @@ export function MembershipOrdersTable({
     {
       key: 'status',
       label: '状态',
-      render: (val) => {
+      render: (val, row) => {
         const meta = ORDER_STATUS_META[val] || { label: val, variant: 'outline' };
-        return <Badge variant={meta.variant}>{meta.label}</Badge>;
+        return (
+          <div className="flex flex-col items-start gap-1">
+            <Badge variant={meta.variant}>{meta.label}</Badge>
+            {isAdmin && row.metadata?.alreadyLifetimeAtFulfill && val === 'fulfilled' && (
+              <Badge variant="destructive" className="text-[10px] px-1.5 py-0">
+                到账时已是终身·需核退
+              </Badge>
+            )}
+          </div>
+        );
       },
     },
     {
@@ -356,21 +379,51 @@ export function MembershipOrdersTable({
       align: 'right',
       render: (_, row) => {
         if (!isAdmin) {
-          if (row.status === 'pending' && row.paymentOrderNo && paymentService?.api?.cancelOrder) {
+          if (row.status === 'pending' && row.paymentOrderNo) {
             return (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-xs gap-1"
-                disabled={cancellingOrderNo === row.orderNo}
-                onClick={() => handleCancelPending(row)}
-              >
-                <XCircle className="h-3.5 w-3.5" />
-                取消
-              </Button>
+              <div className="flex items-center justify-end gap-1.5">
+                {onResumePending && (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    className="h-7 px-2 text-xs gap-1"
+                    onClick={() => onResumePending(row)}
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    继续支付
+                  </Button>
+                )}
+                {paymentService?.api?.cancelOrder && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2 text-xs gap-1"
+                    disabled={cancellingOrderNo === row.orderNo}
+                    onClick={() => handleCancelPending(row)}
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    取消
+                  </Button>
+                )}
+              </div>
             );
           }
           return null;
+        }
+
+        if (row.status === 'pending') {
+          return (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs gap-1"
+              disabled={cancellingOrderNo === row.orderNo}
+              onClick={() => handleCancelPending(row)}
+            >
+              <XCircle className="h-3.5 w-3.5" />
+              关闭订单
+            </Button>
+          );
         }
 
         const canRefund =
@@ -446,7 +499,7 @@ export function MembershipOrdersTable({
           setKeyword('');
           setPage(1);
         }}
-        searchPlaceholder="搜索会员单号 / 支付单号"
+        searchPlaceholder="搜索会员单号 / 支付单号 / 用户名"
         onRefresh={() => fetchOrders(page, statusFilter, paymentChannelFilter, keyword)}
       />
 
@@ -481,6 +534,18 @@ export function MembershipOrdersTable({
             onSubmit={handleConfirmRefund}
           >
             <div className="space-y-4 py-2">
+              {refundTarget?.planSnapshot?.durationDays &&
+                refundTarget?.fulfilledAt &&
+                new Date(refundTarget.fulfilledAt).getTime() +
+                  Number(refundTarget.planSnapshot.durationDays) * 86400 * 1000 <
+                  Date.now() && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      注意：该笔订单对应的 {refundTarget.planSnapshot.durationDays} 天周期已早于当前时间（可能已自然到期消耗完毕），请核实后确认是否仍执行全额退款。
+                    </span>
+                  </div>
+                )}
               {isExternalRefund && (
                 <ExternalRefundNotice
                   paymentOrderNo={refundTarget?.paymentOrderNo}

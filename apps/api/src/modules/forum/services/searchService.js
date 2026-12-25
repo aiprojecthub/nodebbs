@@ -9,7 +9,8 @@
  */
 import db from '#core/db/index.js';
 import { topics, posts, categories, tags, topicTags } from '#modules/forum/db/schema.js';
-import { users, blockedUsers } from '#core/db/schema.js';
+import { users } from '#core/db/schema.js';
+import { getMutuallyBlockedUserIds } from '#core/services/userBlockRegistry.js';
 import { eq, sql, desc, and, or, ilike, not, inArray } from 'drizzle-orm';
 import {
   escapeLike,
@@ -52,31 +53,7 @@ export function extractSnippet(text, keyword, contextLength = 75) {
  * @returns {Promise<Set<number>>} 被拉黑的用户 ID 集合
  */
 export async function getBlockedUserIds(userId) {
-  const blockedUserIds = new Set();
-  if (!userId) return blockedUserIds;
-
-  const blockedUsersList = await db
-    .select({
-      blockedUserId: blockedUsers.blockedUserId,
-      userId: blockedUsers.userId,
-    })
-    .from(blockedUsers)
-    .where(
-      or(
-        eq(blockedUsers.userId, userId),
-        eq(blockedUsers.blockedUserId, userId)
-      )
-    );
-
-  blockedUsersList.forEach((block) => {
-    if (block.userId === userId) {
-      blockedUserIds.add(block.blockedUserId);
-    } else {
-      blockedUserIds.add(block.userId);
-    }
-  });
-
-  return blockedUserIds;
+  return getMutuallyBlockedUserIds(userId);
 }
 
 /**

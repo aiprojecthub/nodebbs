@@ -4,9 +4,10 @@
  * 约定：创建直通（无需审核）与人工审批通过复用同一套副作用逻辑，
  * 杜绝开启审核后丢通知、丢 SSE、或公开计数漂移。
  */
-import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import db from '#core/db/index.js';
-import { users, blockedUsers } from '#core/db/schema.js';
+import { users } from '#core/db/schema.js';
+import { isMutuallyBlocked, getMutuallyBlockedAmong } from '#core/services/userBlockRegistry.js';
 import { EVENTS } from '#core/constants/events.js';
 import {
   posts,
@@ -21,18 +22,7 @@ import { publishTopicEvent } from './topicStreamService.js';
 const DEFAULT_CURRENCY_CODE = 'credits';
 
 async function isBlocked(userId1, userId2) {
-  if (!userId1 || !userId2 || !blockedUsers) return false;
-  const [blockRelation] = await db
-    .select({ id: blockedUsers.id })
-    .from(blockedUsers)
-    .where(
-      or(
-        and(eq(blockedUsers.userId, userId1), eq(blockedUsers.blockedUserId, userId2)),
-        and(eq(blockedUsers.userId, userId2), eq(blockedUsers.blockedUserId, userId1))
-      )
-    )
-    .limit(1);
-  return !!blockRelation;
+  return isMutuallyBlocked(userId1, userId2);
 }
 
 /**
@@ -265,22 +255,7 @@ export async function publishApprovedPostEffects(fastify, postId) {
     );
     if (watchingSubscribers.length > 0) {
       const subscriberIds = watchingSubscribers.map((s) => s.userId);
-      const blockedSubscriberIds = new Set();
-
-      if (blockedUsers) {
-        const blocks = await db
-          .select({ userId: blockedUsers.userId, blockedUserId: blockedUsers.blockedUserId })
-          .from(blockedUsers)
-          .where(
-            or(
-              and(eq(blockedUsers.userId, author.id), inArray(blockedUsers.blockedUserId, subscriberIds)),
-              and(inArray(blockedUsers.userId, subscriberIds), eq(blockedUsers.blockedUserId, author.id))
-            )
-          );
-        for (const block of blocks) {
-          blockedSubscriberIds.add(block.userId === author.id ? block.blockedUserId : block.userId);
-        }
-      }
+      const blockedSubscriberIds = await getMutuallyBlockedAmong(author.id, subscriberIds);
 
       const validSubscribers = watchingSubscribers.filter((sub) => !blockedSubscriberIds.has(sub.userId));
       if (validSubscribers.length > 0) {

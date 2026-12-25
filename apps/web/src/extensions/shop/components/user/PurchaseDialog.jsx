@@ -315,11 +315,11 @@ export function PurchaseDialog({
                     return;
                   }
                   const n = parseInt(v, 10);
-                  if (!Number.isNaN(n)) setQuantity(Math.min(Math.max(1, maxQty), n));
+                  if (!Number.isNaN(n)) setQuantity(Math.max(1, Math.min(maxQty, n)));
                 }}
                 onBlur={() => {
                   const n = typeof quantity === 'number' ? quantity : parseInt(quantity, 10);
-                  setQuantity(Number.isNaN(n) || n < 1 ? 1 : Math.min(Math.max(1, maxQty), n));
+                  setQuantity(Number.isNaN(n) || n < 1 ? 1 : Math.max(1, Math.min(maxQty, n)));
                 }}
                 className="w-16 text-center h-8 text-sm"
               />

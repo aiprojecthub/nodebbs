@@ -84,6 +84,10 @@ export const shopApi = {
       return apiClient.post(`/shop/orders/${encodeURIComponent(orderNo)}/refund`, data);
     },
 
+    async revokeOrder(orderNo, data = {}) {
+      return apiClient.post(`/shop/orders/${encodeURIComponent(orderNo)}/revoke`, data);
+    },
+
     async getItemCodes(itemId, params = {}) {
       return apiClient.get(`/shop/items/${itemId}/codes`, params);
     },

@@ -248,6 +248,25 @@ export class WechatPayProvider extends BasePaymentProvider {
     };
   }
 
+  async queryRefund({ refund }) {
+    this.assertConfigured();
+    const urlPath = `/v3/refund/domestic/refunds/${encodeURIComponent(refund.refundNo)}`;
+    const data = await this.callApi('GET', urlPath);
+
+    let status = 'pending';
+    if (data.status === 'SUCCESS') {
+      status = 'succeeded';
+    } else if (data.status === 'CLOSED' || data.status === 'ABNORMAL') {
+      status = 'failed';
+    }
+
+    return {
+      status,
+      providerRefundNo: data.refund_id || refund.providerRefundNo || null,
+      raw: data,
+    };
+  }
+
   decryptResource(resource) {
     const key = Buffer.from(this.config.apiV3Key, 'utf8');
     if (key.length !== 32) {

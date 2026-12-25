@@ -1,5 +1,6 @@
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import Link from '@/components/common/Link';
 import { Package } from 'lucide-react';
 import { Loading } from '@/components/common/Loading';
 import { ItemInventoryCard } from './ItemInventoryCard';
@@ -40,9 +41,9 @@ export function ItemInventoryGrid({ items, onEquip, onUnequip, actioningItemId, 
               ? '你还没有购买任何道具'
               : `你还没有购买${getItemTypeLabel(itemType)}`}
           </p>
-          <Button onClick={() => (window.location.href = '/profile/shop')}>
-            前往商城
-          </Button>
+          <Link href="/profile/shop">
+            <Button>前往商城</Button>
+          </Link>
         </CardContent>
       </Card>
     );

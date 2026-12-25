@@ -1,5 +1,6 @@
 import { sysAccounts, sysTransactions, sysCurrencies } from './schema.js';
 import { DEFAULT_CURRENCY_CODE, CURRENCY_KINDS, VALID_CURRENCY_KINDS } from './constants.js';
+import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '../../constants/oplog.js';
 import {
   listRechargePackages,
   createRechargePackage,
@@ -459,6 +460,18 @@ export default async function ledgerRoutes(fastify, options) {
             ignoreFrozen: true,
           });
         }
+
+        fastify.oplog
+          ?.add({
+            action: OPLOG_ACTIONS.LEDGER_OPERATION,
+            targetType: OPLOG_TARGET_TYPES.USER,
+            targetId: userId,
+            moderatorId: req.user.id,
+            reason: description || (type === 'grant' ? '管理员后台发放货币' : '管理员后台扣除货币'),
+            metadata: { currency, amount, type },
+            ip: req.ip,
+          })
+          .catch(() => {});
 
         return { success: true };
       } catch (error) {

@@ -62,7 +62,7 @@ export default async function rewardsRoutes(fastify) {
         return reply.code(400).send({ error: `不支持的打赏目标类型: ${targetType}` });
       }
 
-      const resolved = await handler.resolve(targetId);
+      const resolved = await handler.resolve(targetId, { request, user: request.user });
       if (!resolved) {
         return reply.code(404).send({ error: handler.notFoundError || '打赏目标不存在' });
       }

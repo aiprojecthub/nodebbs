@@ -1,4 +1,5 @@
 import { VALID_PAYMENT_PROVIDERS } from '../constants.js';
+import { OPLOG_ACTIONS, OPLOG_TARGET_TYPES } from '../../../constants/oplog.js';
 
 /**
  * 支付管理后台接口（均需 dashboard.extensions 权限；仅含支付渠道 / 订单 / 退款）
@@ -58,7 +59,25 @@ export default async function paymentAdminRoutes(fastify) {
     async (request, reply) => {
       try {
         const { provider } = request.params;
-        return await fastify.payment.providerService.updateProvider(provider, request.body);
+        const saved = await fastify.payment.providerService.updateProvider(provider, request.body);
+        fastify.oplog
+          ?.add({
+            action: OPLOG_ACTIONS.PAYMENT_PROVIDER_UPDATE,
+            targetType: OPLOG_TARGET_TYPES.SETTING,
+            targetId: 0,
+            moderatorId: request.user.id,
+            targetLabel: `支付渠道 (${provider})`,
+            reason: `更新支付渠道 ${provider} 配置`,
+            metadata: {
+              provider,
+              isEnabled: request.body?.isEnabled,
+              isSandbox: request.body?.isSandbox,
+              hasSecretPatch: Boolean(request.body?.config && Object.keys(request.body.config).length > 0),
+            },
+            ip: request.ip,
+          })
+          .catch(() => {});
+        return saved;
       } catch (error) {
         if (error.statusCode) {
           return reply.code(error.statusCode).send({ error: error.message, code: error.code });
@@ -157,7 +176,7 @@ export default async function paymentAdminRoutes(fastify) {
       try {
         const { orderNo } = request.params;
         const { amount, reason, idempotencyKey } = request.body || {};
-        return await fastify.payment.initiateRefund({
+        const res = await fastify.payment.initiateRefund({
           orderNo,
           amount,
           reason,
@@ -165,12 +184,58 @@ export default async function paymentAdminRoutes(fastify) {
           idempotencyKey: idempotencyKey || request.headers['idempotency-key'] || undefined,
           request,
         });
+        if (!res?.deduplicated) {
+          fastify.oplog
+            ?.add({
+              action: OPLOG_ACTIONS.PAYMENT_REFUND,
+              targetType: OPLOG_TARGET_TYPES.USER,
+              targetId: res?.order?.userId || 0,
+              moderatorId: request.user.id,
+              reason: reason || '管理员后台原路退款',
+              metadata: {
+                orderNo,
+                refundNo: res?.refund?.refundNo || null,
+                amount: res?.refund?.amount ?? amount ?? null,
+              },
+              ip: request.ip,
+            })
+            .catch(() => {});
+        }
+        return res;
       } catch (error) {
         if (error.statusCode) {
           return reply.code(error.statusCode).send({ error: error.message, code: error.code });
         }
         fastify.log.error(error, '[支付管理] 退款失败');
         return reply.code(500).send({ error: error.message || '退款失败' });
+      }
+    }
+  );
+
+  // 6. 管理员主动向支付渠道同步在途退款单状态
+  fastify.post(
+    '/admin/refunds/:refundNo/sync',
+    {
+      preHandler: adminPreHandler,
+      schema: {
+        tags: ['payment', 'admin'],
+        description: '向支付渠道主动查询并同步在途退款单状态',
+        params: {
+          type: 'object',
+          required: ['refundNo'],
+          properties: { refundNo: { type: 'string' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        return await fastify.payment.syncRefundStatus(request.params.refundNo);
+      } catch (error) {
+        if (error.statusCode) {
+          return reply.code(error.statusCode).send({ error: error.message, code: error.code });
+        }
+        fastify.log.error(error, '[支付管理] 同步退款状态失败');
+        return reply.code(500).send({ error: error.message || '同步退款状态失败' });
       }
     }
   );

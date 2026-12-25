@@ -165,8 +165,12 @@ export function ShopItemFormDialog({
 
     if (mode === 'edit' && initialData) {
       const currCode = initialData.currencyCode || DEFAULT_CURRENCY_CODE;
-      const currPrecision = currencies.find((c) => c.code === currCode)?.precision ?? 0;
-      const initialFiatFen = resolveItemFiatPriceFen(initialData);
+      const matchedCurr = currencies.find((c) => c.code === currCode);
+      const currPrecision = matchedCurr?.precision ?? 0;
+      const initialFiatFen = resolveItemFiatPriceFen(
+        initialData,
+        matchedCurr ? { currency: matchedCurr } : null
+      );
       let parsedUsageGuide = '';
       try {
         const metaObj = initialData.metadata ? JSON.parse(initialData.metadata) : {};
@@ -219,28 +223,39 @@ export function ShopItemFormDialog({
   useEffect(() => {
     if (open && mode === 'edit' && initialData && currencies.length > 0) {
       const currCode = initialData.currencyCode || DEFAULT_CURRENCY_CODE;
-      const currPrecision = currencies.find((c) => c.code === currCode)?.precision ?? 0;
-      if (currPrecision > 0) {
-        setFormData((prev) => ({
-          ...prev,
-          price: toEditableCurrencyValue(initialData.price, currPrecision),
-        }));
+      const matchedCurr = currencies.find((c) => c.code === currCode);
+      const currPrecision = matchedCurr?.precision ?? 0;
+      const resolvedFiatFen = resolveItemFiatPriceFen(
+        initialData,
+        matchedCurr ? { currency: matchedCurr } : null
+      );
+      setFormData((prev) => ({
+        ...prev,
+        ...(currPrecision > 0 ? { price: toEditableCurrencyValue(initialData.price, currPrecision) } : {}),
+        payMode: detectPayMode(initialData.allowLedgerPay, resolvedFiatFen),
+      }));
+      if (resolvedFiatFen > 0) {
+        setFiatPriceInput(toEditableCurrencyValue(resolvedFiatFen, 2));
       }
     }
   }, [open, mode, initialData, currencies]);
 
   const handleTypeSelect = (nextType) => {
+    if (mode === 'edit') return;
     const config = getShopItemTypeConfig(nextType);
     setFormData((prev) => {
-      if (mode === 'create' && config) {
-        return {
-          ...prev,
-          type: nextType,
-          isGiftable: config.defaultGiftable,
-          buyerFormType: config.defaultBuyerFormType,
-        };
-      }
-      return { ...prev, type: nextType };
+      const isChangingType = prev.type !== nextType;
+      return {
+        ...prev,
+        type: nextType,
+        ...(isChangingType ? { metadata: '', usageGuide: '' } : {}),
+        ...(config
+          ? {
+              isGiftable: config.defaultGiftable,
+              buyerFormType: config.defaultBuyerFormType,
+            }
+          : {}),
+      };
     });
   };
 
@@ -278,6 +293,32 @@ export function ShopItemFormDialog({
     if (metadataJsonStatus === 'invalid') {
       toast.error('元数据 JSON 格式有误，请修正后再保存');
       return;
+    }
+
+    if (isAvatarFrame && formData.isActive) {
+      let frameMeta = {};
+      try {
+        frameMeta = formData.metadata ? JSON.parse(formData.metadata) : {};
+      } catch {
+        frameMeta = {};
+      }
+      const hasCssFrame = Boolean(frameMeta?.type && frameMeta.type !== 'image');
+      const hasImageFrame = Boolean(
+        (frameMeta?.type === 'image' && String(frameMeta?.imageUrl || '').trim()) ||
+          String(formData.imageUrl || '').trim()
+      );
+      if (!hasCssFrame && !hasImageFrame) {
+        toast.error('请先选择头像框样式或上传图片框素材后再上架');
+        return;
+      }
+    }
+
+    if (!isCodeDelivery && formData.stock !== null && formData.stock !== '') {
+      const parsedStock = Number(formData.stock);
+      if (!Number.isInteger(parsedStock) || parsedStock < 0) {
+        toast.error('商品库存必须为不小于 0 的整数（留空表示不限）');
+        return;
+      }
     }
 
     const fiatPriceFen =
@@ -350,22 +391,29 @@ export function ShopItemFormDialog({
       disabled={!formData.name.trim()}
     >
       <div className="space-y-5 py-1">
-        {/* 1. 选择商品类型（4 类与履约 1:1 绑定） */}
+        {/* 1. 选择商品类型（4 类与履约 1:1 绑定，编辑存量商品锁定类型） */}
         <div className="space-y-2">
-          <Label className="text-xs font-medium text-muted-foreground">商品类型</Label>
+          <Label className="text-xs font-medium text-muted-foreground">
+            商品类型{mode === 'edit' ? '（编辑模式已锁定）' : ''}
+          </Label>
           <div className="grid grid-cols-2 gap-2">
             {registeredTypes.map((entry) => {
               const selected = formData.type === entry.type;
+              const locked = mode === 'edit' && !selected;
               return (
                 <button
                   key={entry.type}
                   type="button"
+                  disabled={mode === 'edit'}
                   onClick={() => handleTypeSelect(entry.type)}
                   className={cn(
-                    'flex flex-col items-start gap-1 rounded-lg border p-2.5 text-left transition-colors cursor-pointer',
+                    'flex flex-col items-start gap-1 rounded-lg border p-2.5 text-left transition-colors',
+                    mode === 'edit' ? 'cursor-not-allowed' : 'cursor-pointer',
                     selected
                       ? 'border-primary bg-primary/5 text-foreground'
-                      : 'border-border bg-background hover:bg-muted/50 text-muted-foreground'
+                      : locked
+                        ? 'border-border/50 bg-muted/20 text-muted-foreground opacity-50'
+                        : 'border-border bg-background hover:bg-muted/50 text-muted-foreground'
                   )}
                 >
                   <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">

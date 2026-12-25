@@ -30,6 +30,13 @@ export const OPLOG_ACTIONS = {
   MEMBERSHIP_REVOKE: 'membership_revoke',
   MEMBERSHIP_REFUND: 'membership_refund',
   MEMBERSHIP_PLAN_UPDATE: 'membership_plan_update',
+  SHOP_GRANT: 'shop_grant',
+  SHOP_REVOKE: 'shop_revoke',
+  SHOP_REFUND: 'shop_refund',
+  SHOP_SHIP: 'shop_ship',
+  PAYMENT_REFUND: 'payment_refund',
+  PAYMENT_PROVIDER_UPDATE: 'payment_provider_update',
+  LEDGER_OPERATION: 'ledger_operation',
 };
 
 export const OPLOG_TARGET_TYPES = {

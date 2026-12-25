@@ -22,6 +22,7 @@ export function BadgeAssignmentDialog({ open, onOpenChange, badgeList = [] }) {
   const [selectedUser, setSelectedUser] = useState(null);
   const [badgeId, setBadgeId] = useState('');
   const [reason, setReason] = useState('');
+  const [durationDays, setDurationDays] = useState('');
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async () => {
@@ -30,13 +31,24 @@ export function BadgeAssignmentDialog({ open, onOpenChange, badgeList = [] }) {
       return;
     }
 
+    let expiresAt = null;
+    if (mode === 'grant' && durationDays.trim() !== '') {
+      const days = Number(durationDays);
+      if (!Number.isInteger(days) || days <= 0) {
+        toast.error('有效天数必须为正整数（留空表示永久）');
+        return;
+      }
+      expiresAt = new Date(Date.now() + days * 86400 * 1000).toISOString();
+    }
+
     setLoading(true);
     try {
       if (mode === 'grant') {
         await badgesApi.admin.grant({
           userId: selectedUser.id,
           badgeId: parseInt(badgeId),
-          reason
+          reason,
+          ...(expiresAt ? { expiresAt } : {}),
         });
         toast.success(`勋章授予成功 (User: ${selectedUser.username}, Badge ID: ${badgeId})`);
       } else {
@@ -51,6 +63,7 @@ export function BadgeAssignmentDialog({ open, onOpenChange, badgeList = [] }) {
       setSelectedUser(null);
       setBadgeId('');
       setReason('');
+      setDurationDays('');
     } catch (error) {
       console.error('Operation failed:', error);
       toast.error(error.message || '操作失败');
@@ -104,7 +117,18 @@ export function BadgeAssignmentDialog({ open, onOpenChange, badgeList = [] }) {
             </Select>
           </div>
 
-          <TabsContent value="grant" className="mt-0">
+          <TabsContent value="grant" className="mt-0 space-y-3">
+            <div className="grid gap-2">
+              <Label htmlFor="badgeDurationDays">有效天数（选填，留空表示永久）</Label>
+              <Input
+                id="badgeDurationDays"
+                type="number"
+                min="1"
+                placeholder="例如: 30（留空则永久有效）"
+                value={durationDays}
+                onChange={(e) => setDurationDays(e.target.value)}
+              />
+            </div>
             <div className="grid gap-2">
               <Label htmlFor="reason">授予原因 (可选)</Label>
               <Input

@@ -19,7 +19,7 @@ import {
   likes,
 } from '#modules/forum/db/schema.js';
 import { createTopicAdapter, createPostAdapter } from './moderationAdapters.js';
-import { checkCategoryAccess, loadCategoryHierarchy } from './visibilityService.js';
+import { checkCategoryAccess, checkTopicVisibility, loadCategoryHierarchy } from './visibilityService.js';
 import {
   batchGetPostLiveStatus,
   batchGetTopicLiveStatus,
@@ -541,18 +541,34 @@ export function registerForumIntegrations(fastify) {
   // 5. Sitemap 统计与分类/标签目录提供者
   registerForumSitemapProviders(fastify);
 
-  // 6. 用户主页统计增强（topicCount / postCount）
+  // 6. 用户主页统计增强（topicCount / postCount：仅计入已过审且未删除的公开内容）
   userEnricher.registerProfile('forum-stats', async (user) => {
     if (!user?.id) return;
     const [[{ count: topicCount }], [{ count: postCount }]] = await Promise.all([
       db
         .select({ count: count() })
         .from(topics)
-        .where(and(eq(topics.userId, user.id), ne(topics.isDeleted, true))),
+        .where(
+          and(
+            eq(topics.userId, user.id),
+            ne(topics.isDeleted, true),
+            eq(topics.approvalStatus, 'approved')
+          )
+        ),
       db
         .select({ count: count() })
         .from(posts)
-        .where(and(eq(posts.userId, user.id), ne(posts.postNumber, 1))),
+        .innerJoin(topics, eq(posts.topicId, topics.id))
+        .where(
+          and(
+            eq(posts.userId, user.id),
+            ne(posts.postNumber, 1),
+            ne(posts.isDeleted, true),
+            eq(posts.approvalStatus, 'approved'),
+            ne(topics.isDeleted, true),
+            eq(topics.approvalStatus, 'approved')
+          )
+        ),
     ]);
     user.topicCount = topicCount;
     user.postCount = postCount;
@@ -644,9 +660,9 @@ export function registerForumIntegrations(fastify) {
       },
       {
         event: EVENTS.TOPIC_PENDING,
-        label: '话题待审核',
-        description: '新话题或编辑后话题进入人工审核队列时触发',
-        group: 'moderation',
+        label: '话题进入待审（旧版兼容）',
+        description: '新建或被拒重提的话题进入人工审核队列时触发（如需统一覆盖全站待审与已过审编辑修订，请订阅「举报与审核」分组的「内容进入待审」）',
+        group: 'content',
         source: 'forum',
         formatMessage(data, { buildSiteLink }) {
           return {
@@ -664,9 +680,9 @@ export function registerForumIntegrations(fastify) {
       },
       {
         event: EVENTS.POST_PENDING,
-        label: '回复待审核',
-        description: '新回复或编辑后回复进入人工审核队列时触发',
-        group: 'moderation',
+        label: '回复进入待审（旧版兼容）',
+        description: '新建或被拒重提的回复进入人工审核队列时触发（如需统一覆盖全站待审与已过审编辑修订，请订阅「举报与审核」分组的「内容进入待审」）',
+        group: 'content',
         source: 'forum',
         formatMessage(data, { buildSiteLink }) {
           return {
@@ -685,7 +701,7 @@ export function registerForumIntegrations(fastify) {
     ]);
   }
 
-  // 8. 勋章扩展指标注入（当 badges 扩展启用时）
+  // 8. 勋章扩展指标注入（当 badges 扩展启用时，仅统计已过审且未删除内容）
   if (fastify.badges) {
     fastify.badges.registerMetric(
       'post_count',
@@ -693,7 +709,13 @@ export function registerForumIntegrations(fastify) {
         const [{ count: value }] = await db
           .select({ count: count() })
           .from(posts)
-          .where(and(eq(posts.userId, userId), eq(posts.isDeleted, false)));
+          .where(
+            and(
+              eq(posts.userId, userId),
+              eq(posts.isDeleted, false),
+              eq(posts.approvalStatus, 'approved')
+            )
+          );
         return value;
       },
       { label: '发帖数量 (Post Count)' }
@@ -705,7 +727,13 @@ export function registerForumIntegrations(fastify) {
         const [{ count: value }] = await db
           .select({ count: count() })
           .from(topics)
-          .where(and(eq(topics.userId, userId), eq(topics.isDeleted, false)));
+          .where(
+            and(
+              eq(topics.userId, userId),
+              eq(topics.isDeleted, false),
+              eq(topics.approvalStatus, 'approved')
+            )
+          );
         return value;
       },
       { label: '话题数量 (Topic Count)' }
@@ -724,17 +752,18 @@ export function registerForumIntegrations(fastify) {
     );
   }
 
-  // 9. 奖励扩展打赏目标注入（当 rewards 扩展启用时）
+  // 9. 奖励扩展打赏目标注入（当 rewards 扩展启用时，校验审核状态与私有版块可见性）
   if (fastify.rewards) {
     fastify.rewards.registerTarget('post', {
       notFoundError: '帖子不存在',
-      async resolve(postId) {
+      async resolve(postId, ctx = {}) {
         const [post] = await db
           .select({
             id: posts.id,
             userId: posts.userId,
             topicId: posts.topicId,
             isDeleted: posts.isDeleted,
+            approvalStatus: posts.approvalStatus,
             postNumber: posts.postNumber,
           })
           .from(posts)
@@ -742,6 +771,22 @@ export function registerForumIntegrations(fastify) {
           .limit(1);
 
         if (!post) return null;
+
+        // 未过审/被驳回的帖子不可打赏
+        if (!post.isDeleted && post.approvalStatus !== 'approved') {
+          return null;
+        }
+
+        // 校验所属话题审核状态、删除状态及私有版块访问权限
+        const topicVis = await checkTopicVisibility({
+          topicId: post.topicId,
+          user: ctx?.user ?? ctx?.request?.user ?? null,
+          permission: fastify.permission,
+          allowDeleted: false,
+        });
+        if (!topicVis.visible || topicVis.topic?.approvalStatus !== 'approved') {
+          return null;
+        }
 
         const isTopic = post.postNumber === 1;
         const postHref = getPostHref(post.topicId, post.postNumber);

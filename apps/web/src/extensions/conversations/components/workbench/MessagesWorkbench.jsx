@@ -202,20 +202,31 @@ export function MessagesWorkbench({ activeConversationId = null }) {
         if (!convId) return;
         setConversations((prev) =>
           prev.map((c) => {
-            if (
-              Number(c.id) === convId &&
-              c.latestMessage?.id === payload.messageId
-            ) {
-              return {
-                ...c,
-                latestMessage: {
-                  ...c.latestMessage,
-                  isRecalled: true,
-                  content: '撤回了一条消息',
-                },
-              };
+            if (Number(c.id) !== convId) return c;
+            const isRecalledLatest = c.latestMessage?.id === payload.messageId;
+            const isIncomingRecall =
+              payload?.senderId != null && Number(payload.senderId) !== Number(user?.id);
+            const nextUnreadCount =
+              isIncomingRecall && Number(c.unreadCount || 0) > 0
+                ? Math.max(0, Number(c.unreadCount || 0) - 1)
+                : c.unreadCount;
+
+            if (!isRecalledLatest && nextUnreadCount === c.unreadCount) {
+              return c;
             }
-            return c;
+            return {
+              ...c,
+              unreadCount: nextUnreadCount,
+              ...(isRecalledLatest
+                ? {
+                    latestMessage: {
+                      ...c.latestMessage,
+                      isRecalled: true,
+                      content: '撤回了一条消息',
+                    },
+                  }
+                : {}),
+            };
           })
         );
         return;

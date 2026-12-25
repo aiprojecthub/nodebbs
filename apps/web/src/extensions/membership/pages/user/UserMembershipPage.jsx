@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { ReceiptText, Crown } from 'lucide-react';
 import { toast } from 'sonner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -24,6 +24,8 @@ import { generateIdemKey } from '@/lib/commerce';
  */
 export default function UserMembershipPage() {
   const { isAuthenticated, openLoginDialog, checkAuth } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const tabParam = searchParams.get('tab');
   const ledgerService = clientExtensionRegistry.getService('ledger');
@@ -40,6 +42,13 @@ export default function UserMembershipPage() {
     }
   }, [tabParam]);
 
+  const handleTabChange = (nextTab) => {
+    setActiveTab(nextTab);
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('tab', nextTab);
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
+
   const [plans, setPlans] = useState([]);
   const [plansLoading, setPlansLoading] = useState(true);
   const [myStatus, setMyStatus] = useState({ active: null, activeMemberships: [] });
@@ -54,6 +63,8 @@ export default function UserMembershipPage() {
   const [confirmTarget, setConfirmTarget] = useState(null); // { plan, sku }
   const [submitting, setSubmitting] = useState(false);
   const [cancellingPending, setCancellingPending] = useState(false);
+  const [resumingPending, setResumingPending] = useState(false);
+  const [checkingPending, setCheckingPending] = useState(false);
   const checkoutIdemKeyRef = useRef(null);
 
   // 外部支付收银台状态
@@ -200,13 +211,64 @@ export default function UserMembershipPage() {
     if (!order?.paymentOrderNo || !paymentService?.api?.cancelOrder) return;
     setCancellingPending(true);
     try {
-      await paymentService.api.cancelOrder(order.paymentOrderNo);
-      toast.success('已取消待支付订单');
+      const res = await paymentService.api.cancelOrder(order.paymentOrderNo);
+      if (res?.order?.status === 'paid') {
+        toast.success('检测到该订单已支付成功，会员权益已生效！');
+      } else {
+        toast.success('已取消待支付订单');
+      }
       await refreshAll();
     } catch (error) {
       toast.error(error.message || '取消失败');
     } finally {
       setCancellingPending(false);
+    }
+  };
+
+  const handleResumePending = async (order) => {
+    if (!order?.paymentOrderNo || !paymentService?.api?.getCheckoutPayload) return;
+    setResumingPending(true);
+    try {
+      const res = await paymentService.api.getCheckoutPayload(order.paymentOrderNo);
+      if (res?.order?.status === 'paid') {
+        toast.success('该订单已完成支付，会员权益已生效！');
+        await refreshAll();
+        return;
+      }
+      if (res?.order && res?.payment) {
+        setActivePayOrder(res.order);
+        setActivePayChannel(res.payment);
+        setPayDialogOpen(true);
+      } else {
+        toast.info('该订单状态已更新');
+        await refreshAll();
+      }
+    } catch (error) {
+      toast.error(error.message || '重新打开收银台失败');
+      await refreshAll();
+    } finally {
+      setResumingPending(false);
+    }
+  };
+
+  const handleCheckPending = async (order) => {
+    if (!order?.paymentOrderNo || !paymentService?.api?.getOrderStatus) return;
+    setCheckingPending(true);
+    try {
+      const res = await paymentService.api.getOrderStatus(order.paymentOrderNo);
+      if (res?.status === 'paid') {
+        toast.success('已确认到账，会员权益已生效！');
+        await refreshAll();
+      } else if (res?.status === 'closed' || res?.status === 'failed') {
+        toast.info('该订单已关闭，可重新下单');
+        await refreshAll();
+      } else {
+        toast.info('暂未收到渠道付款确认，如刚完成支付请稍候再试');
+      }
+    } catch (error) {
+      toast.error(error.message || '查单失败');
+    } finally {
+      setCheckingPending(false);
     }
   };
 
@@ -217,12 +279,16 @@ export default function UserMembershipPage() {
         activeMemberships={myStatus.activeMemberships}
         pendingOrder={pendingOrder}
         cancellingPending={cancellingPending}
+        resumingPending={resumingPending}
+        checkingPending={checkingPending}
+        onResumePending={paymentService?.api?.getCheckoutPayload ? handleResumePending : null}
+        onCheckPending={paymentService?.api?.getOrderStatus ? handleCheckPending : null}
         onCancelPending={paymentService?.api?.cancelOrder ? handleCancelPending : null}
       />
 
       <Tabs
         value={isAuthenticated ? activeTab : 'plans'}
-        onValueChange={setActiveTab}
+        onValueChange={handleTabChange}
         className="space-y-4"
       >
         <TabsList>
@@ -249,6 +315,7 @@ export default function UserMembershipPage() {
             }
             onPurchaseClick={handleOpenConfirm}
             hasPaymentProviders={paymentProviders.length > 0}
+            hasPendingOrder={Boolean(pendingOrder)}
           />
         </TabsContent>
 
@@ -258,6 +325,7 @@ export default function UserMembershipPage() {
               isAdmin={false}
               refreshKey={ordersRefreshKey}
               onOrderChanged={refreshAll}
+              onResumePending={paymentService?.api?.getCheckoutPayload ? handleResumePending : null}
             />
           </TabsContent>
         )}
@@ -268,6 +336,7 @@ export default function UserMembershipPage() {
         onOpenChange={setConfirmOpen}
         plan={confirmTarget?.plan}
         sku={confirmTarget?.sku}
+        activeMemberships={myStatus.activeMemberships}
         accounts={accounts}
         paymentProviders={paymentProviders}
         submitting={submitting}
@@ -282,7 +351,6 @@ export default function UserMembershipPage() {
           payment={activePayChannel}
           onSuccess={async () => {
             setPayDialogOpen(false);
-            toast.success('会员已开通生效！');
             await refreshAll();
           }}
           onCancelled={async () => {

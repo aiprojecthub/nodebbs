@@ -243,25 +243,27 @@ export function createGovernanceService(fastify) {
       await fastify.cache.invalidate(CONFIG_CACHE_KEY);
     }
 
-    if (fastify.oplog?.log && adminUserId) {
-      await fastify.oplog.log({
-        action: 'update',
-        targetType: 'setting',
-        targetId: 0,
-        moderatorId: adminUserId,
-        targetLabel: '站内信风控与治理配置',
-        reason: '更新站内信配置',
-        metadata: {
-          enabled: merged.enabled,
-          maxMessageLength: merged.maxMessageLength,
-          recallWindowSeconds: merged.recallWindowSeconds,
-          rateLimitPerMinute: merged.rateLimitPerMinute,
-          dailyNewDirectLimit: merged.dailyNewDirectLimit,
-          minAccountAgeHours: merged.minAccountAgeHours,
-          blockedWordsCount: merged.blockedWords.length,
-        },
-        ip: meta.ip || null,
-      });
+    if (fastify.oplog?.add && adminUserId) {
+      await fastify.oplog
+        .add({
+          action: 'setting_update',
+          targetType: 'setting',
+          targetId: 0,
+          moderatorId: adminUserId,
+          targetLabel: '站内信风控与治理配置',
+          reason: '更新站内信配置',
+          metadata: {
+            enabled: merged.enabled,
+            maxMessageLength: merged.maxMessageLength,
+            recallWindowSeconds: merged.recallWindowSeconds,
+            rateLimitPerMinute: merged.rateLimitPerMinute,
+            dailyNewDirectLimit: merged.dailyNewDirectLimit,
+            minAccountAgeHours: merged.minAccountAgeHours,
+            blockedWordsCount: merged.blockedWords.length,
+          },
+          ip: meta.ip || null,
+        })
+        .catch((err) => fastify.log?.warn?.(err, '[站内信] 写入配置审计日志失败'));
     }
 
     return merged;

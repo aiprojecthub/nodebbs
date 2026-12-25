@@ -30,6 +30,7 @@ export default function UserProfileHeader({ user }) {
     checked: false,
     isBlocked: false,
     blockedByMe: false,
+    blockedByThem: false,
   });
 
   const {
@@ -47,7 +48,7 @@ export default function UserProfileHeader({ user }) {
 
   useEffect(() => {
     if (!isExtensionEnabled('social') || !isAuthenticated || !currentUser || isSelf || !user?.id) {
-      setBlockStatus({ checked: true, isBlocked: false, blockedByMe: false });
+      setBlockStatus({ checked: true, isBlocked: false, blockedByMe: false, blockedByThem: false });
       return;
     }
 
@@ -60,12 +61,13 @@ export default function UserProfileHeader({ user }) {
             checked: true,
             isBlocked: Boolean(res?.isBlocked),
             blockedByMe: Boolean(res?.blockedByMe),
+            blockedByThem: Boolean(res?.blockedByThem),
           });
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setBlockStatus({ checked: true, isBlocked: false, blockedByMe: false });
+          setBlockStatus({ checked: true, isBlocked: false, blockedByMe: false, blockedByThem: false });
         }
       });
 
@@ -140,8 +142,8 @@ export default function UserProfileHeader({ user }) {
                     onBlockChange={(blockedByMe) =>
                       setBlockStatus((prev) => ({
                         ...prev,
-                        isBlocked: blockedByMe || prev.isBlocked,
-                        blockedByMe,
+                        isBlocked: Boolean(blockedByMe || prev.blockedByThem),
+                        blockedByMe: Boolean(blockedByMe),
                       }))
                     }
                   />

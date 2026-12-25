@@ -5,6 +5,7 @@ import { RefreshCw, Ban, Crown } from 'lucide-react';
 import { toast } from 'sonner';
 import { DataTable } from '@/components/common/DataTable';
 import { FormDialog } from '@/components/common/FormDialog';
+import { UserSearchSelect } from '@/components/common/UserSearchSelect';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,11 +24,13 @@ import { MEMBER_STATUS_META } from '@/extensions/membership/constants';
 /**
  * 会员管理后台：会员持有记录 Tab（修复授予后在非第 1 页双请求 Bug）
  */
-export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
+export function MembershipMembersTab({ plans = [], refreshKey = 0, onChanged }) {
   const [members, setMembers] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [planFilter, setPlanFilter] = useState('all');
+  const [userFilter, setUserFilter] = useState(null);
   const [loading, setLoading] = useState(true);
   const [revokeTarget, setRevokeTarget] = useState(null);
   const [revokeReason, setRevokeReason] = useState('');
@@ -36,13 +39,20 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
   const limit = 20;
 
   const fetchMembers = useCallback(
-    async (targetPage = page, status = statusFilter) => {
+    async (
+      targetPage = page,
+      status = statusFilter,
+      planId = planFilter,
+      userId = userFilter?.id || null
+    ) => {
       setLoading(true);
       try {
         const res = await membershipApi.admin.getMembers({
           page: targetPage,
           limit,
           ...(status && status !== 'all' ? { status } : {}),
+          ...(planId && planId !== 'all' ? { planId: Number(planId) } : {}),
+          ...(userId ? { userId } : {}),
         });
         setMembers(res?.items || []);
         setTotal(res?.total || 0);
@@ -52,12 +62,12 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
         setLoading(false);
       }
     },
-    [page, statusFilter]
+    [page, statusFilter, planFilter, userFilter]
   );
 
   useEffect(() => {
-    fetchMembers(page, statusFilter);
-  }, [page, statusFilter, refreshKey, fetchMembers]);
+    fetchMembers(page, statusFilter, planFilter, userFilter?.id || null);
+  }, [page, statusFilter, planFilter, userFilter, refreshKey, fetchMembers]);
 
   const handleConfirmRevoke = async () => {
     if (!revokeTarget) return;
@@ -187,26 +197,66 @@ export function MembershipMembersTab({ refreshKey = 0, onChanged }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <Select
-          value={statusFilter}
-          onValueChange={(v) => {
-            setStatusFilter(v);
-            setPage(1);
-          }}
-        >
-          <SelectTrigger className="w-36">
-            <SelectValue placeholder="会员状态" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">全部状态</SelectItem>
-            <SelectItem value="active">生效中</SelectItem>
-            <SelectItem value="expired">已到期</SelectItem>
-            <SelectItem value="revoked">已撤销</SelectItem>
-          </SelectContent>
-        </Select>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Select
+            value={statusFilter}
+            onValueChange={(v) => {
+              setStatusFilter(v);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-32">
+              <SelectValue placeholder="会员状态" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">全部状态</SelectItem>
+              <SelectItem value="active">生效中</SelectItem>
+              <SelectItem value="expired">已到期</SelectItem>
+              <SelectItem value="revoked">已撤销</SelectItem>
+            </SelectContent>
+          </Select>
 
-        <Button variant="outline" size="sm" onClick={() => fetchMembers(page, statusFilter)}>
+          {plans.length > 0 && (
+            <Select
+              value={planFilter}
+              onValueChange={(v) => {
+                setPlanFilter(v);
+                setPage(1);
+              }}
+            >
+              <SelectTrigger className="w-40">
+                <SelectValue placeholder="全部等级" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部等级</SelectItem>
+                {plans.map((p) => (
+                  <SelectItem key={p.id} value={String(p.id)}>
+                    {p.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          <div className="w-56">
+            <UserSearchSelect
+              mode="admin"
+              value={userFilter}
+              onChange={(u) => {
+                setUserFilter(u);
+                setPage(1);
+              }}
+              placeholder="按用户筛选..."
+            />
+          </div>
+        </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => fetchMembers(page, statusFilter, planFilter, userFilter?.id || null)}
+        >
           <RefreshCw className="h-3.5 w-3.5 mr-1" />
           刷新
         </Button>

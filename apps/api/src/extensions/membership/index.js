@@ -1,7 +1,9 @@
 import fp from 'fastify-plugin';
-import { and, count, eq, gt, isNull, or } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import db from '../../db/index.js';
-import { userMemberships, membershipOrders } from './schema.js';
+import { userRoles } from '../../db/rbac-schema.js';
+import { registerUserAnonymizeHook } from '../../services/user/index.js';
+import { membershipPlans, userMemberships, membershipOrders } from './schema.js';
 import membershipRoutes from './routes/index.js';
 import {
   getManagedMembershipRoles,
@@ -42,6 +44,36 @@ async function membershipPlugin(fastify) {
       return { activeMemberships: Number(total || 0) };
     });
   }
+
+  // 注册用户注销匿名化钩子：终止未到期会员并回收关联 RBAC 角色，避免注销用户继续计入活跃会员或触发到期通知
+  registerUserAnonymizeHook('membership-user-data', async (tx, userId) => {
+    const activeRows = await tx
+      .select({
+        id: userMemberships.id,
+        planId: userMemberships.planId,
+      })
+      .from(userMemberships)
+      .where(and(eq(userMemberships.userId, userId), eq(userMemberships.status, 'active')));
+
+    if (activeRows.length > 0) {
+      await tx
+        .update(userMemberships)
+        .set({ status: 'revoked', expiresAt: new Date() })
+        .where(and(eq(userMemberships.userId, userId), eq(userMemberships.status, 'active')));
+
+      const planIds = [...new Set(activeRows.map((r) => r.planId))];
+      const planRows = await tx
+        .select({ roleId: membershipPlans.roleId })
+        .from(membershipPlans)
+        .where(inArray(membershipPlans.id, planIds));
+      const roleIds = planRows.map((p) => p.roleId).filter(Boolean);
+      if (roleIds.length > 0) {
+        await tx
+          .delete(userRoles)
+          .where(and(eq(userRoles.userId, userId), inArray(userRoles.roleId, roleIds)));
+      }
+    }
+  });
 
   // 注册用户硬删除前同步清理钩子
   if (fastify.userLifecycle?.registerBeforeDelete) {

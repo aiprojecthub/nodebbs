@@ -35,6 +35,10 @@ export const membershipApi = {
       return apiClient.get('/membership/plans', { includeInactive: true });
     },
 
+    async getRoles() {
+      return apiClient.get('/membership/admin/roles');
+    },
+
     async createPlan(data) {
       return apiClient.post('/membership/admin/plans', data);
     },
@@ -85,6 +89,12 @@ export const membershipApi = {
 
     async refundOrder(orderNo, reason = '') {
       return apiClient.post(`/membership/admin/orders/${encodeURIComponent(orderNo)}/refund`, {
+        reason,
+      });
+    },
+
+    async cancelOrder(orderNo, reason = '') {
+      return apiClient.post(`/membership/admin/orders/${encodeURIComponent(orderNo)}/cancel`, {
         reason,
       });
     },

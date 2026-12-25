@@ -63,6 +63,7 @@ export default async function badgeRoutes(fastify, options) {
             ownershipInfo.set(bid, {
                 isOwned: true,
                 earnedAt: ub.earnedAt,
+                expiresAt: ub.expiresAt || null,
                 isDisplayed: ub.isDisplayed,
                 userBadgeId: ub.id  // 用户勋章记录ID，用于更新展示设置
             });

@@ -849,15 +849,17 @@ export async function refundOrder(
       } else if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT && recipientUserId) {
         const handler = shop?.getFulfillmentHandler?.(itemType);
         if (handler?.revoke) {
+          const itemMeta = parseMetadata(snapshot.metadata);
           const remainingGrants = await listRemainingFulfilledGrants(trx, {
             recipientUserId,
             itemId: order.itemId,
+            badgeId: itemType === 'badge' && itemMeta?.badgeId ? Number(itemMeta.badgeId) : null,
             excludeOrderId: order.id,
           });
           await handler.revoke({
             tx: trx,
             recipientUserId,
-            itemMeta: parseMetadata(snapshot.metadata),
+            itemMeta,
             order,
             remainingGrants,
             onAfterCommit: registerHook,
@@ -896,15 +898,46 @@ export async function refundOrder(
     }
 
     const prevMeta = parseMetadata(order.metadata);
+    const nextFulfillmentReceipt =
+      fulfillmentMode === FULFILLMENT_MODES.CODE_DELIVERY && order.fulfillmentReceipt
+        ? {
+            ...order.fulfillmentReceipt,
+            codes: [],
+            codesRevokedAt: now.toISOString(),
+            codesRestocked: Boolean(restock),
+          }
+        : order.fulfillmentReceipt;
     const [updatedOrder] = await trx
       .update(shopOrders)
       .set({
         status: SHOP_ORDER_STATUSES.REFUNDED,
         refundedAt: now,
+        fulfillmentReceipt: nextFulfillmentReceipt,
         metadata: JSON.stringify({ ...prevMeta, refundReason: reason }),
       })
       .where(eq(shopOrders.id, order.id))
       .returning();
+
+    const notifyUserIds = [...new Set([order.buyerUserId, order.recipientUserId].filter(Boolean))];
+    const itemNameForNotice = snapshot.name || `商品 #${order.itemId}`;
+    for (const targetUid of notifyUserIds) {
+      registerHook(() => {
+        notificationService
+          .send({
+            userId: targetUid,
+            type: 'shop_order_refunded',
+            actionUrl: '/profile/items?tab=orders',
+            message: `商城订单（${order.orderNo}，「${itemNameForNotice}」）已完成退款${reason ? `（原因：${reason}）` : ''}`,
+            metadata: {
+              orderNo: order.orderNo,
+              itemName: itemNameForNotice,
+              itemType,
+              reason,
+            },
+          })
+          .catch(() => {});
+      });
+    }
 
     return { order: updatedOrder, alreadyRefunded: false };
   };
@@ -1180,5 +1213,180 @@ export async function adminGrantShopItem({
     message: `已向 ${result.targetUser.name || result.targetUser.username} 发放「${result.item.name}」`,
     order: result.order,
     item: result.userItem,
+  };
+}
+
+/**
+ * 惰性清理用户针对指定商品已超时的 pending 订单（避免 15 分钟二维码过期后被 2 小时定时清理锁死）
+ */
+export async function cleanupStalePendingShopOrders(
+  { recipientUserId, itemId, payment = null } = {}
+) {
+  if (!recipientUserId || !itemId) return;
+  const pendingRows = await db
+    .select({
+      orderNo: shopOrders.orderNo,
+      paymentOrderNo: shopOrders.paymentOrderNo,
+      createdAt: shopOrders.createdAt,
+    })
+    .from(shopOrders)
+    .where(
+      and(
+        eq(shopOrders.recipientUserId, recipientUserId),
+        eq(shopOrders.itemId, itemId),
+        eq(shopOrders.status, SHOP_ORDER_STATUSES.PENDING)
+      )
+    )
+    .limit(5);
+
+  if (pendingRows.length === 0) return;
+
+  const fallbackCutoff = Date.now() - 15 * 60 * 1000;
+  for (const row of pendingRows) {
+    try {
+      if (row.paymentOrderNo && payment?.expirePendingOrderIfStale) {
+        const res = await payment.expirePendingOrderIfStale(row.paymentOrderNo);
+        if (res.expired) {
+          await cancelOrder(row.orderNo, { reason: '待支付订单已超时自动关闭' });
+        }
+      } else if (new Date(row.createdAt).getTime() <= fallbackCutoff) {
+        await cancelOrder(row.orderNo, { reason: '待支付订单已超时自动关闭' });
+      }
+    } catch {
+      // 忽略单笔异常
+    }
+  }
+}
+
+/**
+ * 管理员单笔撤回商城手动发放（admin_grant）记录，并基于剩余有效订单精确重算用户道具/勋章有效期
+ */
+export async function adminRevokeShopGrant(
+  orderNo,
+  { operatorUserId = null, reason = '管理员撤回手动发放', shop = null } = {}
+) {
+  const cleanReason = String(reason || '').trim().slice(0, 200) || '管理员撤回手动发放';
+  const afterCommitHooks = [];
+
+  const result = await db.transaction(async (trx) => {
+    const now = new Date();
+    const [order] = await trx
+      .select()
+      .from(shopOrders)
+      .where(eq(shopOrders.orderNo, orderNo))
+      .for('update')
+      .limit(1);
+
+    if (!order) throw shopErr('订单不存在', 404, 'ORDER_NOT_FOUND');
+    if (order.paymentChannel !== 'admin_grant' && order.orderType !== 'admin_grant') {
+      throw shopErr('仅后台手动发放的记录支持撤回，付费订单请执行退款', 400, 'NOT_ADMIN_GRANT');
+    }
+    if (order.status === SHOP_ORDER_STATUSES.CANCELLED) {
+      return { order, alreadyRevoked: true };
+    }
+    if (order.status !== SHOP_ORDER_STATUSES.FULFILLED) {
+      throw shopErr(`当前记录状态（${order.status}）无法撤回`, 409, 'INVALID_ORDER_STATUS');
+    }
+
+    const snapshot = parseMetadata(order.itemSnapshot);
+    const itemType = snapshot.type || 'avatar_frame';
+    const fulfillmentMode = getFulfillmentModeByType(itemType);
+    const recipientUserId = order.recipientUserId || order.buyerUserId;
+
+    if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_INVENTORY && recipientUserId) {
+      await trx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`shop_own:${recipientUserId}:${order.itemId}`}))`
+      );
+      const [owned] = await trx
+        .select()
+        .from(userItems)
+        .where(and(eq(userItems.userId, recipientUserId), eq(userItems.itemId, order.itemId)))
+        .for('update')
+        .limit(1);
+      if (owned) {
+        await recomputeNonConsumableUserItemOnRefund(trx, {
+          owned,
+          recipientUserId,
+          itemId: order.itemId,
+          excludeOrderId: order.id,
+          now,
+        });
+      }
+    } else if (fulfillmentMode === FULFILLMENT_MODES.INSTANT_GRANT && recipientUserId) {
+      const handler = shop?.getFulfillmentHandler?.(itemType);
+      if (handler?.revoke) {
+        const itemMeta = parseMetadata(snapshot.metadata);
+        const remainingGrants = await listRemainingFulfilledGrants(trx, {
+          recipientUserId,
+          itemId: order.itemId,
+          badgeId: itemType === 'badge' && itemMeta?.badgeId ? Number(itemMeta.badgeId) : null,
+          excludeOrderId: order.id,
+        });
+        await handler.revoke({
+          tx: trx,
+          recipientUserId,
+          itemMeta,
+          order,
+          remainingGrants,
+          onAfterCommit: (fn) => {
+            if (typeof fn === 'function') afterCommitHooks.push(fn);
+          },
+        });
+      }
+    }
+
+    const prevMeta = parseMetadata(order.metadata);
+    const [updatedOrder] = await trx
+      .update(shopOrders)
+      .set({
+        status: SHOP_ORDER_STATUSES.CANCELLED,
+        metadata: JSON.stringify({
+          ...prevMeta,
+          revokedAt: now.toISOString(),
+          revokedBy: operatorUserId || null,
+          revokeReason: cleanReason,
+        }),
+      })
+      .where(eq(shopOrders.id, order.id))
+      .returning();
+
+    return {
+      order: updatedOrder,
+      alreadyRevoked: false,
+      recipientUserId,
+      itemName: snapshot.name || `商品 #${order.itemId}`,
+      itemType,
+    };
+  });
+
+  for (const hook of afterCommitHooks) {
+    try {
+      await hook();
+    } catch (err) {
+      console.error('[商城] 撤回手动发放提交后副作用执行失败:', err);
+    }
+  }
+
+  if (!result.alreadyRevoked && result.recipientUserId) {
+    notificationService
+      .send({
+        userId: result.recipientUserId,
+        type: 'shop_grant_revoked',
+        actionUrl: '/profile/items?tab=orders',
+        message: `管理员已撤回为您发放的「${result.itemName}」（原因：${cleanReason}）`,
+        metadata: {
+          orderNo: result.order.orderNo,
+          itemName: result.itemName,
+          itemType: result.itemType,
+          reason: cleanReason,
+        },
+      })
+      .catch(() => {});
+  }
+
+  return {
+    message: result.alreadyRevoked ? '该发放记录已撤回' : '已撤回该笔手动发放并重算用户权益',
+    order: result.order,
+    alreadyRevoked: result.alreadyRevoked,
   };
 }

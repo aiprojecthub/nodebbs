@@ -1,6 +1,7 @@
 'use client';
 
-import { Crown, Plus, Edit, Trash2, Shield, Sparkles, Ban, PauseCircle } from 'lucide-react';
+import { Crown, Plus, Edit, Trash2, Shield, Sparkles, Ban, PauseCircle, ExternalLink } from 'lucide-react';
+import Link from '@/components/common/Link';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -154,9 +155,19 @@ export function MembershipPlansTab({
                   <Shield className="h-3.5 w-3.5" />
                   绑定角色：
                   {plan.roleName ? (
-                    <span className="font-medium text-foreground">{plan.roleName}</span>
+                    <>
+                      <span className="font-medium text-foreground">{plan.roleName}</span>
+                      <Link
+                        href="/dashboard/roles"
+                        className="inline-flex items-center gap-0.5 text-primary hover:underline ml-1"
+                        title="前往角色管理配置该会员角色的功能权限"
+                      >
+                        配置权限
+                        <ExternalLink className="h-3 w-3" />
+                      </Link>
+                    </>
                   ) : (
-                    <span>未绑定</span>
+                    <span className="text-amber-600">未绑定（上架前需绑定专属角色）</span>
                   )}
                 </span>
                 {Array.isArray(plan.features) && plan.features.length > 0 && (
