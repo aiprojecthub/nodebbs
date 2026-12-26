@@ -362,6 +362,7 @@ export default async function userRoutes(fastify, options) {
       response: {
         200: {
           type: 'object',
+          additionalProperties: true,
           properties: {
             id: { type: 'number' },
             username: { type: 'string' },
@@ -460,8 +461,17 @@ export default async function userRoutes(fastify, options) {
       canManage = manageCheck.allowed;
     }
 
+    // 显式挑选公开资料字段，避免开启 additionalProperties 后透出邮箱/密码/IP 等内部列
     const userView = {
-      ...user,
+      id: user.id,
+      username: user.username,
+      name: user.name,
+      bio: user.bio,
+      avatar: user.avatar,
+      role: user.role,
+      createdAt: user.createdAt,
+      messagePermission: user.messagePermission,
+      contentVisibility: user.contentVisibility,
       isBanned: isEffectivelyBanned,
       // 封禁到期时间与原因仅对有用户管理权限的访问者返回
       bannedUntil: canManageUsers && isEffectivelyBanned ? user.bannedUntil : undefined,

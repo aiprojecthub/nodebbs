@@ -16,6 +16,7 @@ export function ProfileSendMessageSlot({ targetUser, blockStatus }) {
       recipientAvatar={targetUser.avatar}
       recipientAvatarFrame={targetUser.avatarFrame?.itemMetadata}
       recipientMessagePermission={targetUser.messagePermission}
+      availability={targetUser.conversationAvailability}
       variant="outline"
       className=""
       externalBlockStatus={blockStatus}

@@ -68,7 +68,8 @@ export function createMessageService(fastify, conversationService, governanceSer
    * @param {number[]} params.recipientIds
    * @param {string} [params.content='']
    * @param {boolean} [params.bypassPermissionCheck=false]
-   * @returns {Promise<{ allowed: boolean, statusCode?: number, reason?: string, isAdmin?: boolean, senderCreatedAt?: Date|null }>}
+   * @param {boolean} [params.ignoreSenderBan=false] - 仅用于主页按钮可见性预检，放行自身封禁以便前端展示禁用态
+   * @returns {Promise<{ allowed: boolean, statusCode?: number, reason?: string, isAdmin?: boolean, senderBanned?: boolean, senderCreatedAt?: Date|null }>}
    */
   async function checkCanSend({
     senderId,
@@ -76,6 +77,7 @@ export function createMessageService(fastify, conversationService, governanceSer
     recipientIds = [],
     content = '',
     bypassPermissionCheck = false,
+    ignoreSenderBan = false,
   }) {
     if (bypassPermissionCheck) {
       return { allowed: true, isAdmin: true };
@@ -104,7 +106,8 @@ export function createMessageService(fastify, conversationService, governanceSer
     if (!sender || sender.isDeleted) {
       return { allowed: false, statusCode: 403, reason: '当前账号不可用' };
     }
-    if (isActiveBan(sender)) {
+    const senderBanned = isActiveBan(sender);
+    if (senderBanned && !ignoreSenderBan) {
       return { allowed: false, statusCode: 403, reason: '账号已被封禁，无法发送消息' };
     }
 
@@ -207,6 +210,7 @@ export function createMessageService(fastify, conversationService, governanceSer
     return {
       allowed: true,
       hasBypass,
+      senderBanned,
       prePolicy,
       senderCreatedAt: sender.createdAt,
       senderProfile: {

@@ -1,6 +1,6 @@
 import fp from 'fastify-plugin';
 import { EVENTS } from '../../constants/events.js';
-import { registerUserAnonymizeHook } from '../../services/user/index.js';
+import { registerUserAnonymizeHook, userEnricher } from '../../services/user/index.js';
 import { createConversationService } from './services/conversationService.js';
 import { createGovernanceService } from './services/governanceService.js';
 import { createMessageService } from './services/messageService.js';
@@ -54,6 +54,42 @@ async function conversationsPlugin(fastify) {
       }
     },
     'conversations-preference-sync'
+  );
+
+  // 注册个人主页增强器：以站内信新表校准 messagePermission，并复用 checkCanSend 统一计算当前访问者的发信资格
+  userEnricher.registerProfile(
+    'conversations-profile',
+    async (userView, { request } = {}) => {
+      if (!userView?.id) return;
+
+      userView.messagePermission = await conversationService.getUserPreference(userView.id);
+
+      const viewerId = request?.user?.id || null;
+      if (!viewerId || viewerId === userView.id) {
+        userView.conversationAvailability = {
+          viewerId,
+          canMessage: false,
+          disabledByBan: false,
+          hasExistingConversation: false,
+        };
+        return;
+      }
+
+      const existingConv = await conversationService.getDirectConversation(viewerId, userView.id);
+      const check = await messageService.checkCanSend({
+        senderId: viewerId,
+        conversation: existingConv,
+        recipientIds: [userView.id],
+        ignoreSenderBan: true,
+      });
+
+      userView.conversationAvailability = {
+        viewerId,
+        canMessage: Boolean(check.allowed),
+        disabledByBan: Boolean(check.allowed && check.senderBanned),
+        hasExistingConversation: Boolean(existingConv?.lastMessageId),
+      };
+    }
   );
 
   // 注册站内信举报目标（附带上下文取证快照）

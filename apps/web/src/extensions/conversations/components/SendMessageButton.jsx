@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Mail } from 'lucide-react';
 import { toast } from 'sonner';
@@ -9,7 +9,7 @@ import { FormDialog } from '@/components/common/FormDialog';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import UserAvatar from '@/components/user/UserAvatar';
-import { conversationApi, blockedUsersApi } from '@/lib/api';
+import { conversationApi, blockedUsersApi, userApi } from '@/lib/api';
 import { isExtensionEnabled } from '@/extensions';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermission } from '@/hooks/usePermission';
@@ -24,21 +24,33 @@ export default function SendMessageButton({
   recipientAvatar,
   recipientAvatarFrame = null,
   recipientMessagePermission = 'everyone',
+  availability = null,
   variant = 'outline',
   className = 'w-full',
   externalBlockStatus = null,
 }) {
   const router = useRouter();
-  const { isAuthenticated, user, openLoginDialog, isBanned } = useAuth();
+  const { isAuthenticated, user, isBanned } = useAuth();
   const { hasPermission } = usePermission();
   const { enabled: conversationsEnabled } = useConversations();
   const hasBypass = hasPermission('conversation.bypass_privacy');
-  const canInitiate = hasBypass || hasPermission('conversation.initiate');
+  const hasSendOrInitiate =
+    hasBypass ||
+    hasPermission('conversation.initiate') ||
+    hasPermission('conversation.send');
+
   const [isOpen, setIsOpen] = useState(false);
   const [content, setContent] = useState('');
   const [sending, setSending] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
   const [checkingBlock, setCheckingBlock] = useState(!externalBlockStatus);
+  const [liveAvailability, setLiveAvailability] = useState(availability);
+  const prevBlockedByMeRef = useRef(externalBlockStatus?.blockedByMe);
+
+  // 同步外部传入的初始资格快照
+  useEffect(() => {
+    setLiveAvailability(availability);
+  }, [availability, recipientId]);
 
   // 检查拉黑状态（仅当 social 扩展启用时调用，若父组件已传入合并结果则跳过重复请求）
   useEffect(() => {
@@ -56,6 +68,7 @@ export default function SendMessageButton({
     } else {
       setCheckingBlock(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, user, recipientId, externalBlockStatus]);
 
   const checkBlockStatus = async () => {
@@ -69,39 +82,94 @@ export default function SendMessageButton({
     }
   };
 
-  // 如果是自己，不显示按钮（不能给自己发消息）
-  if (user && user.id === recipientId) {
+  // 客户端登录后（SSR 初始为访客快照）或在当前页取消拉黑后，重新拉取后端权威发信资格
+  useEffect(() => {
+    const prevBlockedByMe = prevBlockedByMeRef.current;
+    const currBlockedByMe = externalBlockStatus?.blockedByMe;
+    prevBlockedByMeRef.current = currBlockedByMe;
+
+    if (!isAuthenticated || !user?.id || user.id === recipientId || !recipientUsername) {
+      return;
+    }
+
+    const viewerMismatch =
+      Boolean(liveAvailability) &&
+      typeof liveAvailability.canMessage === 'boolean' &&
+      liveAvailability.viewerId !== user.id;
+    const justUnblockedOnPage = prevBlockedByMe === true && currBlockedByMe === false;
+
+    if (!viewerMismatch && !justUnblockedOnPage) {
+      return;
+    }
+
+    let cancelled = false;
+    userApi
+      .getProfile(recipientUsername)
+      .then((profile) => {
+        if (!cancelled && profile?.conversationAvailability) {
+          setLiveAvailability(profile.conversationAvailability);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isAuthenticated,
+    user?.id,
+    recipientId,
+    recipientUsername,
+    liveAvailability,
+    externalBlockStatus?.blockedByMe,
+  ]);
+
+  // 1. 未登录访客或访问本人主页时直接隐藏
+  if (!isAuthenticated || !user || user.id === recipientId) {
     return null;
   }
 
-  // 已登录用户若当前角色没有「发起新站内信」权限，隐藏陌生人主页发信按钮
-  if (isAuthenticated && !canInitiate) {
+  // 2. 无穿透权限时，当前页实时拉黑状态优先隐藏
+  if (!hasBypass && !checkingBlock && isBlocked) {
     return null;
   }
 
-  // 若无穿透权限，按全站开关、对方与自己的隐私设置及拉黑关系隐藏按钮
-  if (!hasBypass) {
-    if (conversationsEnabled === false) {
+  // 3. 优先消费后端 checkCanSend 产出的权威发信资格（需与当前登录用户匹配）
+  const hasAuthoritativeAvailability =
+    liveAvailability &&
+    typeof liveAvailability.canMessage === 'boolean' &&
+    liveAvailability.viewerId === user.id;
+
+  if (hasAuthoritativeAvailability) {
+    if (!liveAvailability.canMessage) {
+      return null;
+    }
+  } else {
+    // 兜底逻辑（非主页场景或登录切换过渡期）
+    if (!hasSendOrInitiate) {
       return null;
     }
 
-    if (
-      recipientMessagePermission &&
-      recipientMessagePermission !== 'everyone' &&
-      recipientMessagePermission !== 'existing_only'
-    ) {
-      return null;
-    }
+    if (!hasBypass) {
+      if (conversationsEnabled === false) {
+        return null;
+      }
 
-    if (user && user.messagePermission === 'disabled') {
-      return null;
-    }
+      if (
+        recipientMessagePermission &&
+        recipientMessagePermission !== 'everyone' &&
+        recipientMessagePermission !== 'existing_only'
+      ) {
+        return null;
+      }
 
-    if (!checkingBlock && isBlocked) {
-      return null;
+      if (user.messagePermission === 'disabled') {
+        return null;
+      }
     }
   }
 
+  const effectiveBanned = Boolean(isBanned || liveAvailability?.disabledByBan);
   const canSend = !sending && content.trim().length > 0;
 
   const handleSend = async () => {
@@ -142,11 +210,7 @@ export default function SendMessageButton({
   };
 
   const handleOpenChange = (open) => {
-    if (!isAuthenticated && open) {
-      openLoginDialog();
-      return;
-    }
-    if (isBanned && open) {
+    if (effectiveBanned && open) {
       toast.error('账号已被封禁，无法发送站内信');
       return;
     }
@@ -174,8 +238,8 @@ export default function SendMessageButton({
         className={className}
         variant={variant}
         onClick={() => handleOpenChange(true)}
-        disabled={isBanned}
-        title={isBanned ? '账号已被封禁，无法发送站内信' : undefined}
+        disabled={effectiveBanned}
+        title={effectiveBanned ? '账号已被封禁，无法发送站内信' : undefined}
       >
         <Mail className="h-4 w-4" />
         发送站内信
