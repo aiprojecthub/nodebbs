@@ -1,25 +1,34 @@
 'use client';
 
 import React from 'react';
-import { Lock, Zap, Award, Eye, EyeOff, Clock } from 'lucide-react';
+import { Lock, Zap, Award, Eye, EyeOff, Clock, Calendar } from 'lucide-react';
+import { Card } from '@/components/ui/card';
+import { Badge as UiBadge } from '@/components/ui/badge';
 import Time from '@/components/common/Time';
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
-} from "@/components/ui/tooltip";
+} from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 import { useOptionalDefaultCurrencyName } from '@/extensions/client';
-
+import {
+  getBadgeConditionText,
+  getBadgeDescription,
+  getBadgeEffectItems,
+  isDistinctConditionText,
+} from '../utils/badgeHelpers';
 
 /**
- * 勋章卡片组件
- * @param {Object} badge - 勋章数据
- * @param {boolean} isUnlocked - 是否已解锁
- * @param {boolean} isDisplayed - 是否设置为展示（已解锁时有效）
- * @param {number} userBadgeId - 用户勋章记录ID（用于更新展示设置）
- * @param {function} onToggleDisplay - 切换展示状态的回调
- * @param {boolean} isUpdating - 是否正在更新中
+ * 勋章卡片组件（上图下文实底卡片 + 轻量 Hover Tooltip + 点击打开详情弹窗）
+ * @param {Object} props
+ * @param {Object} props.badge - 勋章数据
+ * @param {boolean} [props.isUnlocked=false] - 是否已解锁
+ * @param {boolean} [props.isDisplayed=true] - 是否设置为展示（已解锁时有效）
+ * @param {number} [props.userBadgeId] - 用户勋章记录ID（用于更新展示设置）
+ * @param {function} [props.onToggleDisplay] - 切换展示状态的回调
+ * @param {function} [props.onSelect] - 点击卡片查看详情的回调
+ * @param {boolean} [props.isUpdating=false] - 是否正在更新中
  */
 export default function BadgeCard({
   badge,
@@ -27,52 +36,17 @@ export default function BadgeCard({
   isDisplayed = true,
   userBadgeId,
   onToggleDisplay,
+  onSelect,
   isUpdating = false,
 }) {
   const currencyName = useOptionalDefaultCurrencyName();
 
-  // 解析解锁条件
-  const condition = badge.unlockCondition ? JSON.parse(badge.unlockCondition) : {};
-  // 解析元数据获取效果
-  const metadata = typeof badge.metadata === 'string' 
-    ? (JSON.parse(badge.metadata || '{}')) 
-    : (badge.metadata || {});
-  const effects = metadata.effects || {};
+  const description = getBadgeDescription(badge);
+  const conditionText = getBadgeConditionText(badge);
+  const showSeparateCondition = isDistinctConditionText(description, conditionText);
+  const effectItems = getBadgeEffectItems(badge, currencyName);
+  const hasEffects = effectItems.length > 0;
 
-  // 格式化条件文本
-  const getConditionText = () => {
-     if (badge.category === 'manual') return '通过管理员发放或商城购买获得';
-     if (condition.type === 'checkin_streak') return `连续签到满 ${condition.threshold} 天`;
-     if (condition.type === 'post_count') return `累计发布 ${condition.threshold} 条回复`;
-     if (condition.type === 'topic_count') return `累计发布 ${condition.threshold} 个话题`;
-     if (condition.type === 'like_received_count') return `累计获得 ${condition.threshold} 次点赞`;
-     if (condition.type === 'registration_days') return `注册满 ${condition.threshold} 天`;
-     return badge.description || '探索社区以解锁此勋章';
-  };
-
-  const conditionText = getConditionText();
-
-  // 判断是否有被动效果
-  const hasEffects = Object.keys(effects).length > 0;
-  
-  // 渲染效果列表
-  const renderEffects = () => {
-    if (!hasEffects) return null;
-    return (
-      <div className="space-y-1 mt-2 pt-2 border-t border-border/50">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-500">
-           <Zap className="w-3 h-3 fill-current" /> 佩戴增益
-        </div>
-        <ul className="text-xs text-muted-foreground space-y-1 list-none">
-          {effects.checkInBonus > 0 && <li className="flex items-center gap-1"><span className="w-1 h-1 rounded-full bg-amber-500"/>签到奖励 +{effects.checkInBonus} {currencyName}</li>}
-          {effects.checkInBonusPercent > 0 && <li className="flex items-center gap-1"><span className="w-1 h-1 rounded-full bg-amber-500"/>签到奖励 +{effects.checkInBonusPercent}%</li>}
-          {effects.replyCostReductionPercent > 0 && <li className="flex items-center gap-1"><span className="w-1 h-1 rounded-full bg-amber-500"/>回复消耗 -{effects.replyCostReductionPercent}%</li>}
-        </ul>
-      </div>
-    );
-  };
-
-  // 处理展示开关切换
   const handleToggle = (e) => {
     e.stopPropagation();
     e.preventDefault();
@@ -81,123 +55,219 @@ export default function BadgeCard({
     }
   };
 
+  const handleToggleKeyDown = (e) => {
+    e.stopPropagation();
+  };
+
+  const handleCardClick = () => {
+    onSelect?.(badge);
+  };
+
+  const handleCardKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelect?.(badge);
+    }
+  };
+
+  const cardSubtitle = description || conditionText || '探索社区以解锁此勋章';
+
   return (
-    <TooltipProvider>
-      <Tooltip delayDuration={200}>
-        <TooltipTrigger asChild>
-          <div 
-            className={`
-              group relative flex flex-col items-center p-4 rounded-2xl border transition duration-500 cursor-default h-full isolate overflow-hidden
-              ${isUnlocked 
-                ? 'bg-linear-to-b from-card to-muted/20 border-primary/10 hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5 hover:-translate-y-1' 
-                : 'bg-muted/20 border-transparent hover:bg-muted/30 hover:border-border/30'
-              }
-            `}
-          >
-            {/* Glossy Effect (Unlocked only) */}
-            {isUnlocked && (
-              <div className="absolute inset-0 bg-linear-to-tr from-white/5 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
+    <Tooltip delayDuration={250}>
+      <TooltipTrigger asChild>
+        <Card
+          role={onSelect ? 'button' : undefined}
+          tabIndex={onSelect ? 0 : undefined}
+          onClick={onSelect ? handleCardClick : undefined}
+          onKeyDown={onSelect ? handleCardKeyDown : undefined}
+          aria-label={onSelect ? `查看勋章详情：${badge.name}` : undefined}
+          className={cn(
+            'group relative flex flex-col h-full overflow-hidden p-0 gap-0 shadow-sm transition-colors',
+            onSelect && 'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            isUnlocked
+              ? 'border-border/60 hover:border-primary/40'
+              : 'border-border/50 hover:border-border'
+          )}
+        >
+          {/* 顶部视觉预览区 + 状态角标 */}
+          <div
+            className={cn(
+              'relative w-full aspect-square border-b flex items-center justify-center overflow-hidden p-4',
+              isUnlocked
+                ? 'bg-primary/5 border-primary/15'
+                : 'bg-muted/25 border-border/40'
             )}
-
-            {/* Top Bar */}
-            <div className="w-full flex justify-between items-start min-h-6 mb-3 relative z-10">
-              {/* Effect Indicator */}
-              {hasEffects ? (
-                 <div className="p-1 rounded-full bg-amber-500/10 text-amber-500 ring-1 ring-amber-500/20">
-                   <Zap className="w-3.5 h-3.5 fill-current" />
-                 </div>
-              ) : <div />}
-
-              {/* Display Toggle Button */}
-              {isUnlocked && onToggleDisplay && (
-                <button 
-                  type="button"
-                  className={`
-                    p-1.5 rounded-full transition-colors duration-300 backdrop-blur-sm
-                    ${isDisplayed 
-                      ? 'bg-primary/10 text-primary ring-1 ring-primary/20 hover:bg-primary/20' 
-                      : 'bg-muted/50 text-muted-foreground ring-1 ring-border/50 hover:bg-muted hover:text-foreground'
-                    }
-                    ${isUpdating ? 'opacity-50 cursor-not-allowed animate-pulse' : 'cursor-pointer'}
-                  `}
-                  onClick={handleToggle}
-                  disabled={isUpdating}
-                  title={isDisplayed ? '点击隐藏' : '点击展示'}
-                >
-                  {isDisplayed ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                </button>
+          >
+            {/* 左上角：佩戴增益标识 */}
+            <div className="absolute top-2 left-2 z-10">
+              {hasEffects && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/12 text-amber-600 dark:text-amber-400 border border-amber-500/25 backdrop-blur-xs px-1.5 py-0.5 text-[10px] md:text-[11px] font-medium">
+                  <Zap className="h-3 w-3 fill-current shrink-0" />
+                  增益
+                </span>
               )}
             </div>
 
-            {/* Icon Area */}
-            <div className="relative w-full aspect-square mb-4 group-hover:scale-105 transition-transform duration-500">
-               {isUnlocked && (
-                 <div className="absolute inset-0 bg-primary/20 blur-3xl rounded-full opacity-0 group-hover:opacity-40 transition-opacity duration-700" />
-               )}
-               <img 
-                 src={badge.iconUrl} 
-                 alt={badge.name} 
-                 className={`
-                    w-full h-full object-contain relative z-10 filter drop-shadow-md transition duration-500
-                    ${!isUnlocked && 'grayscale opacity-30 contrast-75'}
-                 `}
-               />
-               {!isUnlocked && (
-                 <div className="absolute inset-0 flex items-center justify-center z-20">
-                   <div className="bg-background/80 backdrop-blur-sm p-2 rounded-full shadow-sm border border-border/50">
-                     <Lock className="w-4 h-4 text-muted-foreground" />
-                   </div>
-                 </div>
-               )}
+            {/* 右上角：展示开关（已解锁）或 未解锁标 */}
+            <div className="absolute top-2 right-2 z-10">
+              {isUnlocked && onToggleDisplay ? (
+                <button
+                  type="button"
+                  onClick={handleToggle}
+                  onKeyDown={handleToggleKeyDown}
+                  disabled={isUpdating}
+                  aria-label={isDisplayed ? '当前展示中，点击隐藏' : '当前已隐藏，点击展示'}
+                  title={isDisplayed ? '主页展示中（点击隐藏）' : '已隐藏（点击展示）'}
+                  className={cn(
+                    'inline-flex h-7 w-7 items-center justify-center rounded-full border backdrop-blur-xs transition-colors active:scale-[0.96]',
+                    isDisplayed
+                      ? 'bg-background/90 text-primary border-primary/25 hover:bg-primary/10'
+                      : 'bg-background/85 text-muted-foreground border-border/60 hover:text-foreground hover:bg-background',
+                    isUpdating ? 'opacity-50 cursor-not-allowed animate-pulse' : 'cursor-pointer'
+                  )}
+                >
+                  {isDisplayed ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                </button>
+              ) : !isUnlocked ? (
+                <span className="inline-flex items-center gap-1 rounded-md bg-background/85 backdrop-blur-xs border border-border/60 px-1.5 py-0.5 text-[10px] md:text-[11px] text-muted-foreground">
+                  <Lock className="h-2.5 w-2.5 shrink-0" />
+                  未解锁
+                </span>
+              ) : null}
             </div>
-            
-            {/* Text Area */}
-            <div className="relative z-10 w-full text-center space-y-1">
-                <h3 className={`font-bold text-sm truncate px-2 ${isUnlocked ? 'text-foreground' : 'text-muted-foreground'}`}>
-                {badge.name}
-                </h3>
-                
-                <div className="text-xs min-h-[1.5em] flex flex-col items-center justify-center gap-1 w-full">
-                {isUnlocked ? (
-                    <>
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 bg-primary/5 text-primary rounded-full border border-primary/10">
-                           <Award className="w-3 h-3" />
-                           已获得
-                      </span>
-                      {badge.expiresAt && (
-                        <span className="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400">
-                          <Clock className="w-2.5 h-2.5" />
-                          <Time date={badge.expiresAt} fromNow />到期
-                        </span>
-                      )}
-                    </>
-                ) : (
-                    <span className="text-muted-foreground/50 line-clamp-1 text-[11px]" title={conditionText}>
-                    {badge.description || conditionText}
-                    </span>
+
+            {/* 勋章主体图标 */}
+            {badge.iconUrl ? (
+              <img
+                src={badge.iconUrl}
+                alt={badge.name}
+                className={cn(
+                  'h-20 w-20 sm:h-24 sm:w-24 object-contain drop-shadow-sm transition-transform duration-300 group-hover:scale-105',
+                  !isUnlocked && 'grayscale opacity-55'
                 )}
-                </div>
+              />
+            ) : (
+              <Award
+                className={cn(
+                  'h-12 w-12',
+                  isUnlocked ? 'text-primary/60' : 'text-muted-foreground/35'
+                )}
+              />
+            )}
+          </div>
+
+          {/* 底部信息区：2 行完整标题 + 状态/条件摘要 */}
+          <div className="flex-1 flex flex-col p-3 md:p-3.5 text-center">
+            <h3
+              className={cn(
+                'text-sm md:text-[15px] font-semibold leading-snug line-clamp-2 break-words transition-colors group-hover:text-primary',
+                isUnlocked ? 'text-foreground' : 'text-muted-foreground'
+              )}
+              title={badge.name}
+            >
+              {badge.name}
+            </h3>
+
+            <div className="mt-1.5 flex-1 flex flex-col items-center justify-end gap-1">
+              {isUnlocked ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-center gap-1">
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full border',
+                        isDisplayed
+                          ? 'bg-primary/8 text-primary border-primary/15'
+                          : 'bg-muted/60 text-muted-foreground border-border/60'
+                      )}
+                    >
+                      <Award className="h-3 w-3 shrink-0" />
+                      {isDisplayed ? '已获得' : '已隐藏'}
+                    </span>
+                  </div>
+                  {badge.expiresAt && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400 tabular-nums">
+                      <Clock className="h-3 w-3 shrink-0" />
+                      <Time date={badge.expiresAt} fromNow />到期
+                    </span>
+                  )}
+                </>
+              ) : (
+                <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2 min-h-[2.25rem] break-words">
+                  {cardSubtitle}
+                </p>
+              )}
             </div>
           </div>
-        </TooltipTrigger>
-        <TooltipContent 
-          side="bottom" 
-          arrowClassName="fill-background/95 bg-background/95" 
-          className="max-w-55 p-4 bg-background/95 backdrop-blur-xl border-border/50 shadow-xl z-50"
-        >
-           <div className="space-y-3">
-             <div className="space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-primary/80">
-                  <Award className="w-3.5 h-3.5" /> 获取条件
-                </div>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                   {badge.description || conditionText}
-                </p>
-             </div>
-             {renderEffects()}
-           </div>
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+        </Card>
+      </TooltipTrigger>
+
+      <TooltipContent
+        side="top"
+        sideOffset={8}
+        arrowClassName="bg-popover fill-popover"
+        className="w-64 p-3.5 rounded-xl bg-popover text-popover-foreground border border-border shadow-lg text-left"
+      >
+        <div className="space-y-2.5">
+          {/* 标题 + 状态 */}
+          <div className="flex items-start justify-between gap-2">
+            <div className="font-semibold text-sm leading-snug text-popover-foreground break-words">
+              {badge.name}
+            </div>
+            <UiBadge
+              variant={isUnlocked ? 'default' : 'secondary'}
+              className="shrink-0 text-[10px] px-1.5 py-0 h-4.5 font-normal"
+            >
+              {isUnlocked ? '已获得' : '未解锁'}
+            </UiBadge>
+          </div>
+
+          {/* 简介 */}
+          {description && (
+            <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-wrap break-words">
+              {description}
+            </p>
+          )}
+
+          {/* 独立获取条件（避免与简介重复） */}
+          {showSeparateCondition && (
+            <div className="text-xs text-muted-foreground leading-relaxed">
+              <span className="font-medium text-popover-foreground/80">获取条件：</span>
+              {conditionText}
+            </div>
+          )}
+
+          {/* 佩戴增益 */}
+          {hasEffects && (
+            <div className="pt-2 border-t border-border/60 space-y-1">
+              <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                <Zap className="h-3 w-3 fill-current" />
+                <span>佩戴增益</span>
+              </div>
+              <ul className="space-y-1 text-xs text-muted-foreground list-none">
+                {effectItems.map((effect) => (
+                  <li key={effect.key} className="flex items-center gap-1.5 tabular-nums">
+                    <span className="h-1 w-1 rounded-full bg-amber-500 shrink-0" />
+                    <span>{effect.label}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* 底部时间 / 操作提示 */}
+          <div className="pt-2 border-t border-border/60 flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+            {isUnlocked && badge.earnedAt ? (
+              <span className="inline-flex items-center gap-1">
+                <Calendar className="h-3 w-3 shrink-0 opacity-75" />
+                <Time date={badge.earnedAt} format="YYYY.MM.DD" />
+              </span>
+            ) : (
+              <span>{isUnlocked ? '已收录' : '待解锁'}</span>
+            )}
+            <span className="text-primary/80">点击查看详情</span>
+          </div>
+        </div>
+      </TooltipContent>
+    </Tooltip>
   );
 }
