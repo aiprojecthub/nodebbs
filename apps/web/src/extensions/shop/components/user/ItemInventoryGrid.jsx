@@ -20,9 +20,9 @@ import { getItemTypeLabel } from '@/extensions/shop/utils/itemTypes';
 export function ItemInventoryGrid({ items, onEquip, onUnequip, actioningItemId, loading, itemType }) {
   if (loading) {
     return (
-      <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-4 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 xl:grid-cols-4">
         {Array.from({ length: 8 }).map((_, i) => (
-          <div key={i} className="aspect-[3/4] rounded-2xl bg-muted/20 animate-pulse border border-border/50" />
+          <div key={i} className="aspect-[3/4] rounded-xl bg-muted/20 animate-pulse border border-border/50" />
         ))}
       </div>
     );
@@ -50,7 +50,7 @@ export function ItemInventoryGrid({ items, onEquip, onUnequip, actioningItemId, 
   }
 
   return (
-    <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+    <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 xl:grid-cols-4">
       {items.map((item) => (
         <ItemInventoryCard
           key={item.id}

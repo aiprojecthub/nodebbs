@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { ShoppingCart } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
@@ -15,12 +15,15 @@ import { generateIdemKey } from '@/lib/commerce';
 import { useShopItems } from '@/extensions/shop/hooks/useShopItems';
 import { ItemTypeSelector } from '@/extensions/shop/components/shared/ItemTypeSelector';
 import { PurchaseDialog } from '@/extensions/shop/components/user/PurchaseDialog';
+import { ShopItemDetailDialog } from '@/extensions/shop/components/user/ShopItemDetailDialog';
 import { ItemPurchaseSuccessDialog } from '@/extensions/shop/components/user/ItemPurchaseSuccessDialog';
 import { ITEM_TYPES, FULFILLMENT_MODES, isSingleOwnItemType } from '@/extensions/shop/utils/itemTypes';
 import { ShopItemGrid } from '@/extensions/shop/components/user/ShopItemGrid';
 
 export default function UserShopPage() {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { isAuthenticated, updateUser, openLoginDialog, checkAuth } = useAuth();
   const { isWalletEnabled } = useLedger();
   const currencyName = useDefaultCurrencyName();
@@ -31,6 +34,14 @@ export default function UserShopPage() {
   const [buyMode, setBuyMode] = useState('buy');
   const [isBuying, setIsBuying] = useState(false);
   const checkoutIdemKeyRef = useRef(null);
+
+  // 商品详情弹窗与 URL ?item=<id> 深链状态
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailItem, setDetailItem] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const detailFetchSeqRef = useRef(0);
+  const detailItemRef = useRef(null);
+  const itemsRef = useRef([]);
   
   // 勋章解锁状态
   const [unlockedBadge, setUnlockedBadge] = useState(null);
@@ -57,6 +68,81 @@ export default function UserShopPage() {
     limit: pageSize,
   });
   const totalPages = Math.max(1, Math.ceil((total || 0) / pageSize));
+  itemsRef.current = items;
+  detailItemRef.current = detailItem;
+
+  const rawItemParam = searchParams.get('item');
+  const parsedItemId = rawItemParam ? Number(rawItemParam) : NaN;
+  const urlItemId = Number.isInteger(parsedItemId) && parsedItemId > 0 ? parsedItemId : null;
+
+  const updateItemQueryParam = useCallback(
+    (nextItemId) => {
+      const params = new URLSearchParams(searchParams.toString());
+      const currentVal = params.get('item');
+      const nextVal = nextItemId ? String(nextItemId) : null;
+      if (currentVal === nextVal) return;
+
+      if (nextVal) {
+        params.set('item', nextVal);
+      } else {
+        params.delete('item');
+      }
+      const nextQuery = params.toString();
+      router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
+    },
+    [pathname, router, searchParams]
+  );
+
+  // 监听 URL ?item=<id> 变化：打开详情弹窗并校验/刷新实时库存与持有状态
+  useEffect(() => {
+    if (!urlItemId) {
+      detailFetchSeqRef.current += 1;
+      setDetailOpen(false);
+      setDetailLoading(false);
+      setDetailItem(null);
+      if (rawItemParam !== null) {
+        updateItemQueryParam(null);
+      }
+      return;
+    }
+
+    const cachedItem =
+      (detailItemRef.current?.id === urlItemId ? detailItemRef.current : null) ||
+      itemsRef.current.find((entry) => entry.id === urlItemId) ||
+      null;
+
+    setDetailOpen(true);
+    if (cachedItem) {
+      setDetailItem(cachedItem);
+      setDetailLoading(false);
+    } else {
+      setDetailItem(null);
+      setDetailLoading(true);
+    }
+
+    const seq = ++detailFetchSeqRef.current;
+    shopApi
+      .getItem(urlItemId)
+      .then((freshItem) => {
+        if (seq !== detailFetchSeqRef.current) return;
+        setDetailItem(freshItem);
+        setDetailLoading(false);
+        setItems((prevItems) =>
+          prevItems.map((entry) => (entry.id === freshItem.id ? { ...entry, ...freshItem } : entry))
+        );
+      })
+      .catch((err) => {
+        if (seq !== detailFetchSeqRef.current) return;
+        setDetailLoading(false);
+        if (!cachedItem) {
+          toast.error(err?.message || '商品不存在或已下架');
+          setDetailOpen(false);
+          setDetailItem(null);
+          updateItemQueryParam(null);
+        }
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlItemId, isAuthenticated]);
   
   const paymentService = clientExtensionRegistry.getService('payment');
   const PaymentCheckoutDialog = paymentService?.CheckoutDialog;
@@ -80,6 +166,22 @@ export default function UserShopPage() {
     }
   }, [isAuthenticated, paymentService]);
 
+  const handleSelectItem = (item) => {
+    if (!item?.id) return;
+    setDetailItem(item);
+    setDetailOpen(true);
+    updateItemQueryParam(item.id);
+  };
+
+  const handleDetailOpenChange = (nextOpen) => {
+    if (!nextOpen) {
+      detailFetchSeqRef.current += 1;
+      setDetailOpen(false);
+      setDetailLoading(false);
+      updateItemQueryParam(null);
+    }
+  };
+
   const handleBuyClick = (item, mode = 'buy') => {
     if (!isAuthenticated) {
       openLoginDialog?.();
@@ -89,6 +191,11 @@ export default function UserShopPage() {
     setSelectedItem(item);
     setBuyMode(mode);
     setBuyDialogOpen(true);
+  };
+
+  const handlePurchaseFromDetail = (item, mode = 'buy') => {
+    handleDetailOpenChange(false);
+    handleBuyClick(item, mode);
   };
 
   const handleBuy = async (data = {}) => {
@@ -255,6 +362,7 @@ export default function UserShopPage() {
           items={items}
           accounts={accounts}
           paymentProviders={paymentProviders}
+          onSelectItem={handleSelectItem}
           onPurchase={handleBuyClick}
           isAuthenticated={isAuthenticated}
           loading={loading}
@@ -283,6 +391,21 @@ export default function UserShopPage() {
           </div>
         )}
       </ItemTypeSelector>
+
+      {/* 商品详情弹窗 */}
+      <ShopItemDetailDialog
+        open={detailOpen}
+        onOpenChange={handleDetailOpenChange}
+        item={detailItem}
+        loading={detailLoading}
+        account={
+          detailItem
+            ? accounts.find((a) => a.currency.code === detailItem.currencyCode) || null
+            : null
+        }
+        hasExternalPayment={Array.isArray(paymentProviders) && paymentProviders.length > 0}
+        onPurchase={handlePurchaseFromDetail}
+      />
 
       {/* 购买对话框 */}
       <PurchaseDialog

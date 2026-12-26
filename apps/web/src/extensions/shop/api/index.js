@@ -6,6 +6,10 @@ export const shopApi = {
     return apiClient.get('/shop/items', params);
   },
 
+  async getItem(itemId) {
+    return apiClient.get(`/shop/items/${itemId}`);
+  },
+
   async buyItem(itemId, quantity = 1, optionsOrKey) {
     const opts =
       typeof optionsOrKey === 'string'

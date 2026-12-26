@@ -494,10 +494,13 @@ export function ShopItemFormDialog({
               id="shopItemDescription"
               value={formData.description}
               onChange={(e) => setFormData((prev) => ({ ...prev, description: e.target.value }))}
-              placeholder="简短介绍商品用途或权益（选填）"
-              rows={2}
-              className="resize-none"
+              placeholder="介绍商品用途、权益或发货说明（选填，支持换行）"
+              rows={4}
+              className="resize-y min-h-24"
             />
+            <p className="text-[11px] text-muted-foreground">
+              商品列表展示前 2 行摘要，点击进入商品详情弹窗后完整展示（保留换行）。
+            </p>
           </div>
         </div>
 

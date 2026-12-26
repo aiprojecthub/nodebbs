@@ -9,6 +9,7 @@ export function ShopItemGrid({
   items,
   accounts = [],
   paymentProviders = [],
+  onSelectItem,
   onPurchase,
   isAuthenticated,
   loading,
@@ -17,9 +18,9 @@ export function ShopItemGrid({
 
   if (loading) {
     return (
-      <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 xl:grid-cols-4">
         {Array.from({ length: 8 }).map((_, i) => (
-          <div key={i} className="aspect-[3/4] rounded-2xl bg-muted/20 animate-pulse border border-border/50" />
+          <div key={i} className="aspect-[3/4] rounded-xl bg-muted/20 animate-pulse border border-border/50" />
         ))}
       </div>
     );
@@ -41,7 +42,7 @@ export function ShopItemGrid({
   }
 
   return (
-    <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+    <div className="grid grid-cols-2 gap-3 md:gap-4 md:grid-cols-3 xl:grid-cols-4">
       {items.map((item) => {
         const account = accounts.find((a) => a.currency.code === item.currencyCode) || null;
         const balance = account?.balance ?? 0;
@@ -52,6 +53,7 @@ export function ShopItemGrid({
             userBalance={balance}
             account={account}
             hasExternalPayment={hasExternalPayment}
+            onSelect={onSelectItem}
             onPurchase={onPurchase}
             isAuthenticated={isAuthenticated}
           />
