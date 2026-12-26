@@ -197,7 +197,6 @@ export default function DashboardShell({ children, version }) {
                       url={user.avatar}
                       name={user.name || user.username}
                       size="xs"
-                      frameMetadata={user.avatarFrame?.itemMetadata}
                     />
                     <span className="text-sm font-medium text-foreground hidden sm:inline max-w-24 truncate">
                       {user.name || user.username}

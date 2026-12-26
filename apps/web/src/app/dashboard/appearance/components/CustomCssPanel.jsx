@@ -27,8 +27,8 @@ const CSS_SNIPPETS = [
     code: `[data-nb="topic-feed"] {\n  box-shadow: 0 4px 20px -4px color-mix(in oklch, var(--foreground) 8%, transparent);\n}\n`,
   },
   {
-    name: '置顶左侧强调条',
-    code: `[data-nb="topic-card"][data-nb-pinned="true"] {\n  border-left: 3px solid var(--primary);\n}\n`,
+    name: '置顶区微阴影突出',
+    code: `[data-nb="topic-feed"][data-nb-group="pinned"] {\n  box-shadow: 0 2px 12px -2px color-mix(in oklch, var(--foreground) 7%, transparent);\n}\n`,
   },
   {
     name: '极简隐藏页脚',

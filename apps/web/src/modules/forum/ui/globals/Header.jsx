@@ -308,7 +308,6 @@ export default function Header() {
                           url={user?.avatar}
                           name={user?.name || user?.username}
                           size="sm"
-                          frameMetadata={user?.avatarFrame?.itemMetadata}
                         />
                         <ExtensionSlot
                           name="header.userAvatar.indicator"
@@ -318,16 +317,17 @@ export default function Header() {
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-60">
                       {/* 顶部身份卡：整块可点击直达个人主页 */}
-                      <DropdownMenuItem asChild className="p-2.5 cursor-pointer">
+                      <DropdownMenuItem asChild className="p-3 cursor-pointer">
                         <Link
                           href={`/users/${user?.username}`}
                           className="flex items-center justify-between gap-2.5 w-full"
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex items-center gap-3 min-w-0">
                             <UserAvatar
                               url={user?.avatar}
                               name={user?.name || user?.username}
-                              size="sm"
+                              size="md"
+                              className="shrink-0"
                               frameMetadata={user?.avatarFrame?.itemMetadata}
                             />
                             <div className="flex flex-col min-w-0">

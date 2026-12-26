@@ -202,10 +202,10 @@ export default function BadgeCard({
       </TooltipTrigger>
 
       <TooltipContent
+        variant="popover"
         side="top"
         sideOffset={8}
-        arrowClassName="bg-popover fill-popover"
-        className="w-64 p-3.5 rounded-xl bg-popover text-popover-foreground border border-border shadow-lg text-left"
+        className="w-64 p-3.5"
       >
         <div className="space-y-2.5">
           {/* 标题 + 状态 */}

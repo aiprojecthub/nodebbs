@@ -74,8 +74,7 @@ export const STARTER_THEME_TEMPLATES = [
         showHomeCategories: false,
         headerStyle: 'bordered',
       },
-      customCss:
-        '[data-nb="topic-card"][data-nb-pinned="true"] {\n  border-left: 3px solid var(--primary);\n}\n',
+      customCss: '',
     },
   },
   {
@@ -236,8 +235,7 @@ export const STARTER_THEME_TEMPLATES = [
         showHomeCategories: false,
         headerStyle: 'glass',
       },
-      customCss:
-        '[data-nb="topic-card"][data-nb-pinned="true"] {\n  border-left: 3px solid var(--primary);\n}\n',
+      customCss: '',
     },
   },
 ];

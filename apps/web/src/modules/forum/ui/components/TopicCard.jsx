@@ -32,9 +32,9 @@ function formatPlainSnippet(raw) {
     .trim();
 }
 
-export default function TopicCard({ topic, sort = 'latest' }) {
+export default function TopicCard({ topic, sort = 'latest', listStyle: listStyleOverride }) {
   const { layout } = useForumTheme();
-  const listStyle = layout?.topicListStyle || 'card';
+  const listStyle = listStyleOverride || layout?.topicListStyle || 'card';
   const isCompact = listStyle === 'compact';
   const isComfortable = listStyle === 'comfortable';
   const isGrid = listStyle === 'grid';
@@ -97,10 +97,7 @@ export default function TopicCard({ topic, sort = 'latest' }) {
         data-nb="topic-card"
         data-nb-pinned={isPinned ? 'true' : undefined}
         data-nb-density="grid"
-        className={cn(
-          'relative card-base overflow-hidden flex flex-col group transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-sm',
-          isPinned && 'bg-primary/[0.025] dark:bg-primary/[0.06] border-primary/25'
-        )}
+        className="relative card-base overflow-hidden flex flex-col group transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-sm"
       >
         {/* 有图话题：内嵌圆角 16:10 高清封面，保留呼吸留白与克制的图数角标 */}
         {hasCover && (
@@ -262,9 +259,8 @@ export default function TopicCard({ topic, sort = 'latest' }) {
         isCompact
           ? 'gap-2.5 px-3.5 py-2.5 hover:bg-muted/40'
           : isComfortable
-            ? 'gap-4 px-5 py-4 card-base hover:border-primary/35 hover:shadow-xs'
-            : 'gap-3.5 px-4 py-3.5 hover:bg-muted/40',
-        isPinned && 'bg-primary/[0.03] dark:bg-primary/[0.07]'
+            ? 'gap-4 px-5 py-4 card-base hover:border-foreground/20 hover:shadow-xs'
+            : 'gap-3.5 px-4 py-3.5 hover:bg-muted/40'
       )}
     >
       {/* 用户头像（z-10 保持独立可点） */}

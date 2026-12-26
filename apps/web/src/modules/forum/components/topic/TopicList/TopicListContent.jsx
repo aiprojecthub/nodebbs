@@ -46,11 +46,7 @@ export function TopicItem({ topic }) {
 
   return (
     <div
-      className={`p-3 sm:p-5 group relative transition-colors ${
-        isPinned
-          ? 'bg-primary/5 dark:bg-primary/10'
-          : 'hover:bg-accent/50'
-      }`}
+      className="p-3 sm:p-5 group relative transition-colors hover:bg-accent/50"
       style={{ contain: 'layout style' }}
     >
       <div className='flex items-start gap-3 sm:gap-4 w-full'>
@@ -63,9 +59,7 @@ export function TopicItem({ topic }) {
               size='md'
               className={
                 !topic.userAvatarFrame?.itemMetadata
-                  ? isPinned
-                    ? 'ring-2 ring-primary/20'
-                    : 'ring-2 ring-transparent group-hover:ring-primary/20 transition-shadow'
+                  ? 'ring-2 ring-transparent group-hover:ring-primary/20 transition-shadow'
                   : ''
               }
               frameMetadata={topic.userAvatarFrame?.itemMetadata}
@@ -226,17 +220,34 @@ export function TopicListContent({
     return <EmptyState />;
   }
 
+  const indexedTopics = topics.map((topic, index) => ({ topic, index }));
+  const pinnedEntries = indexedTopics.filter(({ topic }) => topic.isPinned);
+  const regularEntries = indexedTopics.filter(({ topic }) => !topic.isPinned);
+  const pinnedGroupInserts = pinnedEntries
+    .map(({ index }) => itemInserts?.[index])
+    .filter(Boolean);
+
+  const renderGroupCard = (entries, includeInserts) => (
+    <div className="content-card overflow-hidden w-full">
+      <div className="divide-y divide-border/60">
+        {entries.map(({ topic, index }) => (
+          <Fragment key={topic.id}>
+            {renderItem ? renderItem(topic, index) : <TopicItem topic={topic} />}
+            {includeInserts && itemInserts?.[index]}
+          </Fragment>
+        ))}
+      </div>
+    </div>
+  );
+
   return (
     <>
-      <div className='content-card overflow-hidden w-full'>
-        <div className='divide-y divide-border/60'>
-          {topics.map((topic, index) => (
-            <Fragment key={topic.id}>
-              {renderItem ? renderItem(topic, index) : <TopicItem topic={topic} />}
-              {itemInserts?.[index]}
-            </Fragment>
-          ))}
-        </div>
+      <div className="space-y-3 w-full">
+        {pinnedEntries.length > 0 && renderGroupCard(pinnedEntries, false)}
+        {pinnedGroupInserts.map((insert, idx) => (
+          <Fragment key={`pinned-insert-${idx}`}>{insert}</Fragment>
+        ))}
+        {regularEntries.length > 0 && renderGroupCard(regularEntries, true)}
       </div>
 
       {/* 分页 */}

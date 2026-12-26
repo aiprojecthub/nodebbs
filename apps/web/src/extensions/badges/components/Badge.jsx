@@ -109,10 +109,10 @@ export default function Badge({
         </div>
       </TooltipTrigger>
       <TooltipContent
+        variant="popover"
         side="bottom"
-        sideOffset={6}
-        arrowClassName="bg-popover fill-popover"
-        className="w-64 p-3.5 rounded-xl bg-popover text-popover-foreground border border-border shadow-lg text-left"
+        sideOffset={8}
+        className="w-64 p-3.5"
       >
         <div className="space-y-2.5">
           {/* 顶部图标 + 标题/时间 */}
