@@ -125,24 +125,29 @@ export default function UserRechargePage() {
     <div className="space-y-6">
       {/* Header */}
       <div className="relative overflow-hidden rounded-2xl bg-muted/30 border border-border/50 p-6">
-        <div className="flex flex-col md:flex-row items-center md:items-start justify-between gap-4">
-          <div className="space-y-2 text-center md:text-left">
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight flex items-center justify-center md:justify-start gap-3">
+        <div className="relative z-10 flex flex-col md:flex-row items-center md:items-start text-center md:text-left justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight text-foreground flex items-center justify-center md:justify-start gap-3">
               <span className="p-2 rounded-lg bg-primary/10 text-primary">
                 <CreditCard className="h-5 w-5" />
               </span>
               账户充值
             </h1>
-            <p className="text-sm text-muted-foreground">
+            <p className="text-muted-foreground text-sm md:text-base max-w-lg">
               支持支付宝与微信支付，付款后自动实时到账。
             </p>
           </div>
-          <Link href="/profile/wallet">
-            <Button variant="outline" className="gap-2">
-              <Wallet className="h-4 w-4" />
-              返回我的钱包
-            </Button>
-          </Link>
+          <div className="shrink-0">
+            <Link href="/profile/wallet">
+              <Button
+                variant="outline"
+                className="gap-2 bg-background/50 backdrop-blur-sm hover:bg-background/80 transition-colors border-border/50 shadow-sm"
+              >
+                <Wallet className="h-4 w-4" />
+                返回我的钱包
+              </Button>
+            </Link>
+          </div>
         </div>
       </div>
 

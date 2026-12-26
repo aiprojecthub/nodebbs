@@ -1,12 +1,16 @@
 import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/utils';
 import { getTransactionTypeLabel, getTransactionTypeColor } from '../../utils/transactionTypes';
 
 /**
  * Display transaction type badge
  * @param {Object} props
  * @param {string} props.type - Transaction type key
+ * @param {number} [props.amount] - Transaction amount
+ * @param {Object} [props.meta] - Parsed metadata
+ * @param {string} [props.className] - Additional className
  */
-export function TransactionTypeBadge({ type, amount, meta }) {
+export function TransactionTypeBadge({ type, amount, meta, className }) {
   let label = getTransactionTypeLabel(type);
   let variant = getTransactionTypeColor(type);
 
@@ -36,7 +40,7 @@ export function TransactionTypeBadge({ type, amount, meta }) {
   }
 
   return (
-    <Badge variant={variant} className="text-sm border-0">
+    <Badge variant={variant} className={cn('text-sm border-0', className)}>
       {label}
     </Badge>
   );
