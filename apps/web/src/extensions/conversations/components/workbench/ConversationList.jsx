@@ -129,7 +129,7 @@ export function ConversationList({
       </div>
 
       {/* 会话列表体 */}
-      <div className="flex-1 overflow-y-auto divide-y divide-border/40 pb-[env(safe-area-inset-bottom,0px)] sm:pb-0">
+      <div className="flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom,0px)] sm:pb-0">
         {loading && conversations.length === 0 ? (
           <Loading text="加载会话..." className="py-16" />
         ) : conversations.length === 0 ? (
@@ -157,7 +157,7 @@ export function ConversationList({
             )}
           </div>
         ) : (
-          <>
+          <div className="p-2 space-y-1">
             {conversations.map((conv) => {
               const isActive = Number(activeConversationId) === Number(conv.id);
               const hasUnread = Number(conv.unreadCount) > 0;
@@ -188,18 +188,14 @@ export function ConversationList({
                     }
                   }}
                   className={cn(
-                    'group relative flex items-center gap-3 px-3.5 py-3 transition-colors cursor-pointer select-none',
+                    'group relative flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors cursor-pointer select-none',
                     isActive
-                      ? 'bg-primary/10'
+                      ? 'bg-accent'
                       : conv.isPinned
                         ? 'bg-muted/35 hover:bg-muted/60'
                         : 'hover:bg-muted/50'
                   )}
                 >
-                  {isActive && (
-                    <div className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-primary" />
-                  )}
-
                   <div className="relative shrink-0">
                     <UserAvatar
                       url={displayAvatar}
@@ -365,7 +361,7 @@ export function ConversationList({
                 </Button>
               </div>
             )}
-          </>
+          </div>
         )}
       </div>
     </aside>

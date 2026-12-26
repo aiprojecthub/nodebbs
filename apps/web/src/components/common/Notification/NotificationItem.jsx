@@ -121,6 +121,7 @@ function NotificationSummaryLine({
   display,
   linkActor = false,
   compact = false,
+  unread = false,
 }) {
   return (
     <div
@@ -147,14 +148,26 @@ function NotificationSummaryLine({
         (linkActor && actorHref ? (
           <Link
             href={actorHref}
-            className="font-medium text-foreground hover:text-primary transition-colors"
+            className={cn(
+              'text-foreground hover:text-primary transition-colors',
+              unread ? 'font-semibold' : 'font-medium'
+            )}
           >
             {actorName}
           </Link>
         ) : (
-          <span className="font-medium text-foreground">{actorName}</span>
+          <span className={cn('text-foreground', unread ? 'font-semibold' : 'font-medium')}>
+            {actorName}
+          </span>
         ))}
-      <span className="text-muted-foreground break-words">{display.text}</span>
+      <span
+        className={cn(
+          'break-words',
+          unread ? 'text-foreground/90 font-medium' : 'text-muted-foreground'
+        )}
+      >
+        {display.text}
+      </span>
     </div>
   );
 }
@@ -318,33 +331,13 @@ export default function NotificationItem({
     );
   }
 
-  // variant === 'card'（通知中心页）
+  // variant === 'card'（通知中心页：统一中性卡片，仅靠小圆点与字体层级区分未读态）
   const linkLabel = display.targetTitle || display.actionLabel || '查看详情';
+  const isUnread = !notification.isRead;
 
   return (
-    <div
-      className={cn(
-        'card-base group relative overflow-hidden transition-colors',
-        !notification.isRead
-          ? 'border-primary/35'
-          : 'hover:border-border/80'
-      )}
-    >
-      {/* 未读左侧主色强调条 */}
-      {!notification.isRead && (
-        <span
-          aria-hidden="true"
-          className="absolute inset-y-0 left-0 w-1 bg-primary pointer-events-none"
-        />
-      )}
-
-      {/* 内部叠加微弱主色底（保留外层 .card-base 实底不透底） */}
-      <div
-        className={cn(
-          'p-3.5 sm:p-4 flex items-start gap-3',
-          !notification.isRead && 'bg-primary/[0.03]'
-        )}
-      >
+    <div className="card-base group p-3.5 sm:p-4 hover:border-border/80 transition-colors">
+      <div className="flex items-start gap-3">
         <div className="relative shrink-0 mt-0.5">
           <NotificationAvatar
             showUserActor={showUserActor}
@@ -356,8 +349,8 @@ export default function NotificationItem({
             size="md"
             linkActor
           />
-          {!notification.isRead && (
-            <div
+          {isUnread && (
+            <span
               aria-label="未读"
               className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-primary rounded-full ring-2 ring-card"
             />
@@ -373,6 +366,7 @@ export default function NotificationItem({
                 actorHref={actorHref}
                 display={display}
                 linkActor
+                unread={isUnread}
               />
             </div>
 
@@ -380,7 +374,7 @@ export default function NotificationItem({
               <span className="text-xs text-muted-foreground whitespace-nowrap tabular-nums mr-1">
                 <Time date={notification.createdAt} fromNow />
               </span>
-              {!notification.isRead && onMarkAsRead && (
+              {isUnread && onMarkAsRead && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -423,12 +417,20 @@ export default function NotificationItem({
             <Link
               href={actionUrl}
               onClick={handleOpenLink}
-              className="text-sm text-primary hover:underline block line-clamp-2 break-words leading-snug"
+              className={cn(
+                'text-sm hover:text-primary hover:underline block line-clamp-2 break-words leading-snug transition-colors',
+                isUnread ? 'font-medium text-primary' : 'text-muted-foreground'
+              )}
             >
               {linkLabel}
             </Link>
           ) : display.targetTitle ? (
-            <p className="text-sm text-muted-foreground line-clamp-2 break-words leading-snug">
+            <p
+              className={cn(
+                'text-sm line-clamp-2 break-words leading-snug',
+                isUnread ? 'font-medium text-foreground/85' : 'text-muted-foreground'
+              )}
+            >
               {display.targetTitle}
             </p>
           ) : null}
