@@ -1,12 +1,16 @@
 'use client';
 
+import { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { Plus } from 'lucide-react';
+import Link from '@/components/common/Link';
+import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PageHeader } from '@/components/common/PageHeader';
 import { CreatedTopics } from './components/CreatedTopics';
 import { FavoriteTopics } from './components/FavoriteTopics';
 
-export default function MyTopicsPage() {
+function MyTopicsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -29,9 +33,17 @@ export default function MyTopicsPage() {
       <PageHeader
         title="我的话题"
         description="查看发布和收藏的话题"
+        actions={
+          <Link href="/create">
+            <Button size="sm" className="gap-1.5">
+              <Plus className="h-4 w-4" />
+              发布新话题
+            </Button>
+          </Link>
+        }
       />
       <Tabs value={currentTab} onValueChange={handleTabChange}>
-        <TabsList className="mb-3">
+        <TabsList className="mb-4">
           <TabsTrigger value="created">我的发布</TabsTrigger>
           <TabsTrigger value="favorites">我的收藏</TabsTrigger>
         </TabsList>
@@ -45,5 +57,13 @@ export default function MyTopicsPage() {
         </TabsContent>
       </Tabs>
     </div>
+  );
+}
+
+export default function MyTopicsPage() {
+  return (
+    <Suspense fallback={null}>
+      <MyTopicsContent />
+    </Suspense>
   );
 }

@@ -135,18 +135,25 @@ export function FavoriteTopics() {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">排序：</span>
-          <Select value={sort} onValueChange={handleSortChange}>
-            <SelectTrigger className="w-32 h-8 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={UI_DEFAULT_SORT}>最近收藏</SelectItem>
-              <SelectItem value="latest_topic">最新发布</SelectItem>
-              <SelectItem value="popular">最热话题</SelectItem>
-            </SelectContent>
-          </Select>
+        <div className="flex items-center gap-3 shrink-0">
+          {!isLoading && (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              共 {totalCount} 篇
+            </span>
+          )}
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">排序：</span>
+            <Select value={sort} onValueChange={handleSortChange}>
+              <SelectTrigger className="w-32 h-9 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={UI_DEFAULT_SORT}>最近收藏</SelectItem>
+                <SelectItem value="latest_topic">最新发布</SelectItem>
+                <SelectItem value="popular">最热话题</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
       </div>
 

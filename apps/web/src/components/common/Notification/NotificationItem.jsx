@@ -324,14 +324,28 @@ export default function NotificationItem({
   return (
     <div
       className={cn(
-        'card-base group p-4 transition-colors',
+        'card-base group relative overflow-hidden transition-colors',
         !notification.isRead
-          ? 'border-primary/30 bg-primary/[0.04]'
+          ? 'border-primary/35'
           : 'hover:border-border/80'
       )}
     >
-      <div className="flex items-start gap-3">
-        <div className="relative shrink-0">
+      {/* 未读左侧主色强调条 */}
+      {!notification.isRead && (
+        <span
+          aria-hidden="true"
+          className="absolute inset-y-0 left-0 w-1 bg-primary pointer-events-none"
+        />
+      )}
+
+      {/* 内部叠加微弱主色底（保留外层 .card-base 实底不透底） */}
+      <div
+        className={cn(
+          'p-3.5 sm:p-4 flex items-start gap-3',
+          !notification.isRead && 'bg-primary/[0.03]'
+        )}
+      >
+        <div className="relative shrink-0 mt-0.5">
           <NotificationAvatar
             showUserActor={showUserActor}
             actorName={actorName}
@@ -345,75 +359,79 @@ export default function NotificationItem({
           {!notification.isRead && (
             <div
               aria-label="未读"
-              className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-primary rounded-full ring-2 ring-background"
+              className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 bg-primary rounded-full ring-2 ring-card"
             />
           )}
         </div>
 
-        <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-2 mb-1">
-            <NotificationSummaryLine
-              showUserActor={showUserActor}
-              actorName={actorName}
-              actorHref={actorHref}
-              display={display}
-              linkActor
-            />
-            <span className="text-xs text-muted-foreground whitespace-nowrap shrink-0">
-              <Time date={notification.createdAt} fromNow />
-            </span>
+        <div className="flex-1 min-w-0 space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 pt-0.5">
+              <NotificationSummaryLine
+                showUserActor={showUserActor}
+                actorName={actorName}
+                actorHref={actorHref}
+                display={display}
+                linkActor
+              />
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <span className="text-xs text-muted-foreground whitespace-nowrap tabular-nums mr-1">
+                <Time date={notification.createdAt} fromNow />
+              </span>
+              {!notification.isRead && onMarkAsRead && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => onMarkAsRead(notification.id)}
+                  disabled={isReadLoading || isDeleteLoading}
+                  aria-label="标记为已读"
+                  title="标记为已读"
+                  className="h-7 w-7 text-muted-foreground hover:text-primary hover:bg-primary/10"
+                >
+                  {isReadLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCheck className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              )}
+              {onDelete && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => onDelete(notification.id)}
+                  disabled={isDeleteLoading || isReadLoading}
+                  aria-label="删除通知"
+                  title="删除"
+                  className="h-7 w-7 text-muted-foreground/75 hover:text-destructive hover:bg-destructive/10"
+                >
+                  {isDeleteLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              )}
+            </div>
           </div>
 
           {actionUrl ? (
             <Link
               href={actionUrl}
               onClick={handleOpenLink}
-              className="text-sm text-primary hover:underline block mb-2 truncate"
+              className="text-sm text-primary hover:underline block line-clamp-2 break-words leading-snug"
             >
               {linkLabel}
             </Link>
           ) : display.targetTitle ? (
-            <p className="text-sm text-muted-foreground mb-2 truncate">
+            <p className="text-sm text-muted-foreground line-clamp-2 break-words leading-snug">
               {display.targetTitle}
             </p>
           ) : null}
-
-          <div className="flex items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity">
-            {!notification.isRead && onMarkAsRead && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => onMarkAsRead(notification.id)}
-                disabled={isReadLoading || isDeleteLoading}
-                className="h-7 px-2 text-xs gap-1"
-              >
-                {isReadLoading ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <CheckCheck className="h-3 w-3" />
-                )}
-                标记已读
-              </Button>
-            )}
-            {onDelete && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => onDelete(notification.id)}
-                disabled={isDeleteLoading || isReadLoading}
-                className="h-7 px-2 text-xs gap-1 text-destructive hover:text-destructive hover:bg-destructive/10"
-              >
-                {isDeleteLoading ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Trash2 className="h-3 w-3" />
-                )}
-                删除
-              </Button>
-            )}
-          </div>
         </div>
       </div>
     </div>

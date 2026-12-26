@@ -130,19 +130,26 @@ export function CreatedTopics() {
           })}
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">排序：</span>
-          <Select value={sortBy} onValueChange={handleSortChange}>
-            <SelectTrigger className="w-32 h-8 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="latest">最新回复</SelectItem>
-              <SelectItem value="newest">最新发布</SelectItem>
-              <SelectItem value="trending">热门话题</SelectItem>
-              <SelectItem value="popular">精华话题</SelectItem>
-            </SelectContent>
-          </Select>
+        <div className="flex items-center gap-3 shrink-0">
+          {!isLoading && (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              共 {totalCount} 篇
+            </span>
+          )}
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">排序：</span>
+            <Select value={sortBy} onValueChange={handleSortChange}>
+              <SelectTrigger className="w-32 h-9 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="latest">最新回复</SelectItem>
+                <SelectItem value="newest">最新发布</SelectItem>
+                <SelectItem value="trending">热门话题</SelectItem>
+                <SelectItem value="popular">精华话题</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
       </div>
 
