@@ -311,7 +311,24 @@ export async function getCreditRanking(options = {}) {
       .orderBy(desc(orderField))
       .limit(safeLimit);
 
-    return ranking;
+    if (ranking.length === 0) {
+      return ranking;
+    }
+
+    // 通过 userEnricher 批量增强头像框与展示角色（遵循扩展解耦边界）
+    const userStubs = ranking.map((row) => ({ id: row.userId }));
+    await userEnricher.enrichMany(userStubs);
+    const enrichedMap = new Map(userStubs.map((u) => [u.id, u]));
+
+    return ranking.map((row) => {
+      const enriched = enrichedMap.get(row.userId);
+      return {
+        ...row,
+        avatarFrame: enriched?.avatarFrame || null,
+        displayRole: enriched?.displayRole || null,
+        badges: enriched?.badges || [],
+      };
+    });
   } catch (error) {
     console.error('[奖励] 积分排行查询失败:', error);
     throw error;
@@ -350,17 +367,21 @@ export async function getUserCreditRank(userId, type = 'balance') {
   }
 
   const myValue = type === 'totalEarned' ? myRow.totalEarned : myRow.balance;
-  const [{ count: higherCount }] = await db
-    .select({ count: count() })
-    .from(sysAccounts)
-    .innerJoin(users, eq(sysAccounts.userId, users.id))
-    .where(and(
-      eq(sysAccounts.currencyCode, DEFAULT_CURRENCY_CODE),
-      eq(users.isDeleted, false),
-      eq(users.isBanned, false),
-      ne(users.role, 'admin'),
-      gt(orderField, myValue)
-    ));
+  const userStub = { id: myRow.userId };
+  const [[{ count: higherCount }]] = await Promise.all([
+    db
+      .select({ count: count() })
+      .from(sysAccounts)
+      .innerJoin(users, eq(sysAccounts.userId, users.id))
+      .where(and(
+        eq(sysAccounts.currencyCode, DEFAULT_CURRENCY_CODE),
+        eq(users.isDeleted, false),
+        eq(users.isBanned, false),
+        ne(users.role, 'admin'),
+        gt(orderField, myValue)
+      )),
+    userEnricher.enrich(userStub),
+  ]);
 
   return {
     rank: Number(higherCount) + 1,
@@ -370,5 +391,8 @@ export async function getUserCreditRank(userId, type = 'balance') {
     avatar: myRow.avatar,
     balance: myRow.balance,
     totalEarned: myRow.totalEarned,
+    avatarFrame: userStub.avatarFrame || null,
+    displayRole: userStub.displayRole || null,
+    badges: userStub.badges || [],
   };
 }

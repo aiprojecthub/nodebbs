@@ -1,42 +1,63 @@
 'use client';
 
-import { useSearchParams, useRouter, usePathname } from 'next/navigation';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useSearchParams, usePathname } from 'next/navigation';
+import Link from '@/components/common/Link';
+import { cn } from '@/lib/utils';
+
+const SORT_OPTIONS = [
+  { value: 'latest', label: '最新回复' },
+  { value: 'newest', label: '最新发布' },
+  { value: 'trending', label: '热门' },
+];
 
 /**
- * 话题排序标签页
- * 受控模式：始终从 URL searchParams 读取当前排序值，
- * 通过 router.push 更新 URL，避免 Radix asChild + Link 导航冲突。
+ * 话题排序切换器（轻量 Ghost 风格语义化导航链接）
+ * - 去掉外层灰底容器，未选中透明底浅灰字，选中项柔和中性圆角底 + 深色加粗
+ * - 使用真实 <Link> 支持 Next.js 预取、悬停预览与右键新窗口打开，切换时重置分页参数 p
  */
 export function TopicSortTabs({ defaultValue = 'latest', className }) {
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  // 始终以 URL 为数据源，确保受控状态与页面一致
-  const currentSort = searchParams.get('sort') || defaultValue;
+  const resolvedDefault = defaultValue || 'latest';
+  const currentSort = searchParams.get('sort') || resolvedDefault;
 
-  const handleValueChange = (value) => {
+  const buildHref = (value) => {
     const params = new URLSearchParams(searchParams.toString());
-    if (value === defaultValue) {
+    if (value === resolvedDefault) {
       params.delete('sort');
     } else {
       params.set('sort', value);
     }
-    // 切换排序时重置分页到第一页
     params.delete('p');
     const query = params.toString();
-    router.push(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    return query ? `${pathname}?${query}` : pathname;
   };
 
   return (
-    <Tabs value={currentSort} onValueChange={handleValueChange} className={className}>
-      <TabsList>
-        <TabsTrigger value="latest">最新回复</TabsTrigger>
-        <TabsTrigger value="newest">最新发布</TabsTrigger>
-        <TabsTrigger value="trending">热门</TabsTrigger>
-        <TabsTrigger value="popular">精华</TabsTrigger>
-      </TabsList>
-    </Tabs>
+    <nav
+      aria-label="话题排序"
+      className={cn('inline-flex items-center gap-0.5 flex-wrap', className)}
+    >
+      {SORT_OPTIONS.map((option) => {
+        const active = currentSort === option.value;
+        return (
+          <Link
+            key={option.value}
+            href={buildHref(option.value)}
+            scroll={false}
+            aria-current={active ? 'page' : undefined}
+            className={cn(
+              'inline-flex items-center justify-center h-7.5 px-2.5 rounded-md text-sm transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              active
+                ? 'bg-muted text-foreground font-semibold'
+                : 'text-muted-foreground font-medium hover:text-foreground hover:bg-muted/60'
+            )}
+          >
+            {option.label}
+          </Link>
+        );
+      })}
+    </nav>
   );
 }

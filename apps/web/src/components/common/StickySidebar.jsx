@@ -16,6 +16,7 @@ import {
   useBidirectionalSticky,
 } from '@/hooks/useBidirectionalSticky';
 import { X } from 'lucide-react';
+import { DrawerAppearanceFooter } from '@/components/common/ThemeSwitcher';
 
 /**
  * 移动端侧边栏共享协调器
@@ -279,6 +280,8 @@ export default function StickySidebar({
 
             {/* Portal 插槽：各 StickySidebar 将内容渲染到此容器，保留各自的 React Context */}
             <div ref={setSlotEl} className="flex-1 min-h-0 flex flex-col" />
+
+            <DrawerAppearanceFooter />
           </DrawerContent>
         </Drawer>
       )}

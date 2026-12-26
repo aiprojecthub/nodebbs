@@ -22,7 +22,9 @@ import AutoCheckIn from '@/extensions/rewards/components/AutoCheckIn';
 import { paymentApi } from '@/extensions/payment/api';
 import { badgesApi } from '@/extensions/badges/api';
 import { BadgeUnlockDialog } from '@/extensions/badges/components/BadgeUnlockDialog';
+import { UserBadgesSlot } from '@/extensions/badges/components/UserBadgesSlot';
 import { AvatarFrameSettingsLink } from '@/extensions/shop/components/user/AvatarFrameSettingsLink';
+import { HeaderShopMenuItem } from '@/extensions/shop/components/user/HeaderShopMenuItem';
 import {
   HeaderMembershipSubtitle,
   HeaderMembershipMenuItem,
@@ -32,7 +34,10 @@ import {
   useMembership,
 } from '@/extensions/membership/contexts/MembershipContext';
 import { Mail } from 'lucide-react';
-import { HeaderConversationsBadgeButton } from '@/extensions/conversations/components/HeaderConversationsSlots';
+import {
+  HeaderConversationsMenuItem,
+  HeaderConversationsAvatarDot,
+} from '@/extensions/conversations/components/HeaderConversationsSlots';
 import { ConversationsProvider } from '@/extensions/conversations/contexts/ConversationsContext';
 import { ProfileSendMessageSlot } from '@/extensions/conversations/components/ProfileSendMessageSlot';
 import { PrivacyConversationSection } from '@/extensions/conversations/components/PrivacyConversationSection';
@@ -111,12 +116,20 @@ const CLIENT_BINDINGS = {
       'profile.avatar.actions': [
         { key: 'avatar-frame-link', order: 10, component: AvatarFrameSettingsLink },
       ],
+      'header.userMenu.items': [
+        { key: 'shop-entry', order: 10, component: HeaderShopMenuItem },
+      ],
     },
   },
   badges: {
     service: {
       api: badgesApi,
       UnlockDialog: BadgeUnlockDialog,
+    },
+    slots: {
+      'user.badges': [
+        { key: 'user-badges-list', order: 10, component: UserBadgesSlot },
+      ],
     },
   },
   conversations: {
@@ -150,8 +163,11 @@ const CLIENT_BINDINGS = {
       },
     ],
     slots: {
-      'header.actions': [
-        { key: 'conversations-badge', order: 10, component: HeaderConversationsBadgeButton },
+      'header.userMenu.top': [
+        { key: 'conversations-menu-item', order: 10, component: HeaderConversationsMenuItem },
+      ],
+      'header.userAvatar.indicator': [
+        { key: 'conversations-avatar-dot', order: 10, component: HeaderConversationsAvatarDot },
       ],
       'user.profile.actions': [
         { key: 'send-message', order: 10, component: ProfileSendMessageSlot },

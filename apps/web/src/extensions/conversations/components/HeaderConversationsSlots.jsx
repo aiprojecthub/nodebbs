@@ -1,47 +1,56 @@
 'use client';
 
-import { usePathname } from 'next/navigation';
 import Link from '@/components/common/Link';
-import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Mail } from 'lucide-react';
-import { cn } from '@/lib/utils';
 import { useConversations } from '../contexts/ConversationsContext';
 
 /**
- * Header 顶栏独立站内信图标与未读角标插槽（与通知铃铛并列、职责分离）
+ * 用户下拉菜单顶部的站内信入口（全端统一，带实时未读数徽标）
  */
-export function HeaderConversationsBadgeButton({ isAuthenticated }) {
-  const pathname = usePathname();
+export function HeaderConversationsMenuItem({ user }) {
+  const { unreadCount, mutedUnread } = useConversations();
+
+  if (!user) return null;
+
+  const badgeCount = Math.max(0, unreadCount - mutedUnread);
+
+  return (
+    <DropdownMenuItem asChild className="cursor-pointer">
+      <Link href="/messages" className="flex items-center justify-between gap-2 w-full">
+        <span className="inline-flex items-center gap-2">
+          <Mail className="h-4 w-4" />
+          站内信
+        </span>
+        {badgeCount > 0 && (
+          <Badge
+            variant="destructive"
+            className="h-5 min-w-5 px-1.5 text-[11px] tabular-nums"
+          >
+            {badgeCount > 99 ? '99+' : badgeCount}
+          </Badge>
+        )}
+      </Link>
+    </DropdownMenuItem>
+  );
+}
+
+/**
+ * 顶栏用户头像右上角未读私信轻提示圆点（全端统一，提醒下拉菜单内有未读站内信）
+ */
+export function HeaderConversationsAvatarDot({ isAuthenticated }) {
   const { unreadCount, mutedUnread } = useConversations();
 
   if (!isAuthenticated) return null;
 
   const badgeCount = Math.max(0, unreadCount - mutedUnread);
-  const label = badgeCount > 0 ? `站内信（${badgeCount} 条未读）` : '站内信';
-  const isActive = pathname === '/messages' || pathname?.startsWith('/messages/');
+  if (badgeCount <= 0) return null;
 
   return (
-    <Link href="/messages" aria-label={label} title={label}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className={cn(
-          'relative h-9 w-9',
-          isActive && 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
-        )}
-      >
-        <Mail className="h-4 w-4" />
-        {badgeCount > 0 && (
-          <Badge
-            variant="destructive"
-            className="absolute -top-1 -right-1 h-5 min-w-5 flex items-center justify-center px-1 text-xs tabular-nums"
-          >
-            {badgeCount > 99 ? '99+' : badgeCount}
-          </Badge>
-        )}
-      </Button>
-    </Link>
+    <span
+      aria-label={`${badgeCount} 条未读站内信`}
+      className="absolute top-0.5 right-0.5 z-10 h-2.5 w-2.5 rounded-full bg-destructive ring-2 ring-card pointer-events-none"
+    />
   );
 }

@@ -2,9 +2,6 @@
 
 import { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Plus } from 'lucide-react';
-import Link from '@/components/common/Link';
-import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PageHeader } from '@/components/common/PageHeader';
 import { CreatedTopics } from './components/CreatedTopics';
@@ -33,14 +30,6 @@ function MyTopicsContent() {
       <PageHeader
         title="我的话题"
         description="查看发布和收藏的话题"
-        actions={
-          <Link href="/create">
-            <Button size="sm" className="gap-1.5">
-              <Plus className="h-4 w-4" />
-              发布新话题
-            </Button>
-          </Link>
-        }
       />
       <Tabs value={currentTab} onValueChange={handleTabChange}>
         <TabsList className="mb-4">

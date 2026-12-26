@@ -146,7 +146,6 @@ export function CreatedTopics() {
                 <SelectItem value="latest">最新回复</SelectItem>
                 <SelectItem value="newest">最新发布</SelectItem>
                 <SelectItem value="trending">热门话题</SelectItem>
-                <SelectItem value="popular">精华话题</SelectItem>
               </SelectContent>
             </Select>
           </div>
