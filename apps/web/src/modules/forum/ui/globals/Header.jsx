@@ -315,13 +315,13 @@ export default function Header() {
                         />
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-60">
-                      {/* 顶部身份卡：整块可点击直达个人主页 */}
-                      <DropdownMenuItem asChild className="p-3 cursor-pointer">
-                        <Link
-                          href={`/users/${user?.username}`}
-                          className="flex items-center justify-between gap-2.5 w-full"
-                        >
+                    <DropdownMenuContent align="end" className="w-64">
+                      {/* 顶部身份卡：整块可点击直达个人公开主页 */}
+                      <DropdownMenuItem
+                        asChild
+                        className="p-2.5 justify-between gap-2.5 cursor-pointer"
+                      >
+                        <Link href={`/users/${user?.username}`} className="w-full">
                           <div className="flex items-center gap-3 min-w-0">
                             <UserAvatar
                               url={user?.avatar}
@@ -337,15 +337,17 @@ export default function Header() {
                               <span className="text-xs text-muted-foreground font-normal truncate">
                                 @{user?.username}
                               </span>
-                              <ExtensionSlot
-                                name="header.userMenu.subtitle"
-                                slotProps={{ user }}
-                              />
                             </div>
                           </div>
                           <ChevronRight className="h-4 w-4 text-muted-foreground/60 shrink-0" />
                         </Link>
                       </DropdownMenuItem>
+
+                      {/* 顶部副信息插槽（如会员状态条，独立同级菜单项各自跳转） */}
+                      <ExtensionSlot
+                        name="header.userMenu.subtitle"
+                        slotProps={{ user }}
+                      />
 
                       <DropdownMenuSeparator />
 

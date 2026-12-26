@@ -8,32 +8,42 @@ import { formatMembershipExpiry } from '@/extensions/membership/utils/formatters
 import { useMembership } from '@/extensions/membership/contexts/MembershipContext';
 
 /**
- * Header 用户下拉菜单副标题插槽（展示当前会员等级与到期提示）
+ * Header 用户下拉菜单顶部会员状态条（独立可点，直达会员中心）
  */
 export function HeaderMembershipSubtitle({ user }) {
   if (!user?.membership) return null;
   const expiry = formatMembershipExpiry(user.membership);
 
   return (
-    <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium truncate">
-      <Crown
-        className="h-3 w-3 shrink-0"
-        style={{ color: user.membership.color || '#f59e0b' }}
-      />
-      <span style={{ color: user.membership.color || undefined }}>
-        {user.membership.planName}
-      </span>
-      {expiry && (
-        <span
-          className={cn(
-            'font-normal',
-            expiry.expiringSoon ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground',
-          )}
-        >
-          · {expiry.label}
+    <DropdownMenuItem
+      asChild
+      className="mt-1 px-2.5 py-1.5 justify-between gap-2 text-[11px] leading-none cursor-pointer rounded-md bg-muted/45 focus:bg-accent"
+    >
+      <Link href="/profile/membership" className="w-full">
+        <span className="inline-flex items-center gap-1.5 font-medium min-w-0">
+          <Crown
+            className="size-3 shrink-0"
+            style={{ color: user.membership.color || '#f59e0b' }}
+          />
+          <span
+            className="truncate"
+            style={{ color: user.membership.color || undefined }}
+          >
+            {user.membership.planName}
+          </span>
         </span>
-      )}
-    </span>
+        {expiry && (
+          <span
+            className={cn(
+              'shrink-0 font-normal tabular-nums',
+              expiry.expiringSoon ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground',
+            )}
+          >
+            {expiry.label}
+          </span>
+        )}
+      </Link>
+    </DropdownMenuItem>
   );
 }
 
