@@ -26,7 +26,7 @@ import {
 } from '@/lib/commerce';
 
 /**
- * 会员周期定价规格（SKU）创建/编辑弹窗
+ * 会员周期套餐（SKU）创建/编辑弹窗
  * - 按 ledger / payment 扩展启停自动控制可选支付方式
  * - 根据所选币种 precision 自动设置小数步长 step，修复小数货币无法输入问题
  */
@@ -387,7 +387,7 @@ export function MembershipSkuDialog({
             <Label htmlFor="skuActive" className="text-sm font-medium cursor-pointer">
               启用在售
             </Label>
-            <p className="text-xs text-muted-foreground">关闭后用户端隐藏该周期规格</p>
+            <p className="text-xs text-muted-foreground">关闭后用户端隐藏该周期套餐</p>
           </div>
           <Switch
             id="skuActive"

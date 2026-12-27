@@ -289,7 +289,7 @@ export function MembershipOrdersTable({
       : []),
     {
       key: 'planSnapshot',
-      label: '套餐',
+      label: '方案 / 周期',
       render: (snap, row) => {
         const note = getOrderReasonNote(row);
         return (

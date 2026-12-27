@@ -32,7 +32,7 @@ const EMPTY_FORM = {
 };
 
 /**
- * 会员等级创建/编辑弹窗（功能权益由绑定的 RBAC 角色统一承载，无冗余 entitlements 配置）
+ * 会员方案创建/编辑弹窗（功能权益由绑定的 RBAC 角色统一承载，无冗余 entitlements 配置）
  */
 export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = [], onSaved }) {
   const [form, setForm] = useState(EMPTY_FORM);
@@ -62,11 +62,11 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
 
   const handleSubmit = async () => {
     if (!form.name.trim()) {
-      toast.error('请填写等级名称');
+      toast.error('请填写方案名称');
       return;
     }
     if (!isEdit && !form.slug.trim()) {
-      toast.error('请填写等级标识（slug）');
+      toast.error('请填写方案标识（slug）');
       return;
     }
 
@@ -91,7 +91,7 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
       payload.roleId = null;
     } else if (form.roleId === 'none' || !form.roleId) {
       if (form.isActive) {
-        toast.error('上架状态的会员等级必须绑定专属 RBAC 角色');
+        toast.error('上架状态的会员方案必须绑定专属 RBAC 角色');
         return;
       }
       payload.roleId = null;
@@ -103,10 +103,10 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
     try {
       if (isEdit) {
         await membershipApi.admin.updatePlan(editingPlan.id, payload);
-        toast.success('会员等级已更新');
+        toast.success('会员方案已更新');
       } else {
         await membershipApi.admin.createPlan({ ...payload, slug: form.slug.trim() });
-        toast.success('会员等级已创建');
+        toast.success('会员方案已创建');
       }
       onOpenChange(false);
       onSaved?.();
@@ -121,16 +121,16 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
     <FormDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={isEdit ? '编辑会员等级' : '新建会员等级'}
-      description="会员等级通过绑定专属 RBAC 角色承载功能权限（如版块可见性、附件权限、头衔颜色等），不同等级使用唯一权重值区分高低阶。"
-      submitText={isEdit ? '保存修改' : '创建等级'}
+      title={isEdit ? '编辑会员方案' : '新建会员方案'}
+      description="每个会员方案绑定一个专属 RBAC 角色承载功能权限（如版块可见性、附件权限、头衔颜色等）。方案权重越高代表档位越高，多方案生效时优先展示权重最高的主身份。"
+      submitText={isEdit ? '保存修改' : '创建方案'}
       loading={saving}
       onSubmit={handleSubmit}
     >
       <div className="space-y-4 py-1">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1.5">
-            <Label htmlFor="planName">等级名称 *</Label>
+            <Label htmlFor="planName">方案名称 *</Label>
             <Input
               id="planName"
               value={form.name}
@@ -154,7 +154,7 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="space-y-1.5">
-            <Label htmlFor="planTier">等级权重（唯一）*</Label>
+            <Label htmlFor="planTier">方案权重（唯一）*</Label>
             <Input
               id="planTier"
               type="number"
@@ -187,7 +187,7 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
         </div>
 
         <div className="space-y-1.5">
-          <Label>绑定专属 RBAC 角色（上架等级必填，编辑等级将自动同步角色名称与主题色）*</Label>
+          <Label>绑定专属 RBAC 角色（上架方案必填，编辑方案将自动同步角色名称与主题色）*</Label>
           <Select
             value={form.roleId}
             onValueChange={(v) => setForm((p) => ({ ...p, roleId: v }))}
@@ -206,7 +206,7 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
                   const hasManualAssign = Boolean(!isCurrentRole && !r.boundPlanId && Number(r.assignedCount || 0) > 0);
                   const itemDisabled = boundToOther || hasManualAssign;
                   const suffix = boundToOther
-                    ? `（已绑定「${r.boundPlanName || '其他等级'}」）`
+                    ? `（已绑定「${r.boundPlanName || '其他方案'}」）`
                     : hasManualAssign
                       ? `（已手动分配给 ${r.assignedCount} 人，不可绑定）`
                       : '';
@@ -246,12 +246,12 @@ export function MembershipPlanDialog({ open, onOpenChange, editingPlan, roles = 
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="planDesc">等级简介</Label>
+          <Label htmlFor="planDesc">方案简介</Label>
           <Input
             id="planDesc"
             value={form.description}
             onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))}
-            placeholder="一句话描述该等级定位"
+            placeholder="一句话描述该方案定位"
           />
         </div>
 

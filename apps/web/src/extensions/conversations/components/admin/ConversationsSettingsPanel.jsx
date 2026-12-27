@@ -172,7 +172,7 @@ export function ConversationsSettingsPanel() {
           <div className="flex items-start gap-2.5 rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
             <Info className="h-4 w-4 shrink-0 mt-0.5 text-primary" />
             <p className="leading-relaxed">
-              以下限流、新建会话上限与账号冷却作为<strong>全站默认值</strong>生效。如需按角色或会员等级单独放宽/收紧，或关闭特定角色的发信/发起权，请前往{' '}
+              以下限流、新建会话上限与账号冷却作为<strong>全站默认值</strong>生效。如需按角色或会员方案单独放宽/收紧，或关闭特定角色的发信/发起权，请前往{' '}
               <Link href="/dashboard/roles" className="text-primary font-medium hover:underline">
                 角色与权限
               </Link>{' '}

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Loader2, Crown, AlertTriangle } from 'lucide-react';
+import { Loader2, Crown, AlertTriangle, Info } from 'lucide-react';
 import { FormDialog } from '@/components/common/FormDialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -58,9 +58,13 @@ export function MembershipCheckoutDialog({
   const higherTierMemberships = activeMemberships.filter(
     (m) => Number(m.plan?.tierLevel ?? 0) > Number(plan.tierLevel ?? 0)
   );
+  const lowerTierMemberships = activeMemberships.filter(
+    (m) => Number(m.plan?.tierLevel ?? 0) < Number(plan.tierLevel ?? 0)
+  );
   const hasHigherTier = higherTierMemberships.length > 0;
   const isRenewing = Boolean(ownedRecord && ownedRecord.expiresAt);
   const isUpgradingToLifetime = Boolean(isRenewing && !sku.durationDays);
+  const showLowerTierInfo = !hasHigherTier && !isRenewing && lowerTierMemberships.length > 0;
 
   let projectedExpiry = null;
   if (sku.durationDays) {
@@ -139,10 +143,11 @@ export function MembershipCheckoutDialog({
             <div className="flex items-start gap-2 text-amber-800 dark:text-amber-300">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <div className="space-y-0.5 leading-relaxed">
-                <div className="font-medium">您当前已持有更高阶会员</div>
+                <div className="font-medium">您当前已持有更高档位方案</div>
                 <p>
-                  您已生效「{higherTierMemberships.map((m) => m.plan?.name).filter(Boolean).join('、')}」。
-                  不同会员等级采用并行独立计时（不会折算或合并到高阶会员时长），请确认您确实需要额外开通本等级。
+                  您当前已开通「{higherTierMemberships.map((m) => m.plan?.name).filter(Boolean).join('、')}」。
+                  各方案有效期各自独立计算，不会折算或合并到高档位方案时长，请确认您确实需要
+                  {isRenewing ? '续费' : '额外开通'}本方案。
                 </p>
               </div>
             </div>
@@ -151,8 +156,21 @@ export function MembershipCheckoutDialog({
                 checked={ackHigherTier}
                 onCheckedChange={(v) => setAckHigherTier(Boolean(v))}
               />
-              <span>我已知晓并确认继续开通「{plan.name}」</span>
+              <span>
+                我已知晓并确认继续{isRenewing ? '续费' : '开通'}「{plan.name}」
+              </span>
             </label>
+          </div>
+        )}
+        {showLowerTierInfo && (
+          <div className="rounded-lg border border-primary/25 bg-primary/5 p-3 text-xs">
+            <div className="flex items-start gap-2 text-foreground/85">
+              <Info className="h-4 w-4 shrink-0 mt-0.5 text-primary" />
+              <p className="leading-relaxed">
+                您当前已开通「{lowerTierMemberships.map((m) => m.plan?.name).filter(Boolean).join('、')}」。
+                开通本方案后，原方案将继续保留并与新方案各自独立计算有效期（不折算差价），两项权益同时生效。
+              </p>
+            </div>
           </div>
         )}
         <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/50 p-3">

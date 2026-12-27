@@ -104,7 +104,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.optionalAuth],
     schema: {
       tags: ['membership'],
-      description: '获取会员等级与定价套餐列表',
+      description: '获取会员方案与周期套餐列表',
       querystring: {
         type: 'object',
         properties: { includeInactive: { type: 'boolean' } },
@@ -245,7 +245,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['membership', 'admin'],
-      description: '创建会员等级',
+      description: '创建会员方案',
       security: [{ bearerAuth: [] }],
       body: {
         type: 'object',
@@ -263,8 +263,8 @@ export default async function membershipRoutes(fastify) {
       action: OPLOG_ACTIONS.MEMBERSHIP_PLAN_UPDATE,
       targetType: OPLOG_TARGET_TYPES.SETTING,
       targetId: plan.id,
-      targetLabel: `会员等级: ${plan.name}`,
-      reason: '创建会员等级',
+      targetLabel: `会员方案: ${plan.name}`,
+      reason: '创建会员方案',
       metadata: { op: 'create_plan', slug: plan.slug, tierLevel: plan.tierLevel, roleId: plan.roleId },
     });
     return plan;
@@ -274,7 +274,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['membership', 'admin'],
-      description: '更新会员等级',
+      description: '更新会员方案',
       security: [{ bearerAuth: [] }],
       params: PLAN_ID_PARAMS,
       body: {
@@ -288,8 +288,8 @@ export default async function membershipRoutes(fastify) {
       action: OPLOG_ACTIONS.MEMBERSHIP_PLAN_UPDATE,
       targetType: OPLOG_TARGET_TYPES.SETTING,
       targetId: plan.id,
-      targetLabel: `会员等级: ${plan.name}`,
-      reason: '更新会员等级配置',
+      targetLabel: `会员方案: ${plan.name}`,
+      reason: '更新会员方案配置',
       metadata: { op: 'update_plan', tierLevel: plan.tierLevel, roleId: plan.roleId },
     });
     return plan;
@@ -299,7 +299,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['membership', 'admin'],
-      description: '删除会员等级',
+      description: '删除会员方案',
       security: [{ bearerAuth: [] }],
       params: PLAN_ID_PARAMS,
     },
@@ -309,8 +309,8 @@ export default async function membershipRoutes(fastify) {
       action: OPLOG_ACTIONS.MEMBERSHIP_PLAN_UPDATE,
       targetType: OPLOG_TARGET_TYPES.SETTING,
       targetId: request.params.planId,
-      targetLabel: `会员等级 #${request.params.planId}`,
-      reason: '删除会员等级',
+      targetLabel: `会员方案 #${request.params.planId}`,
+      reason: '删除会员方案',
       metadata: { op: 'delete_plan' },
     });
     return res;
@@ -320,7 +320,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['membership', 'admin'],
-      description: '为会员等级新增周期定价规格',
+      description: '为会员方案新增周期套餐',
       security: [{ bearerAuth: [] }],
       params: PLAN_ID_PARAMS,
       body: {
@@ -346,7 +346,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['membership', 'admin'],
-      description: '更新周期定价规格',
+      description: '更新周期套餐',
       security: [{ bearerAuth: [] }],
       params: SKU_ID_PARAMS,
       body: {
@@ -371,7 +371,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['membership', 'admin'],
-      description: '删除周期定价规格',
+      description: '删除周期套餐',
       security: [{ bearerAuth: [] }],
       params: SKU_ID_PARAMS,
     },
@@ -392,7 +392,7 @@ export default async function membershipRoutes(fastify) {
     preHandler: [fastify.requirePermission('dashboard.extensions')],
     schema: {
       tags: ['membership', 'admin'],
-      description: '获取可供会员等级绑定的非系统 RBAC 角色列表（无需额外 dashboard.roles 权限）',
+      description: '获取可供会员方案绑定的非系统 RBAC 角色列表（无需额外 dashboard.roles 权限）',
       security: [{ bearerAuth: [] }],
     },
   }, async () => {

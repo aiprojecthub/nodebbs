@@ -18,7 +18,7 @@ import { MembershipGrantDialog } from '@/extensions/membership/components/admin/
 import { MembershipOrdersTable } from '@/extensions/membership/components/shared/MembershipOrdersTable';
 
 /**
- * 管理后台：会员等级管理页（模块化拆分后的轻量装配容器）
+ * 管理后台：会员方案管理页（模块化拆分后的轻量装配容器）
  */
 export default function AdminMembershipPage() {
   const router = useRouter();
@@ -74,7 +74,7 @@ export default function AdminMembershipPage() {
       const res = await membershipApi.admin.getPlans();
       setPlans(res?.items || []);
     } catch (error) {
-      toast.error(error.message || '加载会员等级失败');
+      toast.error(error.message || '加载会员方案失败');
     } finally {
       setPlansLoading(false);
     }
@@ -114,7 +114,7 @@ export default function AdminMembershipPage() {
   const handleDeletePlan = async (plan) => {
     try {
       await membershipApi.admin.deletePlan(plan.id);
-      toast.success('会员等级已删除');
+      toast.success('会员方案已删除');
       fetchPlans();
       refreshMembershipPlans();
     } catch (error) {
@@ -200,7 +200,7 @@ export default function AdminMembershipPage() {
     <div className="space-y-6">
       <PageHeader
         title="会员管理"
-        description="配置会员等级、绑定专属 RBAC 角色与周期定价，管理用户会员有效期与订单。"
+        description="配置会员方案、绑定专属 RBAC 角色与周期套餐，管理用户会员有效期与订单。"
       />
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
@@ -208,7 +208,7 @@ export default function AdminMembershipPage() {
           <TabsList>
             <TabsTrigger value="plans" className="gap-1.5">
               <Crown className="h-4 w-4" />
-              等级与定价
+              方案与定价
             </TabsTrigger>
             <TabsTrigger value="members" className="gap-1.5">
               <Users className="h-4 w-4" />
@@ -230,7 +230,7 @@ export default function AdminMembershipPage() {
                 }}
               >
                 <Plus className="h-4 w-4 mr-1" />
-                新建等级
+                新建方案
               </Button>
             )}
             {activeTab === 'members' && (

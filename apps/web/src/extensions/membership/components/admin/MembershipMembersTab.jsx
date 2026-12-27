@@ -103,7 +103,7 @@ export function MembershipMembersTab({ plans = [], refreshKey = 0, onChanged }) 
     },
     {
       key: 'planName',
-      label: '会员等级',
+      label: '会员方案',
       render: (val, row) => (
         <span className="inline-flex items-center gap-1.5 text-sm font-medium">
           <Crown className="h-3.5 w-3.5" style={{ color: row.planColor || '#f59e0b' }} />
@@ -226,10 +226,10 @@ export function MembershipMembersTab({ plans = [], refreshKey = 0, onChanged }) 
               }}
             >
               <SelectTrigger className="w-40">
-                <SelectValue placeholder="全部等级" />
+                <SelectValue placeholder="全部方案" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">全部等级</SelectItem>
+                <SelectItem value="all">全部方案</SelectItem>
                 {plans.map((p) => (
                   <SelectItem key={p.id} value={String(p.id)}>
                     {p.name}

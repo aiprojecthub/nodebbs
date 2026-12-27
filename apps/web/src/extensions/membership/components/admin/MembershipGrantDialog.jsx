@@ -41,7 +41,7 @@ export function MembershipGrantDialog({ open, onOpenChange, plans = [], onGrante
 
   const handleSubmit = async () => {
     if (!selectedUser?.id || !planId) {
-      toast.error('请选择目标用户与会员等级');
+      toast.error('请选择目标用户与会员方案');
       return;
     }
     let parsedDays = null;
@@ -77,7 +77,7 @@ export function MembershipGrantDialog({ open, onOpenChange, plans = [], onGrante
       open={open}
       onOpenChange={onOpenChange}
       title="手动授予会员"
-      description="免费向指定用户开通或顺延对应等级会员时长并同步 RBAC 角色（不同等级并行独立计时）"
+      description="免费向指定用户开通或顺延对应会员方案时长并同步 RBAC 角色（不同方案并行独立计时）"
       submitText="确认授予"
       loading={granting}
       disabled={!selectedUser?.id || !planId}
@@ -92,10 +92,10 @@ export function MembershipGrantDialog({ open, onOpenChange, plans = [], onGrante
         />
 
         <div className="space-y-1.5">
-          <Label>会员等级 *</Label>
+          <Label>会员方案 *</Label>
           <Select value={planId} onValueChange={setPlanId}>
             <SelectTrigger>
-              <SelectValue placeholder="选择会员等级" />
+              <SelectValue placeholder="选择会员方案" />
             </SelectTrigger>
             <SelectContent>
               {plans.map((p) => (

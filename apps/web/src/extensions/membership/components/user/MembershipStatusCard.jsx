@@ -59,10 +59,10 @@ export function MembershipStatusCard({
                     当前会员将于 <Time date={active.expiresAt} /> 到期，续费可无缝顺延有效期。
                   </>
                 ) : (
-                  '您已享有该等级终身有效权益。'
+                  '您已享有该方案终身有效权益。'
                 )
               ) : (
-                '开通会员即自动解锁对应专属身份与社区特权，支持多等级并行生效。'
+                '开通会员即自动解锁专属身份标识与社区特权。'
               )}
             </p>
           </div>
@@ -86,7 +86,7 @@ export function MembershipStatusCard({
         {/* 并行生效的其他等级 */}
         {extraMemberships.length > 0 && (
           <div className="mt-4 pt-4 border-t border-border/60 space-y-2">
-            <div className="text-xs font-medium text-muted-foreground">同时生效的其他会员等级</div>
+            <div className="text-xs font-medium text-muted-foreground">其他生效中的会员</div>
             <div className="flex flex-wrap gap-2">
               {extraMemberships.map((item) => (
                 <div

@@ -12,7 +12,7 @@ import { formatFen, fallbackFormatCurrencyAmount } from '@/lib/commerce';
 import { cn } from '@/lib/utils';
 
 /**
- * 会员管理后台：等级与周期定价 Tab
+ * 会员管理后台：方案与周期套餐 Tab
  */
 export function MembershipPlansTab({
   plans = [],
@@ -47,14 +47,14 @@ export function MembershipPlansTab({
         <CardContent className="flex flex-col items-center justify-center py-14 text-center space-y-3">
           <Crown className="h-10 w-10 text-muted-foreground/40" />
           <div className="space-y-1">
-            <div className="font-medium">尚未配置任何会员等级</div>
+            <div className="font-medium">尚未配置任何会员方案</div>
             <p className="text-sm text-muted-foreground">
-              点击右上角「新建等级」创建会员计划并绑定 RBAC 角色与周期套餐。
+              点击右上角「新建方案」创建会员方案并绑定 RBAC 角色与周期套餐。
             </p>
           </div>
           <Button size="sm" onClick={onCreatePlan}>
             <Plus className="h-4 w-4 mr-1" />
-            新建等级
+            新建方案
           </Button>
         </CardContent>
       </Card>
@@ -137,8 +137,8 @@ export function MembershipPlansTab({
                     className="h-8 w-8 text-destructive hover:text-destructive"
                     onClick={async (e) => {
                       const ok = await confirm(e, {
-                        title: '删除会员等级',
-                        description: `确认删除等级「${plan.name}」及其所有周期定价吗？已有持有或订单记录将自动拦截。`,
+                        title: '删除会员方案',
+                        description: `确认删除方案「${plan.name}」及其所有周期套餐吗？已有持有或订单记录将自动拦截。`,
                         confirmText: '确认删除',
                         variant: 'destructive',
                       });
@@ -183,7 +183,7 @@ export function MembershipPlansTab({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-muted-foreground">
-                    周期定价 ({skus.length}
+                    周期套餐 ({skus.length}
                     {inactiveSkuCount > 0 ? ` · ${inactiveSkuCount} 个停售` : ''})
                   </span>
                   <Button variant="outline" size="sm" className="h-7 text-xs gap-1" onClick={() => onCreateSku(plan)}>
@@ -304,7 +304,7 @@ export function MembershipPlansTab({
                   </div>
                 ) : (
                   <div className="rounded-lg border border-dashed border-border py-4 text-center text-xs text-muted-foreground">
-                    暂未配置周期定价
+                    暂未配置周期套餐
                   </div>
                 )}
               </div>

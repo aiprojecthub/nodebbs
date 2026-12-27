@@ -147,7 +147,7 @@ async function assertValidMembershipRole(trx, roleId, excludePlanId = null) {
 
   if (bound) {
     throw memberErr(
-      `该 RBAC 角色已被会员等级「${bound.name}」绑定，请为每个等级绑定独立角色`,
+      `该 RBAC 角色已被会员方案「${bound.name}」绑定，请为每个方案绑定独立角色`,
       409,
       'DUPLICATE_PLAN_ROLE'
     );
@@ -179,7 +179,7 @@ async function assertUniqueTierLevel(trx, tierLevel, excludePlanId = null) {
 
   if (dup) {
     throw memberErr(
-      `等级权重 ${tierLevel} 已被「${dup.name}」占用，请使用不同的权重数值以区分高低阶`,
+      `方案权重 ${tierLevel} 已被「${dup.name}」占用，请使用不同的权重数值以区分档位`,
       409,
       'DUPLICATE_TIER_LEVEL'
     );
@@ -193,7 +193,7 @@ export async function createPlan(fastify, data) {
     .replace(/[^a-z0-9_-]/g, '');
   const name = String(data.name || '').trim();
   if (!slug || !name) {
-    throw memberErr('等级标识（slug）与名称不能为空', 400);
+    throw memberErr('方案标识（slug）与名称不能为空', 400);
   }
 
   const tierLevel = Math.max(1, Math.floor(Number(data.tierLevel) || 10));
@@ -208,7 +208,7 @@ export async function createPlan(fastify, data) {
       .where(eq(membershipPlans.slug, slug))
       .limit(1);
     if (dup) {
-      throw memberErr(`会员等级标识「${slug}」已存在`, 409, 'DUPLICATE_SLUG');
+      throw memberErr(`会员方案标识「${slug}」已存在`, 409, 'DUPLICATE_SLUG');
     }
 
     await assertUniqueTierLevel(tx, tierLevel);
@@ -286,12 +286,12 @@ export async function updatePlan(fastify, planId, data) {
       .where(eq(membershipPlans.id, planId))
       .for('update')
       .limit(1);
-    if (!existing) throw memberErr('会员等级不存在', 404);
+    if (!existing) throw memberErr('会员方案不存在', 404);
 
     const patch = {};
     if (data.name !== undefined) {
       const name = String(data.name || '').trim();
-      if (!name) throw memberErr('等级名称不能为空', 400);
+      if (!name) throw memberErr('方案名称不能为空', 400);
       patch.name = name.slice(0, 100);
     }
     if (data.description !== undefined) {
@@ -326,7 +326,7 @@ export async function updatePlan(fastify, planId, data) {
     const nextRoleId = patch.roleId !== undefined ? patch.roleId : existing.roleId;
     if (nextIsActive && !nextRoleId) {
       throw memberErr(
-        '上架状态的会员等级必须绑定专属 RBAC 角色（用于承载会员权益与社区公开标识）',
+        '上架状态的会员方案必须绑定专属 RBAC 角色（用于承载会员权益与社区公开标识）',
         400,
         'ACTIVE_PLAN_REQUIRES_ROLE'
       );
@@ -468,17 +468,17 @@ export async function deletePlan(planId, fastify = null) {
     ]);
 
     if (Number(memberCount) > 0) {
-      throw memberErr('该会员等级已有用户持有记录，无法删除，请改为停用', 409, 'PLAN_IN_USE');
+      throw memberErr('该会员方案已有用户持有记录，无法删除，请改为停用', 409, 'PLAN_IN_USE');
     }
     if (Number(orderCount) > 0) {
-      throw memberErr('该会员等级存在历史订单记录，无法删除，请改为停用', 409, 'PLAN_IN_USE');
+      throw memberErr('该会员方案存在历史订单记录，无法删除，请改为停用', 409, 'PLAN_IN_USE');
     }
 
     const deleted = await tx
       .delete(membershipPlans)
       .where(eq(membershipPlans.id, planId))
       .returning({ id: membershipPlans.id });
-    if (deleted.length === 0) throw memberErr('会员等级不存在', 404);
+    if (deleted.length === 0) throw memberErr('会员方案不存在', 404);
     return { message: '删除成功' };
   });
   await invalidatePublicPlansCache(fastify);
@@ -566,7 +566,7 @@ export async function createSku(planId, data, fastify = null) {
     .from(membershipPlans)
     .where(eq(membershipPlans.id, planId))
     .limit(1);
-  if (!plan) throw memberErr('会员等级不存在', 404);
+  if (!plan) throw memberErr('会员方案不存在', 404);
 
   const sanitized = await sanitizeSkuData(data, null, fastify);
   const [created] = await db
@@ -595,7 +595,7 @@ export async function updateSku(skuId, data, fastify = null) {
     .from(membershipSkus)
     .where(eq(membershipSkus.id, skuId))
     .limit(1);
-  if (!existing) throw memberErr('周期规格不存在', 404);
+  if (!existing) throw memberErr('周期套餐不存在', 404);
 
   const patch = await sanitizeSkuData(data, existing, fastify);
   const [updated] = await db
@@ -612,7 +612,7 @@ export async function deleteSku(skuId, fastify = null) {
     .delete(membershipSkus)
     .where(eq(membershipSkus.id, skuId))
     .returning({ id: membershipSkus.id });
-  if (deleted.length === 0) throw memberErr('周期规格不存在', 404);
+  if (deleted.length === 0) throw memberErr('周期套餐不存在', 404);
   await invalidatePublicPlansCache(fastify);
   return { message: '删除成功' };
 }

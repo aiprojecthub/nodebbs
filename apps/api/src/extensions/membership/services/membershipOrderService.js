@@ -48,9 +48,9 @@ async function loadPurchasableSkuAndPlan(tx, skuId) {
     .where(eq(membershipSkus.id, skuId))
     .limit(1);
 
-  if (!row) throw memberErr('所选会员周期规格不存在', 404, 'SKU_NOT_FOUND');
+  if (!row) throw memberErr('所选会员周期套餐不存在', 404, 'SKU_NOT_FOUND');
   if (!row.plan.isActive || !row.sku.isActive) {
-    throw memberErr('该会员等级或周期套餐暂未开放购买', 400, 'SKU_INACTIVE');
+    throw memberErr('该会员方案或周期套餐暂未开放购买', 400, 'SKU_INACTIVE');
   }
   return row;
 }
@@ -385,7 +385,7 @@ export async function fulfillMembershipOrder(
       .from(membershipPlans)
       .where(eq(membershipPlans.id, order.planId))
       .limit(1);
-    if (!plan) throw memberErr('关联会员等级不存在', 404, 'PLAN_NOT_FOUND');
+    if (!plan) throw memberErr('关联会员方案不存在', 404, 'PLAN_NOT_FOUND');
 
     const snapshot = order.planSnapshot || {};
     const durationDays = snapshot.durationDays ?? null;
@@ -582,7 +582,7 @@ export async function refundMembershipOrder(
     }
 
     // 基于该等级剩余有效订单精确重算会员状态与 RBAC 角色
-    let refundedPlanName = order.planSnapshot?.planName || '会员计划';
+    let refundedPlanName = order.planSnapshot?.planName || '会员方案';
     if (order.userId && order.status === 'fulfilled') {
       const [plan] = await tx
         .select()
@@ -650,7 +650,7 @@ export async function adminGrantMembership(
       tx.select().from(membershipPlans).where(eq(membershipPlans.id, planId)).limit(1),
     ]);
     if (!targetUser) throw memberErr('目标用户不存在', 404, 'USER_NOT_FOUND');
-    if (!plan) throw memberErr('会员等级不存在', 404, 'PLAN_NOT_FOUND');
+    if (!plan) throw memberErr('会员方案不存在', 404, 'PLAN_NOT_FOUND');
 
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`membership:${userId}`}))`);
 
@@ -847,7 +847,7 @@ export async function adminRevokeGrantOrder(
       getLatestPlanRevokeOrder(tx, order.userId, order.planId),
     ]);
 
-    if (!plan) throw memberErr('关联会员等级不存在', 404, 'PLAN_NOT_FOUND');
+    if (!plan) throw memberErr('关联会员方案不存在', 404, 'PLAN_NOT_FOUND');
 
     const eligibility = checkGrantOrderRevokeEligibility(order, membership, latestRevoke, now);
     if (!eligibility.eligible) {
@@ -901,7 +901,7 @@ export async function adminRevokeGrantOrder(
   }
 
   const durationText = result.durationDays ? `${result.durationDays} 天` : '终身有效';
-  const outcomeText = result.stillActive ? '当前有效期已同步更新' : '该等级会员已失效';
+  const outcomeText = result.stillActive ? '当前有效期已同步更新' : '该方案会员已失效';
 
   await notificationService
     .send({

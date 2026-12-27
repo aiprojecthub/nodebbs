@@ -131,7 +131,7 @@ export function checkGrantOrderRevokeEligibility(order, membership, latestRevoke
       eligible: false,
       statusCode: 400,
       code: 'MEMBERSHIP_NOT_ACTIVE',
-      message: '该用户该等级会员当前未生效，无需撤回此授予记录',
+      message: '该用户该方案会员当前未生效，无需撤回此授予记录',
     };
   }
   if (!isOrderAfterRevokeBarrier(order, latestRevoke)) {
@@ -534,7 +534,7 @@ export async function getManagedMembershipRoles() {
     .filter((row) => typeof row.roleId === 'number')
     .map((row) => ({
       roleId: row.roleId,
-      label: `会员等级「${row.planName}」`,
+      label: `会员方案「${row.planName}」`,
     }));
 }
 
@@ -554,7 +554,7 @@ export async function assertRoleNotBoundToPlan(roleOrId) {
 
   if (bound) {
     throw memberErr(
-      `该角色正被会员等级「${bound.name}」绑定，请先在会员管理中解绑后再删除`,
+      `该角色正被会员方案「${bound.name}」绑定，请先在会员管理中解绑后再删除`,
       409,
       'ROLE_BOUND_TO_MEMBERSHIP'
     );

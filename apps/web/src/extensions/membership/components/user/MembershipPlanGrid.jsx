@@ -11,7 +11,7 @@ import { formatFenCompact, fallbackFormatCurrencyAmount } from '@/lib/commerce';
 import { cn } from '@/lib/utils';
 
 /**
- * 会员等级与周期定价选择网格
+ * 会员方案与周期套餐选择网格
  */
 export function MembershipPlanGrid({
   plans = [],
@@ -40,7 +40,7 @@ export function MembershipPlanGrid({
   if (plans.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-border py-14 text-center text-sm text-muted-foreground">
-        暂未开放可购买的会员等级，敬请期待。
+        暂未开放可购买的会员方案，敬请期待。
       </div>
     );
   }
@@ -96,7 +96,7 @@ export function MembershipPlanGrid({
                   <CardTitle className="text-lg truncate">{plan.name}</CardTitle>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  {isCurrentPlan && <Badge variant="secondary">当前等级</Badge>}
+                  {isCurrentPlan && <Badge variant="secondary">已开通</Badge>}
                   {plan.badgeText && <Badge variant="default">{plan.badgeText}</Badge>}
                 </div>
               </div>
