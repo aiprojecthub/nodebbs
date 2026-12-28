@@ -102,7 +102,7 @@ export const getCategoryBySlug = cache(async (slug) => {
 export const getStatsData = cache(async () => {
   // 成功但无数据时返回 null（沿用原行为）；失败兜底为零值统计对象
   return fetchData('/stats', {
-    fallback: { totalTopics: 0, totalPosts: 0, totalUsers: 0, online: { total: 0 } },
+    fallback: { totalTopics: 0, totalPosts: 0, totalUsers: 0, online: { members: 0, guests: 0, total: 0 } },
     select: (data) => data || null,
   });
 });

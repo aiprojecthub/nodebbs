@@ -20,6 +20,7 @@ import { isTrackablePathname, normalizeAnalyticsConfig } from '@/lib/analytics/c
 import { parseCustomAnalyticsHtml } from '@/lib/analytics/parseCustomScripts';
 import { Toaster } from '@/components/common/Toaster';
 import { ConfirmPopoverPortal } from '@/components/common/ConfirmPopover';
+import { OnlinePresence } from '@/components/common/OnlinePresence';
 
 // 强制动态渲染，因为需要读取 cookies
 export const dynamic = 'force-dynamic';
@@ -115,6 +116,7 @@ export default async function RootLayout({ children }) {
                 <ExtensionProviders initialData={extensionData}>
                   <ProgressBar>
                     <AppLayout apiInfo={apiInfo}>{children}</AppLayout>
+                    <OnlinePresence />
                     <Toaster />
                     <ConfirmPopoverPortal />
                   </ProgressBar>

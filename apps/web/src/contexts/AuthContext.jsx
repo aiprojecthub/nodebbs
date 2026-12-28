@@ -120,12 +120,17 @@ export function AuthProvider({ children, initialUser }) {
     }
   }, [refreshSettings]);
 
-  // 登出
-  const logout = useCallback(() => {
-    authApi.logout();
-    setUser(null);
-    setError(null);
-    refreshSettings();
+  // 登出（等待服务端清除 auth_token Cookie 后再清空本地登录态，避免紧随其后的心跳等请求误带旧 Cookie）
+  const logout = useCallback(async () => {
+    try {
+      await authApi.logout();
+    } catch {
+      // 即使登出接口异常，仍清理本地登录态
+    } finally {
+      setUser(null);
+      setError(null);
+      refreshSettings();
+    }
   }, [refreshSettings]);
 
   // 更新用户信息

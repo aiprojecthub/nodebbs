@@ -105,4 +105,52 @@ export default async function rootRoutes(fastify) {
       }
     }
   );
+
+  // 前端在线活跃心跳（游客仅通过此接口计入，登录用户同步续期并返回最新在线统计）
+  fastify.post(
+    '/online/ping',
+    {
+      preHandler: [fastify.optionalAuth],
+      config: {
+        skipOnlineTracking: true,
+        rateLimitTier: 'read',
+      },
+      schema: {
+        tags: ['system'],
+        description: '前端在线活跃心跳上报',
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              online: {
+                type: 'object',
+                properties: {
+                  members: { type: 'number' },
+                  guests: { type: 'number' },
+                  total: { type: 'number' },
+                },
+              },
+            },
+            additionalProperties: true,
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        await fastify.trackOnlinePing(request);
+
+        const canViewStats = await fastify.permission.can(request, 'system.stats');
+        if (!canViewStats) {
+          return {};
+        }
+
+        const online = await fastify.getOnlineStats();
+        return { online };
+      } catch (error) {
+        request.log.warn({ err: error }, '处理在线心跳失败');
+        return reply.code(500).send({ error: '在线状态上报失败' });
+      }
+    }
+  );
 }

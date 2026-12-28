@@ -5,15 +5,42 @@ import { users } from '../db/schema.js';
 import { eq } from 'drizzle-orm';
 
 /**
- * 在线用户追踪插件（已重构）
- * 强制使用 Redis（有序集合）来高效追踪在线用户和游客
+ * 在线用户追踪插件
+ * 使用 Redis 有序集合追踪在线会员与游客
+ *
+ * 统计边界：
+ * - 登录会员（online:users）：由成功（2xx/3xx）的鉴权 API 请求及专属心跳接口共同维护
+ * - 匿名游客（online:guests）：仅由浏览器端专属心跳接口（trackOnlinePing）计入，并叠加 Bot UA 校验，
+ *   避免 SSR 被爬虫触发或扫描器直接探测 /api/* 导致在线游客虚高
  *
  * 配置选项:
- * - onlineThreshold: 在线判定阈值，单位毫秒 (默认: 15分钟)
+ * - onlineThreshold: 在线判定阈值，单位毫秒 (默认: 5分钟)
  * - cleanupInterval: 清理间隔，单位毫秒 (默认: 1分钟)
  * - keyPrefix: Redis key 前缀 (默认: 'online:')
  * - lastSeenSyncInterval: lastSeenAt 数据库同步间隔，单位毫秒 (默认: 5分钟)
  */
+
+// 常见爬虫、AI 抓取器、SEO 机器人、无头浏览器、HTTP 客户端及监控/安全扫描器特征
+const BOT_USER_AGENT_PATTERN =
+  /(?:bot\b|crawler|spider|slurp|archiver|headlesschrome|phantomjs|playwright|puppeteer|selenium|webdriver|cypress|chrome-lighthouse|lighthouse|pagespeed|gtmetrix|curl\/|\bcurl\b|wget\/|\bwget\b|python-requests|python-urllib|aiohttp|httpx|go-http-client|java\/|okhttp|apache-httpclient|axios\/|node-fetch|undici|libwww-perl|guzzlehttp|postmanruntime|insomnia|httpie|uptimerobot|pingdom|statuscake|betteruptime|kube-probe|healthcheck|datadog|newrelic|site24x7|hetrixtools|checkly|blackbox exporter|prometheus|zgrab|nuclei|nikto|sqlmap|nmap|masscan|facebookexternalhit|facebot|linkedinbot|slackbot|discordbot|telegrambot|twitterbot|bytespider|gptbot|oai-searchbot|chatgpt-user|claudebot|claude-web|anthropic-ai|perplexitybot|amazonbot|applebot|meta-externalagent|petalbot|semrush|ahrefs|mj12bot|dotbot|blexbot|dataforseo|screaming frog|yandexbot|yandexmobilebot|baiduspider|sogou web spider|360spider|yisouspider|bingpreview|mediapartners-google|adsbot-google|google-inspectiontool|googleother|feedfetcher|^whatsapp\/)/i;
+
+/**
+ * 判断 User-Agent 是否为爬虫、脚本或无头自动化工具
+ * @param {string|undefined} userAgent
+ * @returns {boolean}
+ */
+function isBotUserAgent(userAgent) {
+  if (typeof userAgent !== 'string') {
+    return true;
+  }
+
+  const trimmed = userAgent.trim();
+  if (trimmed.length < 8) {
+    return true;
+  }
+
+  return BOT_USER_AGENT_PATTERN.test(trimmed);
+}
 
 class OnlineTracker {
   constructor(redisClient, options = {}) {
@@ -22,7 +49,7 @@ class OnlineTracker {
     }
 
     this.redis = redisClient;
-    this.onlineThreshold = options.onlineThreshold || 15 * 60 * 1000; // 15分钟
+    this.onlineThreshold = options.onlineThreshold || 5 * 60 * 1000; // 5分钟
     this.cleanupInterval = options.cleanupInterval || 60 * 1000; // 1分钟
     this.keyPrefix = options.keyPrefix || 'online:';
     this.lastSeenSyncInterval = options.lastSeenSyncInterval || 5 * 60 * 1000; // 5分钟
@@ -35,8 +62,14 @@ class OnlineTracker {
     this.cachedStats = null;
     this.cacheExpiry = 0;
     this.cacheTimeout = 5000; // 缓存5秒
+    this.statsVersion = 0;
 
     this.cleanupTimer = null;
+  }
+
+  invalidateStatsCache() {
+    this.statsVersion += 1;
+    this.cachedStats = null;
   }
 
   // 生成游客唯一标识
@@ -57,24 +90,50 @@ class OnlineTracker {
   // 记录用户活动（使用 ZSET：分数=时间戳，成员=ID）
   async track(userId, guestId) {
     const now = Date.now();
+    const validStartTimestamp = now - this.onlineThreshold;
     const pipeline = this.redis.pipeline();
 
-    // 更新用户在线状态
     if (userId) {
-      pipeline.zadd(this.usersKey, now, userId.toString());
-      // 如果之前是游客，尝试从游客列表移除（可选，为了数据更准确）
+      const memberId = userId.toString();
+      // 先取旧分数再更新：能识别「新成员」以及「已超窗口过期但尚未被定时清理」的回访成员
+      pipeline.zscore(this.usersKey, memberId);
+      pipeline.zadd(this.usersKey, now, memberId);
+      // 如果之前是游客，尝试从游客列表移除，避免登录后同一浏览器被重复计数
       if (guestId) {
         pipeline.zrem(this.guestsKey, guestId);
       }
-    } else if (guestId) {
-      pipeline.zadd(this.guestsKey, now, guestId);
+
+      const results = await pipeline.exec();
+      const prevScoreRaw = results?.[0]?.[1];
+      const removedGuestCount = guestId ? Number(results?.[2]?.[1] || 0) : 0;
+      const wasActive =
+        prevScoreRaw !== null &&
+        prevScoreRaw !== undefined &&
+        Number(prevScoreRaw) >= validStartTimestamp;
+
+      if (!wasActive || removedGuestCount > 0) {
+        this.invalidateStatsCache();
+      }
+      return;
     }
 
-    // 设置过期时间，防止 ZSET 永久存在（虽然主要靠清理，但加个兜底 TTL 也不错）
-    // 这里其实不需要给 ZSET 本身设 TTL，因为里面一直在更新。
-    // 只需要定期清理移除旧成员即可。
+    if (!guestId) {
+      return;
+    }
 
-    await pipeline.exec();
+    pipeline.zscore(this.guestsKey, guestId);
+    pipeline.zadd(this.guestsKey, now, guestId);
+
+    const results = await pipeline.exec();
+    const prevScoreRaw = results?.[0]?.[1];
+    const wasActive =
+      prevScoreRaw !== null &&
+      prevScoreRaw !== undefined &&
+      Number(prevScoreRaw) >= validStartTimestamp;
+
+    if (!wasActive) {
+      this.invalidateStatsCache();
+    }
   }
 
   // 低频同步 lastSeenAt 到数据库（每用户每 syncInterval 最多写一次）
@@ -110,7 +169,7 @@ class OnlineTracker {
     const totalCleaned = cleanedUsers + cleanedGuests;
 
     if (totalCleaned > 0) {
-      this.cachedStats = null; // 清除缓存，强制下次重新计算
+      this.invalidateStatsCache(); // 清除缓存并递增版本，强制下次重新计算
     }
 
     return totalCleaned;
@@ -125,6 +184,7 @@ class OnlineTracker {
       return this.cachedStats;
     }
 
+    const versionBeforeQuery = this.statsVersion;
     const validStartTimestamp = now - this.onlineThreshold;
 
     // ZCOUNT key (now - threshold) +inf
@@ -143,9 +203,11 @@ class OnlineTracker {
       total: members + guests,
     };
 
-    // 更新缓存
-    this.cachedStats = stats;
-    this.cacheExpiry = now + this.cacheTimeout;
+    // 仅在查询期间未发生状态变更时回填缓存，防止并发旧查询覆盖最新失效标记
+    if (this.statsVersion === versionBeforeQuery) {
+      this.cachedStats = stats;
+      this.cacheExpiry = Date.now() + this.cacheTimeout;
+    }
 
     return stats;
   }
@@ -186,6 +248,10 @@ class OnlineTracker {
  */
 async function resolveUserIdFromRequest(fastify, request) {
   if (request.user?.id) {
+    // 上游 optionalAuth 不一定过滤已删除账号，此处兜底校验删除态
+    if (request.user.isDeleted) {
+      return null;
+    }
     return request.user.id;
   }
 
@@ -248,16 +314,23 @@ async function onlineTrackingPlugin(fastify, options) {
     fastify.log.info('[在线追踪] 插件已关闭');
   });
 
-  // 5. 核心逻辑: 记录请求
-  // 使用 'onResponse' 确保在请求处理完成后执行
-  // 此时路由级别的身份验证(preHandler)已执行，request.user 已被正确填充
+  const syncUserLastSeen = (request, userId) => {
+    tracker.syncLastSeen(userId).catch((error) => {
+      request.log.warn({ err: error }, '[在线追踪] 同步 lastSeenAt 失败');
+    });
+  };
+
+  // 5. 核心逻辑: 记录已登录用户的常规 API 活跃（游客仅通过专属心跳接口 trackOnlinePing 计入）
+  // 使用 'onResponse' 确保在请求处理完成后执行，此时路由级别鉴权与状态码均已确定
   fastify.addHook('onResponse', async (request, reply) => {
     try {
-      // 跳过预检/探测请求与显式豁免路由
+      // 跳过预检/探测请求、显式豁免路由以及 4xx/5xx 异常或扫描响应
       if (
         request.method === 'OPTIONS' ||
         request.method === 'HEAD' ||
-        request.routeOptions?.config?.skipOnlineTracking === true
+        request.routeOptions?.config?.skipOnlineTracking === true ||
+        reply.statusCode < 200 ||
+        reply.statusCode >= 400
       ) {
         return;
       }
@@ -270,27 +343,49 @@ async function onlineTrackingPlugin(fastify, options) {
 
       const userId = await resolveUserIdFromRequest(fastify, request);
 
-      // 始终生成 guestId：未登录时写入游客集合，已登录时用于清理同一浏览器此前遗留的游客记录
+      // 匿名请求不再通过通用 API 写入游客集合，避免 SSR 被爬虫触发或扫描器探测污染在线人数
+      if (!userId) {
+        return;
+      }
+
+      // 生成 guestId 仅用于在用户登录后清理同一浏览器此前遗留的游客记录
       const guestId = tracker.generateGuestId(request);
 
       // 异步执行（onResponse 在响应发送后调用，此处仅触发不阻塞）
-      tracker.track(userId, guestId).catch(error => {
+      tracker.track(userId, guestId).catch((error) => {
         request.log.warn({ err: error }, '[在线追踪] 记录在线用户失败');
       });
 
       // 低频同步 lastSeenAt 到数据库
-      if (userId) {
-        tracker.syncLastSeen(userId).catch(error => {
-          request.log.warn({ err: error }, '[在线追踪] 同步 lastSeenAt 失败');
-        });
-      }
-
+      syncUserLastSeen(request, userId);
     } catch (error) {
       request.log.warn({ error }, '[在线追踪] 追踪钩子执行出错');
     }
   });
 
-  // 6. 装饰器: 获取统计
+  // 6. 装饰器: 处理前端专属活跃心跳（会员续期 + 匿名游客经 Bot UA 校验后计入）
+  fastify.decorate('trackOnlinePing', async (request) => {
+    try {
+      const userId = await resolveUserIdFromRequest(fastify, request);
+      const guestId = tracker.generateGuestId(request);
+
+      if (userId) {
+        await tracker.track(userId, guestId);
+        syncUserLastSeen(request, userId);
+        return;
+      }
+
+      if (isBotUserAgent(request.headers['user-agent'])) {
+        return;
+      }
+
+      await tracker.track(null, guestId);
+    } catch (error) {
+      request.log.warn({ err: error }, '[在线追踪] 处理心跳追踪失败');
+    }
+  });
+
+  // 7. 装饰器: 获取统计
   fastify.decorate('getOnlineStats', async () => {
     try {
       return await tracker.getStats();
@@ -300,7 +395,7 @@ async function onlineTrackingPlugin(fastify, options) {
     }
   });
 
-  // 7. 装饰器: 手动清理
+  // 8. 装饰器: 手动清理
   fastify.decorate('cleanupOnlineTracking', async () => {
     return await tracker.cleanup();
   });

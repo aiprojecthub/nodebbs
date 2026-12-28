@@ -3,8 +3,10 @@
 import { ArrowRight, Hash, LogIn, Sparkles } from 'lucide-react';
 import Link from '@/components/common/Link';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
 import { useSettings } from '@/contexts/SettingsContext';
+import { useOnlineStats } from '@/hooks/useOnlineStats';
 
 /**
  * 右侧栏（未登录引导 / 关于社区 / 热门标签 / 社区数据）
@@ -109,6 +111,7 @@ function StatsPanel({ stats }) {
   const totalTopics = stats.totalTopics ?? 0;
   const totalPosts = stats.totalPosts ?? 0;
   const totalUsers = stats.totalUsers ?? 0;
+  const online = useOnlineStats(stats.online);
 
   return (
     <div data-nb="right-sidebar-stats" className="card-base p-4">
@@ -133,9 +136,20 @@ function StatsPanel({ stats }) {
       </div>
 
       {/* 在线状态 */}
-      <div className="mt-3 pt-3 border-t border-border/50 flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
-        <span className="w-2 h-2 rounded-full bg-chart-2 shrink-0 animate-pulse motion-reduce:animate-none" />
-        当前 <span className="font-semibold text-foreground">{stats.online?.total ?? 0}</span> 人在线
+      <div className="mt-3 pt-3 border-t border-border/50">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <div className="inline-flex items-center gap-2 text-xs text-muted-foreground tabular-nums cursor-default">
+              <span className="w-2 h-2 rounded-full bg-chart-2 shrink-0 animate-pulse motion-reduce:animate-none" />
+              <span>
+                当前 <span className="font-semibold text-foreground">{online.total}</span> 人在线
+              </span>
+            </div>
+          </TooltipTrigger>
+          <TooltipContent side="top" sideOffset={6} className="tabular-nums">
+            会员 {online.members} · 游客 {online.guests}
+          </TooltipContent>
+        </Tooltip>
       </div>
     </div>
   );

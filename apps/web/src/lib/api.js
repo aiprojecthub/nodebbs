@@ -1312,5 +1312,12 @@ export const webhookConfigApi = {
   },
 };
 
+// ============= 在线状态心跳 API =============
+export const onlineApi = {
+  async ping() {
+    return apiClient.post('/online/ping');
+  },
+};
+
 // 导出 API 客户端实例
 export default apiClient;
