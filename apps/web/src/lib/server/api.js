@@ -23,13 +23,24 @@ export const request = async (endpoint, options = {}) => {
     headers['Cookie'] = `auth_token=${token}`;
   }
 
-  // 透传访问者真实客户端 IP，避免所有 SSR 请求共享 Web 容器内网 IP 触发全局限流
-  if (!headers['X-Forwarded-For'] && !headers['x-forwarded-for']) {
+  // 透传访问者真实客户端 IP 与 User-Agent：
+  // 1. 避免所有 SSR 请求共享 Web 容器内网 IP 触发全局限流
+  // 2. 保证 SSR 与浏览器客户端请求生成一致的在线统计游客指纹，避免 1 人被计为 2 人
+  const hasHeader = (target) => Object.keys(headers).some((k) => k.toLowerCase() === target);
+  const needForwardedFor = !hasHeader('x-forwarded-for');
+  const needUserAgent = !hasHeader('user-agent');
+  if (needForwardedFor || needUserAgent) {
     try {
       const reqHeaders = await nextHeaders();
-      const forwardedFor = extractClientIp(reqHeaders);
-      if (forwardedFor) {
-        headers['X-Forwarded-For'] = forwardedFor;
+      if (needForwardedFor) {
+        const forwardedFor = extractClientIp(reqHeaders);
+        if (forwardedFor) {
+          headers['X-Forwarded-For'] = forwardedFor;
+        }
+      }
+      if (needUserAgent) {
+        // 即使原始请求无 User-Agent 也显式传空串，避免 Node fetch 自动注入 "node" 导致指纹分裂
+        headers['User-Agent'] = reqHeaders.get('user-agent') ?? '';
       }
     } catch {
       // 非请求上下文（如静态构建阶段）忽略

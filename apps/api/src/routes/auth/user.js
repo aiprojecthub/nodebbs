@@ -195,6 +195,7 @@ export default async function userRoute(fastify, options) {
   fastify.post(
     '/logout',
     {
+      config: { skipOnlineTracking: true },
       schema: {
         tags: ['auth'],
         description: '用户登出',

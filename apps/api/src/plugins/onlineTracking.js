@@ -178,6 +178,51 @@ class OnlineTracker {
 }
 
 /**
+ * 解析当前请求对应的有效已登录用户 ID：
+ * - 优先复用上游鉴权（authenticate / optionalAuth / rateLimit）注入的 request.user
+ * - 若上游已明确判定无效或账号不存在/已删除（request.user === null），直接返回 null，不绕过校验
+ * - 仅在未经过上游鉴权（request.user === undefined）时，复用 @fastify/jwt 的 request.jwtVerify()
+ *   与缓存查询 fastify.getUserInfo()，保证与鉴权层的 Token 优先级、大小写与删除态校验完全一致
+ */
+async function resolveUserIdFromRequest(fastify, request) {
+  if (request.user?.id) {
+    return request.user.id;
+  }
+
+  if (request.user === null) {
+    return null;
+  }
+
+  try {
+    await request.jwtVerify();
+  } catch {
+    request.user = null;
+    return null;
+  }
+
+  const candidateId = Number(request.user?.id);
+  if (!Number.isInteger(candidateId) || candidateId <= 0) {
+    request.user = null;
+    return null;
+  }
+
+  if (typeof fastify.getUserInfo === 'function') {
+    try {
+      const user = await fastify.getUserInfo(candidateId);
+      if (!user || user.isDeleted) {
+        request.user = null;
+        return null;
+      }
+    } catch {
+      request.user = null;
+      return null;
+    }
+  }
+
+  return candidateId;
+}
+
+/**
  * 在线追踪插件
  */
 async function onlineTrackingPlugin(fastify, options) {
@@ -208,17 +253,25 @@ async function onlineTrackingPlugin(fastify, options) {
   // 此时路由级别的身份验证(preHandler)已执行，request.user 已被正确填充
   fastify.addHook('onResponse', async (request, reply) => {
     try {
+      // 跳过预检/探测请求与显式豁免路由
+      if (
+        request.method === 'OPTIONS' ||
+        request.method === 'HEAD' ||
+        request.routeOptions?.config?.skipOnlineTracking === true
+      ) {
+        return;
+      }
+
       // 仅追踪 API 请求
       const url = request.raw.url || request.url;
       if (!url.startsWith('/api/')) {
-         return;
+        return;
       }
 
-      const userId = request.user?.id || null;
+      const userId = await resolveUserIdFromRequest(fastify, request);
 
-      // 如果没有登录，生成 guestId
-      // 注意：如果 request.user 存在，我们传 null 给 guestId
-      const guestId = userId ? null : tracker.generateGuestId(request);
+      // 始终生成 guestId：未登录时写入游客集合，已登录时用于清理同一浏览器此前遗留的游客记录
+      const guestId = tracker.generateGuestId(request);
 
       // 异步执行（onResponse 在响应发送后调用，此处仅触发不阻塞）
       tracker.track(userId, guestId).catch(error => {
@@ -257,5 +310,5 @@ async function onlineTrackingPlugin(fastify, options) {
 
 export default fp(onlineTrackingPlugin, {
   name: 'online-tracking',
-  dependencies: ['redis'],
+  dependencies: ['redis', 'auth'],
 });

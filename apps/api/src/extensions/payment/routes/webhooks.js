@@ -21,6 +21,7 @@ export default async function paymentWebhookRoutes(fastify) {
   fastify.post(
     '/webhooks/alipay',
     {
+      config: { skipOnlineTracking: true },
       schema: {
         tags: ['payment', 'webhook'],
         description: '支付宝异步支付结果通知',
@@ -45,6 +46,7 @@ export default async function paymentWebhookRoutes(fastify) {
   fastify.post(
     '/webhooks/wechat',
     {
+      config: { skipOnlineTracking: true },
       schema: {
         tags: ['payment', 'webhook'],
         description: '微信支付 API v3 异步支付/退款通知',

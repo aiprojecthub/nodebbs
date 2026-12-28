@@ -78,6 +78,7 @@ export default async function forumSitemapRoutes(fastify) {
   fastify.get(
     '/topics',
     {
+      config: { skipOnlineTracking: true },
       preHandler: [fastify.optionalAuth],
       schema: {
         tags: ['sitemap'],

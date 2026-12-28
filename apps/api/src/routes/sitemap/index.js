@@ -11,6 +11,7 @@ export default async function sitemapRoutes(fastify) {
   fastify.get(
     '/stats',
     {
+      config: { skipOnlineTracking: true },
       preHandler: [fastify.optionalAuth],
       schema: { tags: ['sitemap'], description: 'sitemap 分片统计' },
     },
@@ -26,6 +27,7 @@ export default async function sitemapRoutes(fastify) {
   fastify.get(
     '/taxonomy',
     {
+      config: { skipOnlineTracking: true },
       preHandler: [fastify.optionalAuth],
       schema: { tags: ['sitemap'], description: 'sitemap 页面与目录' },
     },

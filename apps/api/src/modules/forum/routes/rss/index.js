@@ -31,6 +31,7 @@ function toSummary(markdown) {
  */
 export default async function rssRoutes(fastify) {
   fastify.get('/feed', {
+    config: { skipOnlineTracking: true },
     schema: {
       tags: ['rss'],
       description: '获取最新公开话题 RSS 2.0 XML 订阅源',

@@ -18,7 +18,7 @@ export default async function rootRoutes(fastify) {
   fastify.get(
     '/',
     {
-      config: { rateLimit: false },
+      config: { rateLimit: false, skipOnlineTracking: true },
       schema: {
         tags: ['system'],
         description: '健康检查端点',
