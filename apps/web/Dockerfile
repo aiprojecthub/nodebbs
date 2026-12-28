@@ -57,15 +57,17 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
 # 可覆盖的构建资源与源码主题选项
-# 默认空（让 V8 / Next.js 根据物理资源自动设置，高配机器不受影响）
-# 低配机器构建或启用源码级自定义主题时通过 --build-arg 传入，例如：
-#   docker build --build-arg FORUM_THEME=my-brand --build-arg NODE_OPTIONS="--max-old-space-size=2048" --build-arg NEXT_BUILD_CPUS=2 .
-# 经验值：内存给到机器可用内存的 75% 左右，避免 OOM 或频繁 GC
+# NODE_OPTIONS 默认空：高配机器（>4.5GB）不设上限；低内存机器（≤2.5GB 自动设为 1280MB，≤4.5GB 自动设为 2048MB）在未显式传参时自动注入堆上限护栏
+# NEXT_WEBPACK_CACHE 默认 false：Docker 一次性构建不保留 .next/cache，默认关闭 Webpack 持久缓存以消除数百 MB 内存峰值
+# 自定义构建示例：
+#   docker build --build-arg FORUM_THEME=my-brand --build-arg NODE_OPTIONS="--max-old-space-size=2048" --build-arg NEXT_BUILD_CPUS=1 .
 ARG NODE_OPTIONS=""
 ARG NEXT_BUILD_CPUS=""
+ARG NEXT_WEBPACK_CACHE="false"
 ARG FORUM_THEME="default"
 ENV NODE_OPTIONS=$NODE_OPTIONS
 ENV NEXT_BUILD_CPUS=$NEXT_BUILD_CPUS
+ENV NEXT_WEBPACK_CACHE=$NEXT_WEBPACK_CACHE
 ENV FORUM_THEME=$FORUM_THEME
 
 # 先复制已安装依赖的目录结构（包括所有 node_modules）
@@ -75,8 +77,15 @@ COPY --from=deps /app/ ./
 COPY --from=pruner /app/out/full/ ./
 
 # 直接调用 next 二进制构建（已由 turbo prune 裁剪为单应用，省去外层 corepack / pnpm 常驻进程内存与下载开销）
+# 若外部未显式传入 --max-old-space-size，则按容器 cgroup / 宿主机有效物理内存自动为低配环境注入 V8 堆上限护栏
 # 注意：与 apps/web/package.json 中 scripts.build 保持同步；Next.js 会生成 standalone 输出到 apps/web/.next
-RUN cd apps/web && exec ./node_modules/.bin/next build --webpack
+RUN cd apps/web && \
+    AUTO_NODE_OPTIONS=$(node ./build-resources.mjs --print-node-options) && \
+    if [ -n "$AUTO_NODE_OPTIONS" ]; then \
+      export NODE_OPTIONS="$AUTO_NODE_OPTIONS"; \
+      echo "[DockerBuild] Auto-configured NODE_OPTIONS=$NODE_OPTIONS"; \
+    fi && \
+    exec ./node_modules/.bin/next build --webpack
 
 # ============================================
 # 阶段 4: 生产环境运行时（仅包含运行时文件）

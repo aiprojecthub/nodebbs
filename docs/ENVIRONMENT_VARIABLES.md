@@ -83,8 +83,9 @@
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `FORUM_THEME` | `default` | 编译期源码级论坛主题名（对应 `apps/web/src/modules/forum/themes/<name>`），详见 [FORUM_THEME_DEVELOPMENT.md](./FORUM_THEME_DEVELOPMENT.md) |
-| `NEXT_BUILD_CPUS` | 空（自动） | 低配服务器或 Docker 构建时限制并发 worker 数，避免内存打满卡死 |
-| `NODE_OPTIONS` | 空 | 透传给 Node 构建进程的参数（如 `--max-old-space-size=2048`，建议约为机器可用内存的 75%） |
+| `NEXT_BUILD_CPUS` | 空（自动钳制） | 低配服务器或 Docker 构建时限制并发 worker 数（自动钳制不超过 `availableParallelism - 1`，且 ≤2.5GB 内存强制回落为 `1`） |
+| `NEXT_WEBPACK_CACHE` | 本地开启 / Docker `false` | 设为 `false` 时禁用生产构建的 Webpack 文件缓存，省去一次性容器构建中的内存驻留与 `.pack` 序列化峰值 |
+| `NODE_OPTIONS` | 空（低配自动护栏） | 透传给 Node 构建进程的参数；未显式传入 `--max-old-space-size` 时，≤2.5GB 内存自动设为 `1280`、≤4.5GB 自动设为 `2048`、高配不限 |
 
 ---
 

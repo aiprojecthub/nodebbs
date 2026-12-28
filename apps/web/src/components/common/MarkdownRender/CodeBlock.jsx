@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { PrismLight as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { tomorrow } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light';
+import tomorrow from 'react-syntax-highlighter/dist/esm/styles/prism/tomorrow';
 import { Check, ChevronDown, ChevronUp, Copy } from 'lucide-react';
 import CopyButton from '@/components/common/CopyButton';
 import { cn } from '@/lib/utils';
