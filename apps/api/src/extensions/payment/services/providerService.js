@@ -229,7 +229,7 @@ export class PaymentProviderService {
    */
   resolveNotifyUrl(provider, record, request = null) {
     const pub = safeJsonParse(record?.publicConfig, {});
-    const configuredBase = pub.notifyBaseUrl || process.env.PAYMENT_NOTIFY_BASE_URL || process.env.API_URL || '';
+    const configuredBase = pub.notifyBaseUrl || process.env.PAYMENT_NOTIFY_BASE_URL || '';
     if (configuredBase) {
       return `${configuredBase.replace(/\/+$/, '')}/api/payment/webhooks/${provider}`;
     }
